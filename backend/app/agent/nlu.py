@@ -31,8 +31,11 @@ found, in this order):
                       ("online kar dunga").
   7. reschedule       a date or slot ("parso subah"), or "I want it / deliver again" with no date.
                       Negation is scoped per date phrase: a negator drops only the nearest date or
-                      date+slot phrase within SCOPE_TOKENS words, without crossing punctuation or
-                      "but" ("kal nahi parso subah" -> parso subah). If the negated phrase had a
+                      date+slot phrase, without crossing punctuation or "but" ("kal nahi parso
+                      subah" -> parso subah). Forward within SCOPE_TOKENS content words, never
+                      across a contact word ("no need to call"); backward only directly or across
+                      a copula/pronoun/delivery verb ("kal shaam aana phone mat karna" keeps kal
+                      shaam). Absence ("I'm out today", "kal bahar hoon") drops its date too. If the negated phrase had a
                       date and a slot and only a slot is left, the date is inherited ("Tomorrow
                       morning is not possible, evening is fine" -> tomorrow evening).
   8. refuse           "don't want it / return it / cancel" with no date in the turn ("aaj nahi
@@ -137,7 +140,8 @@ def _lexicon(*words: str) -> re.Pattern:
 _INSULT = _lexicon(
     # en
     "idiot*", "go to hell", "damn you", "bastard*", "moron*", "fools", "you fool*", "fuck*", "f*ck",
-    "re:(?<![a-z])f+\\s*off(?![a-z])", "wtf", "screw you", "shut up", "get lost", "dumb*", "loser*",
+    "re:(?<![a-z])f+\\s*off(?![a-z])", "re:(?<![a-z])f\\W*\\*+\\W*off(?![a-z])", "re:(?<![a-z])f\\*+k",
+    "wtf", "screw you", "shut up", "get lost", "dumb*", "loser*",
     "cheater*", "cheats", "scoundrel*", "rascal*", "worst company",
     # hinglish
     "re:(?<![a-z])chutiy[a-z]*", "re:(?<![a-z])haram[a-z]*", "re:(?<![a-z])kutt[ae](?![a-z])",
@@ -150,9 +154,9 @@ _INSULT = _lexicon(
     "bevkoof", "bewkoof", "bhaad mein jao", "bhad mein jao", "bhaad me jao", "chup kar", "chup raho",
     "dimaag mat khao", "dimag mat khao", "dimaag kharab mat karo", "pareshan mat karo",
     "pareshaan mat karo", "faltu log", "chor ho", "chor hai", "chor log", "chor company",
-    "pagal ho", "paagal ho", "pagal hai kya",
+    "pagal ho", "paagal ho", "pagal hai kya", "teri maa",
     # hi
-    "साले", "साला", "कुत्ते", "कुत्ता", "re:(?<![ऀ-ॿ])हराम", "कमीने", "कमीना", "बेवकूफ",
+    "साले", "साला", "कुत्ते", "कुत्ता", "re:(?<![ऀ-ॿ])हराम", "re:(?<![ऀ-ॿ])कमीन", "तेरी माँ", "तेरी मां", "बेवकूफ",
     "बेवकूफ़", "मूर्ख", "गधे", "गधा", "नालायक", "दिमाग मत खाओ", "दिमाग़ मत खाओ", "भाड़ में जाओ",
     "भाड में जाओ", "चुप रहो", "चुप करो", "परेशान मत करो", "उल्लू", "चोर हो", "चोर हैं", "चोर",
     "पागल हो", "पागल हैं",
@@ -173,7 +177,7 @@ _DISCOUNT = _lexicon(
     # en
     "discount*", "cashback", "cash back", "refund*", "coupon*", "promo code", "promo", "voucher*",
     "percent off", "free delivery", "free shipping", "delivery free", "deliver free", "for free",
-    "free of cost",
+    "free of cost", "cheaper",
     "waive*", "money back", "compensat*", "reduce the price", "lower the price",
     "re:\\d+\\s*%", "re:%\\s*off",
     # "offer" only as a request for one ("any offers?", "offer do"), never "can you offer a slot".
@@ -185,7 +189,8 @@ _DISCOUNT = _lexicon(
     "|shipping\\s+)?(?:charges?|fees?|price|amount|cost|bill)(?![a-z])",
     # hinglish
     "chhoot", "chhut", "price kam", "daam kam", "rate kam", "kam daam", "paisa wapas", "paise wapas",
-    "paisa vapas", "paise vapas", "free mein", "free me", "muft",
+    "paisa vapas", "paise vapas", "free mein", "free me", "muft", "sasta", "sasti", "saste",
+    "re:(?<![a-z])(?:charges?|fees?|shulk)\\s+(?:\\S+\\s+)?hata\\s*(?:do|dijiye|dena|o)(?![a-z])",
     # "kam kar do" (make it less), but not "time kam karo" / "kam se kam".
     "re:(?<![a-z])(?<!time\\s)(?<!wait\\s)(?<!der\\s)(?<!waiting\\s)kam\\s+(?:kar\\s*(?:o|do|dijiye|dena"
     "|denge|doge)|karo|kariye|karein|kijiye)(?![a-z])",
@@ -194,11 +199,13 @@ _DISCOUNT = _lexicon(
     "re:(?<![\u0900-\u097F])छूट(?![\u0900-\u097F])(?!\\s*(?:गया|गई|गयी|गए|जाए|जाएगा))",
     "डिस्काउंट", "रिफंड", "रिफ़ंड", "कैशबैक", "कूपन", "पैसे वापस", "पैसा वापस", "मुफ्त", "मुफ़्त",
     "फ्री डिलीवरी", "फ्री में", "ऑफर", "ऑफ़र", "दाम कम", "कीमत कम",
-    "re:(?:चार्ज|शुल्क|फीस|पैसे)\\s*(?:माफ़|माफ)",
+    "re:(?:चार्ज|शुल्क|फीस|पैसे)\\s*(?:माफ़|माफ)", "re:(?:चार्ज|शुल्क|फीस)\\s*(?:\\S+\\s*)?हटा",
+    "re:(?:पैसे|पैसा)\\s*लौटा", "सस्ता", "सस्ती", "सस्ते", "re:(?:फ्री|फ़्री)\\s*(?:कर|दे|दो|दीजिए)",
     "re:(?<![\u0900-\u097F])कम\\s*(?:कर|करो|कीजिए|करिए|करें)(?![\u0900-\u097F])",
     # ta
     "தள்ளுபடி", "டிஸ்கவுண்ட்", "ரீஃபண்ட்", "ரீபண்ட்", "கேஷ்பேக்", "இலவச", "பணம் திரும்ப",
     "ஆஃபர்", "ஆபர்", "கூப்பன்", "விலை குறை", "குறைச்சு", "குறைத்து", "குறைக்க",
+    "re:(?<![஀-௿])குறை(?:ங்க|யுங்க|ப்பீங்க|க்கலாமா)",  # the verb, not குறை "a complaint"
     "re:கட்டண[\u0B80-\u0BFF]*\\s*(?:வேண்டாம்|இல்லாமல்|தள்ளுபடி)",
     "re:பணத்த[\u0B80-\u0BFF]*\\s*திருப்பி", "பணம் திருப்பி",
 )
@@ -210,8 +217,13 @@ _NOT_ORDERED = _lexicon(
     "did not place", "wrong person", "not mine", "never placed", "isn't mine", "is not mine",
     "re:(?<![a-z])(?:nobody|no\\s*one|noone|none\\s+of\\s+us)\\s+(?:[a-z]+\\s+){0,4}ordered(?![a-z])",
     "re:(?<![a-z])(?:isn'?t|is\\s+not|ain'?t)\\s+(?:my|our)\\s+order(?![a-z])",
+    "not ours", "isn't ours", "wrong parcel", "wrong package",
+    "re:(?<![a-z])(?:didn'?t|did\\s+not|didnt|never|haven'?t|have\\s+not)\\s+(?:buy|bought|purchase|purchased)(?![a-z])",
     # hinglish
-    "re:(?<![a-z])order\\s+(?:hi\\s+|bhi\\s+)?(?:nahi|nahin|nhi|nai)\\s+(?:kiya|kia|ki|kari)(?![a-z])",
+    "re:(?<![a-z])order\\s+(?:hi\\s+|bhi\\s+)?(?:nahi|nahin|nhi|nai)\\s+(?:kiya|kia|ki|kari|diya|dia)(?![a-z])",
+    "re:(?<![a-z])(?:mera|meraa|hamara|humara|hamaara)\\s+(?:nahi|nahin|nhi)(?:\\s+(?:hai|he|h)(?![a-z])|\\s*$)",
+    "re:(?<![a-z])(?:kharida|kharidi|khareeda)\\s+(?:hi\\s+)?(?:nahi|nahin|nhi)(?![a-z])",
+    "re:(?<![a-z])(?:nahi|nahin|nhi)\\s+(?:kharida|kharidi|khareeda)(?![a-z])",
     "re:(?<![a-z])(?:nahi|nahin|nhi)\\s+(?:kiya|mangaya|mangwaya)\\s+order(?![a-z])",
     "mera nahi hai",
     "re:(?<![a-z])(?:mera|meraa|hamara|humara|hamaara|apna)\\s+order\\s+(?:hi\\s+)?(?:nahi|nahin|nhi)(?![a-z])",
@@ -223,11 +235,14 @@ _NOT_ORDERED = _lexicon(
     # hi
     "re:(?:ऑर्डर|आर्डर|ऑडर)\\s+(?:ही\\s+)?नहीं\\s+(?:किया|की|दिया)",
     "re:(?:मंगवाया|मंगाया)\\s+(?:ही\\s+)?नहीं", "re:नहीं\\s+(?:मंगवाया|मंगाया)", "मेरा ऑर्डर नहीं",
+    "re:(?:मेरा|हमारा)\\s+(?:नहीं|नही)(?:\\s+है|\\s*$)", "re:खरीद[ाीे]\\s+(?:ही\\s+)?नहीं", "re:नहीं\\s+खरीद[ाीे]",
     # ta
     "re:(?<![\u0B80-\u0BFF])ஆர்டர்\\s+(?:செய்யவில்லை|செய்யல|பண்ணல|பண்ணவில்லை|போடவில்லை)",
     "என்னுடைய ஆர்டர் இல்லை",
     "re:(?<![\u0B80-\u0BFF])(?:என்|எங்க|எங்கள்|எங்களுடைய)\\s*ஆர்டர்\\s*(?:இல்லை|அல்ல)",
     "re:ஆர்டர்\\s*(?:பண்ணவே|செய்யவே|போடவே)\\s*இல்லை",
+    "re:(?<![஀-௿])(?:எங்களுடையது|என்னுடையது)\\s*(?:இல்லை|அல்ல)|(?:எங்களுடையத|என்னுடையத)ல்ல",
+    "re:(?<![஀-௿])வாங்க(?:வில்லை|வே\\s*இல்லை|லை)",
 )
 
 _REFUSE = _lexicon(
@@ -259,7 +274,9 @@ _WANT_DELIVERY = _lexicon(
     "चाहिए", "भेज", "re:(?<![\u0900-\u097F])भेजिए", "आ जाइए", "आ जाओ", "आइए", "दोबारा", "फिर से",
     "डिलीवर",
     # ta
-    "வேண்டும்", "அனுப்ப", "வாருங்கள்", "வாங்க", "மீண்டும்", "டெலிவரி", "கொண்டு வா",
+    # "வாங்கவில்லை" (did not buy) / "அனுப்பவில்லை" (did not send) are not delivery verbs.
+    "வேண்டும்", "re:(?<![஀-௿])(?:அனுப்ப|வாங்க)(?!வில்லை|வே\\s*இல்லை|லை)", "வாருங்கள்", "மீண்டும்",
+    "டெலிவரி", "கொண்டு வா",
 )
 
 # "Don't come", "mat bhejo", "வர வேண்டாம்": a delivery verb that is negated says nothing about wanting it.
@@ -321,6 +338,8 @@ yes|yeah|yea|yep|yup|y|ya|ok|okay|okey|okk|k|kk|sure|correct|right|confirmed|con
 perfect|alright|all right|done|go ahead|sounds good|absolutely|of course|that's right|thats right|
 that is right|that's correct|thats correct|that is correct|it's correct|its correct|is correct|
 works|that works|works for me|works fine|book it|proceed|
+is good|that's good|thats good|that is good|all good|very good|great|cool|sure thing|see you|see you then|
+see you there|see ya|
 haan|haa|han|ha|haanji|haan ji|ji|ji haan|jee|theek hai|thik hai|theek|thik|sahi|sahi hai|bilkul|
 accha|acha|achha|chalega|ho jayega|kar do|pakka|theek h|thik h|sahi h|
 हाँ|हां|हा|हाँजी|हांजी|जी|जी हाँ|जी हां|ठीक है|ठीक|सही है|सही|बिल्कुल|बिलकुल|ओके|हाँ जी|हां जी|
@@ -625,6 +644,25 @@ _NEG_REASSURE = re.compile(r"(?<![a-z])no\s+(?:problem|issue|worries|worry|tensi
 _SCOPE_BARRIER = re.compile(r"[,.;!?।\n]|(?<![a-z])(?:but|however|lekin|magar|instead)(?![a-z])"
                             r"|लेकिन|मगर|ஆனால்")
 _WORD = re.compile(r"[a-z0-9']+|[ऀ-ॣ०-ॿ]+|[஀-௿]+")
+# Absence statements drop the date they mention ("I'm out today", "kal main bahar hoon", "நாளை
+# வீட்டில் இல்லை"): English ones look forward, Hindi/Tamil ones back, like the negators.
+_ABSENT_EN = re.compile(r"(?<![a-z'])(?:(?:i'?m|i\s+am|we'?re|we\s+are|i'?ll\s+be|i\s+will\s+be|will\s+be|won'?t\s+be"
+                        r"|was|be)\s+(?:out|away|busy|travell?ing)|out\s+of\s+(?:town|station|city))(?![a-z])")
+_ABSENT_IN = re.compile(r"(?<![a-z])(?:bahar|busy)\s+(?:hoon|hun|hu|rahunga|rahungi|tha|thi)(?![a-z])"
+                        r"|(?<![a-z])ghar\s+(?:pe|par|mein|me)\s+(?:koi\s+)?(?:nahi|nahin|nhi|nai)(?![a-z])"
+                        r"|बाहर\s+(?:हूँ|हूं|रहूँगा|रहूंगा|था|थी)|व्यस्त|घर\s+(?:पर|पे|में)\s+(?:कोई\s+)?(?:नहीं|नही)"
+                        r"|வீட்டில்\s*(?:இல்ல|இருக்க\s*மாட்ட)[஀-௿]*|வெளியூர[஀-௿]*|பிஸி")
+# Backward, a negator reaches the date only directly or across these words (a copula, pronoun or
+# delivery verb): "tomorrow is not possible", "kal mat bhejna", "நாளை அனுப்ப வேண்டாம்". In "kal shaam
+# aana phone mat karna" the negator has its own object and negates the call, not the date.
+_BACK_BRIDGE = frozenset(
+    "is are will would does do be it that i we ko to toh tho bhi then for come deliver send bring aana ana aao "
+    "bhejna bhejo bhej lana main mai hum mujhe mujhse मैं हम को तो भी मुझे मुझसे आना भेजना लाना "
+    "நான் நாங்கள் எனக்கு அனுப்ப வர கொண்டு".split())
+# Forward ("not tomorrow", "can't take it tomorrow") small words do not count toward SCOPE_TOKENS,
+# and a contact word ends the scope: "no need to call ... tomorrow evening" keeps the date.
+_FWD_SKIP = frozenset("to it the be on a an in at for me by this that".split())
+_CONTACT = frozenset("call calling phone ring ringing bell message msg text contact disturb bother knock".split())
 
 
 @dataclass
@@ -636,10 +674,16 @@ class _Phrase:
     negated: bool = False
 
 
-def _reach(text: str, a: int, b: int) -> bool:
-    """A negator at one end of text[a:b] can reach a phrase at the other end."""
+def _reach(text: str, a: int, b: int, forward: bool) -> bool:
+    """A negator at one end of text[a:b] can reach a phrase at the other end (see _BACK_BRIDGE,
+    _FWD_SKIP)."""
     between = text[a:b] if a <= b else ""
-    return not _SCOPE_BARRIER.search(between) and len(_WORD.findall(between)) <= SCOPE_TOKENS
+    words = _WORD.findall(between)
+    if _SCOPE_BARRIER.search(between):
+        return False
+    if not forward:
+        return all(w in _BACK_BRIDGE for w in words)
+    return not _CONTACT.intersection(words) and len([w for w in words if w not in _FWD_SKIP]) <= SCOPE_TOKENS
 
 
 def _phrases_of(found: Mentions) -> list[_Phrase]:
@@ -672,14 +716,20 @@ def _slot_request(lowered: str, now: datetime) -> tuple[SlotRequest, str]:
     phrases = _phrases_of(found)
     scan = _NEG_REASSURE.sub(lambda m: " " * len(m.group()), text)
     blank: list[tuple[int, int]] = []
-    negators = [(m, True) for m in _EN_NEG.finditer(scan)] + [(m, False) for m in _IN_NEG.finditer(scan)]
-    for m, english in negators:
+    # (match, looks forward, looks back): English negators both (forward first), English absence
+    # forward only ("I'm busy tomorrow"), Hindi/Tamil negators and absence back only.
+    negators = ([(m, True, True) for m in _EN_NEG.finditer(scan)] + [(m, True, False) for m in _ABSENT_EN.finditer(scan)]
+                + [(m, False, True) for rx in (_IN_NEG, _ABSENT_IN) for m in rx.finditer(scan)])
+    for m, fwd, back in negators:
         forward = next((p for p in phrases if p.start >= m.end()), None)
         backward = next((p for p in reversed(phrases) if p.end <= m.start()), None)
         target = None
-        if english and forward is not None and _reach(text, m.end(), forward.start):
+        if fwd and forward is not None and _reach(text, m.end(), forward.start, True):
             target = forward
-        elif backward is not None and _reach(text, backward.end, m.start()):
+            if (m.group() == "no" and not text[:m.start()].strip() and forward.dates and forward.slots
+                    and re.match(r"\s*(?:please|pls|plz)(?![a-z])", text[forward.end:])):
+                continue  # "No tomorrow evening please": an answer word, then the request
+        elif back and backward is not None and _reach(text, backward.end, m.start(), False):
             target = backward
         if target is not None:
             target.negated = True

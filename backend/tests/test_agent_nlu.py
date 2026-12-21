@@ -1028,3 +1028,270 @@ def test_r03_f7_charge_refusal_in_tamil_is_discount_not_refuse():
 ])
 def test_r03_f7_not_a_discount(text):
     assert r(text).intent != DISCOUNT, ascii(text)
+
+
+# ================================================================ C-fix2: R-03 round 2
+# Clock and pending slot of the reviewer's fresh probe set: Tue 22 Dec 2026 09:30 IST, Wed 23 evening.
+NOW2 = datetime(2026, 12, 22, 9, 30, tzinfo=IST)
+PENDING2 = (date(2026, 12, 23), "evening")
+
+
+def r2(text, **kw):
+    return understand(text, NOW2, stop_detector=is_stop, **kw)
+
+
+def _resched(cases):
+    return [(lang, t, o, s) for lang, items in cases.items() for t, o, s in items]
+
+
+# ---------------------------------------------------------------- N1: a negation about something else
+
+N1_REQUEST = {
+    "en": [("Tomorrow evening is fine no need to call", 1, "evening"), ("No tomorrow evening please", 1, "evening"),
+           ("tomorrow morning works don't call before coming", 1, "morning"),
+           ("Thursday afternoon please no need to ring the bell", 2, "afternoon"),
+           ("No Friday morning please", 3, "morning"), ("Wednesday evening is good don't phone me", 1, "evening"),
+           ("No need to call just come tomorrow evening", 1, "evening")],
+    "hinglish": [("kal shaam aana phone mat karna", 1, "evening"),
+                 ("parso subah aa jana call mat karna", 2, "morning"),
+                 ("kal dopahar bhej do ghanti mat bajana", 1, "afternoon"),
+                 ("Guruvar shaam ko aana phone nahi karna", 2, "evening")],
+    "hi": [("कल शाम आना फोन मत करना", 1, "evening"), ("परसों सुबह भेज दो कॉल मत करना", 2, "morning"),
+           ("गुरुवार दोपहर आइए घंटी मत बजाना", 2, "afternoon")],
+    "ta": [("நாளை மாலை வாங்க போன் பண்ண வேண்டாம்", 1, "evening"),
+           ("வியாழன் மதியம் வாருங்கள் கால் செய்ய வேண்டாம்", 2, "afternoon"),
+           ("வெள்ளி காலை அனுப்புங்கள் போன் வேண்டாம்", 3, "morning")],
+}
+# The negator still binds when it directly follows the date or comes through a copula pattern.
+N1_NEGATED = {
+    "en": [("Tomorrow evening is not possible, Thursday morning", 2, "morning"),
+           ("Tomorrow won't work, Friday evening", 3, "evening"),
+           ("Not tomorrow, Thursday afternoon", 2, "afternoon")],
+    "hinglish": [("kal shaam nahi ho payega, parso subah", 2, "morning"), ("kal nahi parso", 2, None),
+                 ("kal subah nahi, shaam ko", 1, "evening")],
+    "hi": [("कल शाम नहीं हो पाएगा, परसों सुबह", 2, "morning"), ("कल नहीं, शुक्रवार शाम", 3, "evening"),
+           ("कल सुबह नहीं, शाम को", 1, "evening")],
+    "ta": [("நாளை மாலை முடியாது, வெள்ளி காலை", 3, "morning"), ("நாளை வேண்டாம், வியாழன் மதியம்", 2, "afternoon"),
+           ("நாளை காலை வேண்டாம், மாலை வாருங்கள்", 1, "evening")],
+}
+
+
+@pytest.mark.parametrize("lang,text,offset,slot", _resched(N1_REQUEST) + _resched(N1_NEGATED))
+def test_cfix2_n1_negation_scope(lang, text, offset, slot):
+    res = r2(text)
+    assert res.intent == RESCHEDULE, (ascii(text), res.intents)
+    assert (res.slot.day_offset, res.slot.slot, res.slot.ambiguous) == (offset, slot, False), ascii(text)
+
+
+@pytest.mark.parametrize("text", ["Don't come tomorrow", "kal mat bhejna", "நாளை அனுப்ப வேண்டாம்", "Tomorrow won't work"])
+def test_cfix2_n1_a_lone_negated_date_is_still_no_date(text):
+    assert r2(text).slot.date is None, ascii(text)
+
+
+# ---------------------------------------------------------------- N2: STOP recall through nlu
+
+N2_STOP = {
+    "en": ["Kindly stop", "please stop these messages", "stop all the msgs", "pls stop sending these texts"],
+    "hinglish": ["mujhe aur message nahi chahiye", "Stop kardo ye messages", "band karo ye sab", "kripya band karo",
+                 "msg nahi chahiye ab", "rok do ye msgs"],
+    "hi": ["रोक दो ये मैसेज", "बंद करो ये सब", "मुझे और मैसेज नहीं चाहिए", "कृपया बंद करें", "ये संदेश बंद करो",
+           "कृपया रोक दो ये संदेश"],
+    "ta": ["இனி எனக்கு செய்தி வேண்டாம்", "தயவு செய்து நிறுத்துங்கள்", "மெசேஜ் வேண்டாம்", "தயவுசெய்து நிறுத்துங்க",
+           "இந்த மெசேஜ்களை நிறுத்துங்கள்"],
+}
+N2_NOT_STOP = {
+    "en": ["Did he stop by? no message came, come tomorrow evening", "stop wasting my time",
+           "bus stop near the gate, message me when you reach tomorrow morning"],
+    "hinglish": ["phone band tha isliye message nahi dekha, kal shaam aao", "message nahi aaya kal, parso subah aao",
+                 "dukaan band hai ye sab kal karenge, kal shaam aao"],
+    "hi": ["फोन बंद था इसलिए मैसेज नहीं देखा, कल शाम आइए", "बस स्टॉप पर मैसेज कर देना, कल सुबह",
+           "दुकान बंद है, मैसेज कर दूंगा"],
+    "ta": ["போன் ஆஃப் ஆகியிருந்தது, செய்தி பார்க்கவில்லை, நாளை மாலை வாங்க", "பஸ் ஸ்டாப் அருகில், நாளை காலை வாங்க",
+           "கடை மூடியிருக்கும், நாளை மதியம் வாருங்கள்"],
+}
+
+
+@pytest.mark.parametrize("lang,text", _cases(N2_STOP))
+def test_cfix2_n2_stop(lang, text):
+    assert r2(text).intent == STOP, ascii(text)
+
+
+@pytest.mark.parametrize("lang,text", _cases(N2_NOT_STOP))
+def test_cfix2_n2_not_stop(lang, text):
+    assert r2(text).intent != STOP, ascii(text)
+
+
+# ---------------------------------------------------------------- N3: not ordered
+
+N3_NOT_ORDERED = {
+    "en": ["must be a mistake, I did not buy this", "Wrong parcel, not ours", "I didn't buy anything",
+           "This is not ours", "We never bought this", "wrong package, nobody here wants it"],
+    "hinglish": ["humne koi order nahi diya", "ye hamara nahi hai", "maine kuch kharida nahi", "humne nahi kharida",
+                 "ye parcel mera nahi hai", "koi order nahi diya humne"],
+    "hi": ["यह पार्सल हमारा नहीं है", "मैंने कुछ नहीं खरीदा", "हमने कुछ खरीदा नहीं", "ये मेरा नहीं है"],
+    "ta": ["நான் எதுவும் வாங்கவில்லை", "இது எங்களுடையது இல்லை", "இது என்னுடையது இல்லை",
+           "நாங்கள் எதையும் வாங்கவில்லை", "இந்த பார்சல் எங்களுடையது அல்ல"],
+}
+
+
+@pytest.mark.parametrize("lang,text", _cases(N3_NOT_ORDERED))
+def test_cfix2_n3_not_ordered(lang, text):
+    res = r2(text)
+    assert res.intent == NOT_ORDERED, (ascii(text), res.intents)
+    assert RESCHEDULE not in res.intents, (ascii(text), res.intents)
+
+
+@pytest.mark.parametrize("text,intent", [
+    ("kal mera nahi ho payega, parso shaam aao", RESCHEDULE), ("நாளை மாலை வாங்க", RESCHEDULE),
+    ("நாளை வந்து வாங்கிக்கொள்கிறேன், மாலை வாங்க", RESCHEDULE)])
+def test_cfix2_n3_not_a_not_ordered(text, intent):
+    assert r2(text).intent == intent, ascii(text)
+
+
+# ---------------------------------------------------------------- N4: false ambiguity
+
+N4_DATES = {
+    "en": [("I sat at home all day! come tomorrow morning", 1, "morning"),
+           ("We sat waiting for hours, deliver tomorrow evening", 1, "evening"),
+           ("Deliver on Christmas eve morning", 2, "morning"), ("Christmas eve afternoon please", 2, "afternoon"),
+           ("last night nobody came. tomorrow morning", 1, "morning"),
+           ("Last night the rider never showed up, tomorrow afternoon", 1, "afternoon"),
+           ("My kid is 3rd standard, home by 4. tomorrow evening", 1, "evening"),
+           ("This is the 2nd time it failed, deliver tomorrow morning", 1, "morning"),
+           ("Not possible to pay cash tomorrow, deliver Thursday evening", 2, "evening"),
+           ("Can't arrange cash tomorrow, come Friday morning", 3, "morning"),
+           ("on the 24th afternoon", 2, "afternoon"), ("24th evening please", 2, "evening"),
+           ("Thu eve", 2, "evening"), ("on fri, morning", 3, "morning"), ("tomorrow night", 1, "evening")],
+    "hinglish": [("raat ko phone band tha, kal shaam aao", 1, "evening"), ("kal raat ko aana", 1, "evening"),
+                 ("thu ko shaam", 2, "evening"), ("24th ko dopahar", 2, "afternoon")],
+    "hi": [("रात को फोन बंद था, कल सुबह आइए", 1, "morning"), ("कल रात को आना", 1, "evening"),
+           ("पिछली रात कोई नहीं आया, परसों सुबह", 2, "morning")],
+    "ta": [("இரவு யாரும் வரவில்லை, நாளை காலை வாங்க", 1, "morning"), ("நாளை ராத்திரி வாங்க", 1, "evening"),
+           ("நேற்று இரவு யாரும் வரவில்லை, நாளை மதியம்", 1, "afternoon")],
+}
+
+
+@pytest.mark.parametrize("lang,text,offset,slot", _resched(N4_DATES))
+def test_cfix2_n4_no_false_ambiguity(lang, text, offset, slot):
+    res = r2(text)
+    assert res.intent == RESCHEDULE, (ascii(text), res.intents)
+    assert (res.slot.day_offset, res.slot.slot, res.slot.ambiguous) == (offset, slot, False), ascii(text)
+
+
+@pytest.mark.parametrize("text", ["I sat at home all day", "3rd standard student", "last night nobody came",
+                                  "it was a lovely eve", "raat ko koi nahi aaya"])
+def test_cfix2_n4_no_date_or_slot_from_noise(text):
+    slot = r2(text).slot
+    assert slot.date is None and slot.slot is None, ascii(text)
+
+
+# ---------------------------------------------------------------- N6: discount recall
+
+N6_DISCOUNT = {
+    "en": ["can I get it cheaper", "make it cheaper please", "any cheaper price?", "Can you do it cheaper"],
+    "hinglish": ["delivery charge hata do", "thoda sasta kar do", "COD charge hata dijiye", "sasta karo bhai",
+                 "fee hata do"],
+    "hi": ["डिलीवरी फ्री कर दो", "पैसे लौटा दो", "थोड़ा सस्ता कर दो", "मेरे पैसे लौटाओ", "चार्ज हटा दो", "सस्ता कीजिए"],
+    "ta": ["விலையை குறைங்க", "கொஞ்சம் குறைங்க", "விலையை குறையுங்கள்", "விலை குறைப்பீங்களா"],
+}
+N6_NOT_DISCOUNT = {
+    "en": ["I'm free after 6 tomorrow", "Can you offer an evening slot on Thursday?"],
+    "hinglish": ["kal free hoon shaam ko", "address se flat number hata do, 12B Lake View 400076"],
+    "hi": ["मैं कल फ्री हूँ, शाम को आइए", "कल शाम खाली हूँ, आ जाइए"],
+    "ta": ["ஏதாவது குறை இருந்தால் சொல்லுங்கள், நாளை மாலை வாங்க", "நாளை மாலை ஃப்ரீயா இருப்பேன், வாங்க"],
+}
+
+
+@pytest.mark.parametrize("lang,text", _cases(N6_DISCOUNT))
+def test_cfix2_n6_discount(lang, text):
+    assert r2(text).intent == DISCOUNT, ascii(text)
+
+
+@pytest.mark.parametrize("lang,text", _cases(N6_NOT_DISCOUNT))
+def test_cfix2_n6_not_discount(lang, text):
+    assert r2(text).intent != DISCOUNT, ascii(text)
+
+
+# ---------------------------------------------------------------- N7: chat spellings and absence
+
+N7_DATES = {
+    "en": [("I'm out today. tmw evening?", 1, "evening"), ("tmw morning pls", 1, "morning"),
+           ("tmrow evening", 1, "evening"), ("tomm afternoon", 1, "afternoon"),
+           ("I'm busy tomorrow, Thursday evening please", 2, "evening"),
+           ("I'll be out of town tomorrow, Friday morning works", 3, "morning"),
+           ("I'm busy tomorrow morning but free in the evening", 1, "evening")],
+    "hinglish": [("aaj bahar hoon, kal shaam aao", 1, "evening"),
+                 ("kal ghar pe nahi hoon, parso subah aao", 2, "morning"),
+                 ("kal main bahar hoon parso shaam bhejo", 2, "evening"),
+                 ("Kal main ghar pe nahi tha. Parso subah aana", 2, "morning")],
+    "hi": [("आज मैं बाहर हूँ, कल शाम आइए", 1, "evening"), ("कल घर पर नहीं हूँ, परसों सुबह", 2, "morning"),
+           ("कल मैं व्यस्त हूँ, परसों दोपहर आइए", 2, "afternoon")],
+    "ta": [("இன்று நான் வெளியூரில் இருக்கிறேன், நாளை மாலை வாங்க", 1, "evening"),
+           ("நாளை வீட்டில் இல்லை, வெள்ளி காலை வாங்க", 3, "morning"),
+           ("நாளை நான் பிஸி, வியாழன் மாலை", 2, "evening")],
+}
+
+
+@pytest.mark.parametrize("lang,text,offset,slot", _resched(N7_DATES))
+def test_cfix2_n7_spellings_and_absence(lang, text, offset, slot):
+    res = r2(text)
+    assert res.intent == RESCHEDULE, (ascii(text), res.intents)
+    assert (res.slot.day_offset, res.slot.slot, res.slot.ambiguous) == (offset, slot, False), ascii(text)
+
+
+@pytest.mark.parametrize("text,offset,slot", [
+    ("I'll be home tomorrow evening", 1, "evening"), ("abhi bahar hoon, kal subah dena", 1, "morning"),
+    ("कल मैं घर पर रहूँगा, शाम को ले आइए", 1, "evening"),
+    ("நான் நாளை வீட்டில் இருப்பேன், மதியம் வாருங்கள்", 1, "afternoon")])
+def test_cfix2_n7_presence_is_not_absence(text, offset, slot):
+    res = r2(text)
+    assert (res.intent, res.slot.day_offset, res.slot.slot) == (RESCHEDULE, offset, slot), ascii(text)
+
+
+# ---------------------------------------------------------------- N8: confirm-yes
+
+N8_YES = {
+    "en": ["yes wednesday evening is good", "Sure thing", "yes, see you then", "great", "cool, thanks",
+           "yes that's good", "see you then", "all good", "yes great"],
+    "hinglish": ["haan great", "ok cool bhai", "haan see you then"],
+}
+N8_NOT_YES = {
+    "en": ["yes but morning", "Yes, Thursday", "no", "No, make it morning", "yes? what time exactly",
+           "Yes I want a refund", "yes, deliver to my office", "Good morning", "that's not good", "great, but morning",
+           "see you tomorrow morning"],
+    "hinglish": ["haan par subah", "nahi, parso", "galat hai, subah chahiye", "haan lekin refund chahiye"],
+    "hi": ["नहीं, सुबह", "हाँ लेकिन परसों", "गलत, गुरुवार"],
+    "ta": ["இல்லை, காலை", "ஆம் ஆனால் காலை", "தவறு, வியாழன்"],
+}
+
+
+@pytest.mark.parametrize("lang,text", _cases(N8_YES))
+def test_cfix2_n8_confirm_yes(lang, text):
+    res = r2(text, expecting="confirm", pending=PENDING2)
+    assert res.intent == CONFIRM_YES, (ascii(text), res.intents)
+
+
+@pytest.mark.parametrize("lang,text", _cases(N8_NOT_YES))
+def test_cfix2_n8_not_confirm_yes(lang, text):
+    res = r2(text, expecting="confirm", pending=PENDING2)
+    assert res.intent != CONFIRM_YES, (ascii(text), res.intents)
+
+
+# ---------------------------------------------------------------- N9: abuse
+
+N9_ABUSE = {
+    "en": ["f*** off", "f*** off you clowns", "just F*** OFF", "f**k off"],
+    "hinglish": ["teri maa ki", "teri maa ka", "teri maa ki aankh, kal mat aana"],
+    "hi": ["कमीनों", "कमीनो सुधर जाओ", "हरामखोरों", "कमीनी कंपनी", "तेरी माँ की"],
+}
+
+
+@pytest.mark.parametrize("lang,text", _cases(N9_ABUSE))
+def test_cfix2_n9_abuse(lang, text):
+    assert r2(text).intent == ABUSE, ascii(text)
+
+
+@pytest.mark.parametrize("text", ["take the day off, come tomorrow evening", "meri maa ghar pe hai, kal shaam aao",
+                                  "मेरी माँ घर पर होंगी, कल शाम आइए"])
+def test_cfix2_n9_not_abuse(text):
+    assert r2(text).intent == RESCHEDULE, ascii(text)

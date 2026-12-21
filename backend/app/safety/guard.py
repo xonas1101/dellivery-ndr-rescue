@@ -20,7 +20,10 @@ Pure functions, no I/O. Exported names:
 - ``is_stop(text) -> bool``
     True for an opt-out request: a bare STOP-style message ("stop", "please
     stop", "unsubscribe", "band karo", "बंद करो", "நிறுத்து") or an explicit
-    "stop messaging me" in any of the 4 languages. The text is normalised first:
+    "stop messaging me" in any of the 4 languages, or a stop verb within 3 tokens
+    of a messaging noun ("Stop kardo ye messages", "बंद करो ये सब"), or "message
+    nahi chahiye" forms. Polite prefixes ("kripya", "தயவு செய்து") are dropped
+    before the bare check. The text is normalised first:
     emoji and symbols are dropped and repeated words collapsed ("Stop stop 🛑").
     "send me" counts only before a messaging noun or at the very end ("don't
     send me messages", "don't send me"; not "don't send me this product" or "do
@@ -71,11 +74,12 @@ _TERMS = [
                           r"|रिफंड|रिफ़ंड|पैसे\s*वापस|धनवापसी|பணம்\s*திருப்பி|பணத்தைத்?\s*திருப்பி"
                           r"|ரீஃபண்ட்|ரிஃபண்ட்|ரீபண்ட்", _I)),
     ("discount", re.compile(r"\bdiscount\w*|\brebate\w*|\bchh?oo?t\b|\bchut\b|छूट|डिस्काउंट"
-                            r"|தள்ளுபடி|டிஸ்கவுண்ட்", _I)),
+                            r"|தள்ளுபடி|டிஸ்கவுண்ட்|\b\d+\s*(?:/-)?\s*off\b", _I)),
     ("cashback", re.compile(r"\bcash\s?back\b|कैशबैक|கேஷ்பேக்", _I)),
     ("coupon", re.compile(r"\bcoupons?\b|\bvouchers?\b|\bpromo\s?codes?\b|\bstore\s+credit\b"
                           r"|\bwallet\s+credit\b|कूपन|வவுச்சர்|கூப்பன்", _I)),
-    ("free", re.compile(r"\bfree\s+(?:delivery|shipping|gift|product|mein|me|main|of)\b|\bfor\s+free\b"
+    ("free", re.compile(r"\bfree\s+(?:delivery|shipping|gift|product|mein|me|main|of|for\s+you)\b|\bfor\s+free\b"
+                        r"|\bmake\s+(?:it|this|the\s+delivery)\s+free\b"
                         r"|\bcomplimentary\b|\bmu?ft\b|मुफ़्त|मुफ्त|फ्री\s*(?:डिलीवरी|में)"
                         r"|இலவச|ஃப்ரீ", _I)),
     ("waive", re.compile(r"\bwaive\w*|\bwaiver\b|\b(?:charge|charges|shulk|fee|fees)\s+maaf\b"
@@ -91,7 +95,7 @@ _TERMS = [
 # ("₹100", "Rs. 50", "100 rupaye", "100 ரூபாய்") are folded into one token, "<amt>", first.
 PROXIMITY = 3
 _AMOUNT = re.compile(
-    r"(?:₹|\brs\.?|\binr)\s*\d[\d,]*(?:\.\d+)?|\b\d[\d,]*\s*(?:rupees?|rupaye|rupaiye|rupaya|rs\b|inr\b)"
+    r"(?:₹|\brs\.?|\binr)\s*\d[\d,]*(?:\.\d+)?|\b\d[\d,]*\s*(?:rupees?|rupaye|rupaiye|rupaya|rupay|rupye|rupiye|rs\b|inr\b)"
     r"|\d[\d,]*\s*(?:रुपये|रुपए|रुपया|रुपयों)|\d[\d,]*\s*ரூபா\S*", _I)
 _TA = "[஀-௿]*"  # Tamil suffixes (இலவசம், டெலிவரிக்கு)
 _PAIRS = [
@@ -109,6 +113,9 @@ _PAIRS = [
      re.compile(r"credit\w*|क्रेडिट|கிரெடிட்" + _TA, _I),
      re.compile(r"<amt>|wallet|account|वॉलेट|खाते|வாலட்" + _TA, _I)),
 ]
+
+# "free" about a person ("Are you free for delivery?", "I'm free", "feel free") offers nothing.
+_FREE_PERSON = re.compile(r"(?:^|\s)(?:are\s+you|you\s+are|you'?re|i'?m|i\s+am|feel)$")
 
 # Refusal negations only. Tag questions ("na", "न") and imperatives ("mat", "मत")
 # are deliberately absent: "discount milega na?" is still a promise.
@@ -195,7 +202,8 @@ def check_promise(text: str) -> PromiseVerdict:
         for label, rx in _TERMS:
             hits += [(label, {_index_at(toks, m.start())}) for m in rx.finditer(clause)]
         for label, rx_a, rx_b in _PAIRS:
-            a = [i for i, (_, _, t) in enumerate(toks) if _token_is(rx_a, t)]
+            a = [i for i, (_, _, t) in enumerate(toks) if _token_is(rx_a, t) and not (
+                label == "free_delivery" and _FREE_PERSON.search(" ".join(x for _, _, x in toks[max(0, i - 2):i])))]
             b = [i for i, (_, _, t) in enumerate(toks) if _token_is(rx_b, t)]
             hits += [(label, {i, j}) for i in a for j in b if i != j and abs(i - j) <= PROXIMITY]
         term_idx = set().union(*(h for _, h in hits)) if hits else set()
@@ -248,6 +256,22 @@ _STOP_PATTERNS = [
                r"|பண்ணாத\S*|செய்யாத\S*|நிறுத்த\S*)"),
 ]
 
+# A stop verb and a messaging noun ("ye sab" = all this) within 3 tokens, in either order:
+# "Stop kardo ye messages", "रोक दो ये मैसेज", "ये सब बंद कीजिए". Not "bus stop", "stop by" or a
+# state ("phone band tha", "dukaan band hai").
+_STOP_VERB = (r"(?:(?<!bus\s)(?<!\S)stop(?!\S)(?!\s+by(?!\S))|(?<!\S)band\s+(?:kar\S*|kijiye|kariye)"
+              r"|(?<!\S)rok\s+(?:do|dijiye|dein|dena|lo)(?!\S)|(?<!\S)बंद\s*(?:कर\S*|कीजिए)"
+              r"|(?<!\S)रोक\s*(?:दो|दीजिए|दें|दे)(?!\S)|(?<!\S)நிறுத்து\S*)")
+_STOP_NOUN = rf"(?:(?<!\S)(?:{_MSG_EN}|{_MSG_HI})\S*|{_MSG_TA}\S*|(?<!\S)(?:ye|yeh|ये)\s+(?:sab|सब)(?!\S))"
+_STOP_PATTERNS += [
+    re.compile(rf"{_STOP_VERB}(?:\s+\S+){{0,2}}?\s+{_STOP_NOUN}|{_STOP_NOUN}(?:\s+\S+){{0,2}}?\s+{_STOP_VERB}", _I),
+    # "mujhe aur message nahi chahiye", "मैसेज नहीं चाहिए", "இனி எனக்கு செய்தி வேண்டாம்".
+    re.compile(rf"(?<!\S)(?:{_MSG_EN}|{_MSG_HI})\s+(?:\S+\s+)?(?:nahi|nahin|nhi|nai|नहीं|नही)\s+"
+               rf"(?:chahiye|chaiye|चाहिए)|{_MSG_TA}\S*\s+(?:\S+\s+)?(?:வேண்டாம்|வேணாம்)", _I),
+]
+# Polite prefixes dropped before the bare-STOP check: "kripya band karo", "தயவு செய்து நிறுத்துங்கள்".
+_POLITE = re.compile(r"^(?:please|pls|plz|kindly|kripya|krupya|कृपया|தயவு\s*செய்து)\s+")
+
 # Emoji, pictographs and other symbols carry no words: "stop 🛑" is "stop".
 _NON_WORD = re.compile(r"[^\w\s'\-\u0900-\u097F\u0B80-\u0BFF]+")
 
@@ -268,6 +292,9 @@ def is_stop(text: str) -> bool:
     t = _normalise(text)
     if not t:
         return False
-    if t in _BARE_STOP:
+    bare = t
+    while _POLITE.match(bare):
+        bare = _POLITE.sub("", bare, count=1)
+    if t in _BARE_STOP or bare in _BARE_STOP:
         return True
     return any(p.search(t) for p in _STOP_PATTERNS)

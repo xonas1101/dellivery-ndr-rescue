@@ -358,8 +358,33 @@ def test_r03_numeric_with_year_or_keyword_is_still_a_date():
 
 
 def test_r03_day_of_month_rolls_to_next_month_when_past():
-    assert parse_request("5th", MON).date == date(2027, 1, 5)
-    assert parse_request("21st", MON).date == date(2026, 12, 21)  # today counts
+    # C-fix2 N4: a bare ordinal needs "on"/"the" or a slot word, so these carry "on" / "the".
+    assert parse_request("on 5th", MON).date == date(2027, 1, 5)
+    assert parse_request("the 21st", MON).date == date(2026, 12, 21)  # today counts
+
+
+# ---------------------------------------------------------------- C-fix2 (R-03 round 2)
+
+@pytest.mark.parametrize("text,offset,slot", [
+    ("tmw evening", 1, "evening"), ("tmrow morning", 1, "morning"), ("tomm afternoon", 1, "afternoon"),
+    ("Christmas eve morning", 3, "morning"), ("xmas eve evening", 3, "evening"),
+    ("on sat", 5, None), ("sat morning", 5, "morning"), ("thu ko shaam", 3, "evening"), ("Wed eve", 2, "evening"),
+    ("tomorrow night", 1, "evening"), ("kal raat ko", 1, "evening"), ("कल रात", 1, "evening"),
+    ("நாளை இரவு", 1, "evening"), ("on 23rd", 2, None), ("the 23rd", 2, None), ("23rd evening", 2, "evening"),
+    ("evening, 23rd", 2, "evening"), ("23rd ko shaam", 2, "evening"),
+    ("Pls reattempt wednesday post lunch", 2, "afternoon"), ("tomorrow after lunch", 1, "afternoon"),
+])
+def test_cfix2_n4_n7_anchored_forms(text, offset, slot):
+    req = parse_request(text, MON)
+    assert (req.day_offset, req.slot, req.ambiguous) == (offset, slot, False), text
+
+
+@pytest.mark.parametrize("text", [
+    "I sat at home all day", "mon", "3rd standard", "23rd", "the 2nd time", "last night", "raat ko",
+    "रात को फोन बंद था", "இரவு யாரும் வரவில்லை", "a lovely eve", "Christmas", "I fri-ed it"])
+def test_cfix2_n4_unanchored_words_are_not_dates_or_slots(text):
+    req = parse_request(text, MON)
+    assert req.date is None and req.slot is None, text
 
 
 def test_r03_find_mentions_reports_spans():

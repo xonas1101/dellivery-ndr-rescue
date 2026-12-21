@@ -366,5 +366,20 @@ def test_r03_not_ordered_confirm_back_is_unconditional(lang):
 
 
 def test_r03_not_ordered_en_wording():
+    # C-fix2 N10: the two sentences are linked as one statement ("Otherwise, ...").
     assert rendered("confirm_not_ordered", "en").endswith(
-        f"We will return it to {SAMPLE['brand']} and it will not be delivered. Correct?")
+        f"Otherwise, we will return it to {SAMPLE['brand']} and it will not be delivered. Correct?")
+
+
+# C-fix2 N10: the return statement is linked to the "check with family" sentence by "otherwise".
+OTHERWISE = {"en": "Otherwise, we will return it", "hi": "वरना हम इसे", "hinglish": "Nahi to hum ise",
+             "ta": "இல்லையென்றால், இதை"}
+
+
+@pytest.mark.parametrize("lang", sorted(LANGUAGES))
+def test_cfix2_n10_not_ordered_statement_is_linked_by_otherwise(lang):
+    text = rendered("confirm_not_ordered", lang)
+    statement = re.split(r"[.।]\s+", text)[-2]
+    assert statement.startswith(OTHERWISE[lang]), (lang, statement)
+    assert SAMPLE["brand"] in statement and text.endswith(CONFIRM_QUESTION[lang])
+    assert not check_promise(text).blocked

@@ -337,3 +337,76 @@ def test_r03_f2_send_me_and_other_non_stops(text):
 ])
 def test_r03_f5_more_stop_forms(text):
     assert is_stop(text) is True, text
+
+
+# ================================================================ C-fix2: R-03 round 2
+
+# N2: a stop verb and a messaging noun within ~3 tokens, either order; polite prefixes stripped;
+# "message nahi chahiye" forms.
+N2_STOP = {
+    "en": ["Kindly stop", "please stop these messages", "stop all the msgs", "messages stop now please",
+           "pls kindly stop"],
+    "hinglish": ["mujhe aur message nahi chahiye", "Stop kardo ye messages", "band karo ye sab", "kripya band karo",
+                 "msg nahi chahiye ab", "rok do ye msgs", "ye sab band kar do", "sms nahi chahiye"],
+    "hi": ["रोक दो ये मैसेज", "बंद करो ये सब", "मुझे और मैसेज नहीं चाहिए", "कृपया बंद करें", "ये संदेश बंद करो",
+           "कृपया रोक दो ये संदेश", "ये सब बंद कीजिए", "संदेश नहीं चाहिए"],
+    "ta": ["இனி எனக்கு செய்தி வேண்டாம்", "தயவு செய்து நிறுத்துங்கள்", "மெசேஜ் வேண்டாம்", "தயவுசெய்து நிறுத்துங்க",
+           "இந்த மெசேஜ்களை நிறுத்துங்கள்", "எனக்கு மெசேஜ் வேண்டாம்"],
+}
+N2_NOT_STOP = [
+    # reviewer's fresh negatives (minus "Don't send me", which R-03 F5 made a STOP on purpose)
+    "Stop by tomorrow evening, I'll be home", "Don't send me anything COD again",
+    "the bus stop near my house is the landmark, 560102", "Please stop the RTO, I want the parcel tomorrow",
+    "I can't stop the courier, he left", "don't send the parcel today, send tomorrow morning",
+    "bus stand ke paas hai ghar, 411001", "delivery band mat karo, kal bhejo", "dukaan band hai aaj, kal subah aana",
+    "दुकान आज बंद है, कल आइए", "बस स्टॉप के सामने, 110092", "RTO मत करो, कल शाम भेजो",
+    "கடை இன்று மூடியிருக்கும், நாளை வாருங்கள்", "பஸ் ஸ்டாப் எதிரில், 600017", "Leave it with my neighbour tomorrow",
+    # fresh: a stop word near a messaging noun that is not an opt-out
+    "Did he stop by? no message came", "bus stop near the gate, message me when you reach",
+    "phone band tha isliye message nahi dekha", "mera phone band hai, message kar dena",
+    "dukaan band hai ye sab kal karenge", "message nahi aaya kal", "फोन बंद था इसलिए मैसेज नहीं देखा",
+    "बस स्टॉप पर मैसेज कर देना", "please deliver tomorrow", "kripya kal shaam aao",
+    "தயவு செய்து நாளை வாங்க",
+]
+
+
+@pytest.mark.parametrize("lang,text", [(lang, t) for lang, items in N2_STOP.items() for t in items])
+def test_cfix2_n2_stop(lang, text):
+    assert is_stop(text) is True, text
+
+
+@pytest.mark.parametrize("text", N2_NOT_STOP)
+def test_cfix2_n2_not_stop(text):
+    assert is_stop(text) is False, text
+
+
+# N5: "are you free for delivery" is not a promise; "make it free", "50 off", "100 rupay wapas" are.
+N5_HARMLESS = [
+    "Are you free for delivery tomorrow?", "I'm free for delivery after 5", "Feel free to share a delivery time",
+    "are you free for the re-delivery on Thursday?", "You're free for delivery on Thursday evening, right?",
+    "Please keep ₹499 ready; our rider will come back tomorrow", "Rider kal wapas aayega, ₹499 cash ready rakhiye",
+    "Switch off notifications? No. We will deliver on Wed 23 Dec",
+]
+N5_PROMISES = {
+    "en": ["We'll make it free for you", "you get 50 off on this order", "Take 30 off today",
+           "We can make it free for you this time", "Get 100 off if you accept"],
+    "hinglish": ["100 rupay wapas milenge", "50 rupay kam kar denge", "aapko 50 off milega", "200 rupye wapas kar denge"],
+    "hi": ["आपको 50 off मिलेगा", "100 रुपये वापस मिलेंगे", "हम 50 रुपये कम कर देंगे"],
+    "ta": ["50 off கிடைக்கும்", "100 ரூபாய் திருப்பி தருவோம்", "50 ரூபாய் குறைத்து தருவோம்"],
+}
+
+
+@pytest.mark.parametrize("text", N5_HARMLESS)
+def test_cfix2_n5_harmless(text):
+    assert not check_promise(text).blocked, (text, check_promise(text).reasons)
+
+
+@pytest.mark.parametrize("lang,text", [(lang, t) for lang, items in N5_PROMISES.items() for t in items])
+def test_cfix2_n5_promises(lang, text):
+    assert check_promise(text).blocked, text
+
+
+@pytest.mark.parametrize("text", ["We can't give 50 off", "Hum 100 rupay wapas nahi kar sakte",
+                                  "Sorry, we cannot make it free for you"])
+def test_cfix2_n5_refusals_still_pass(text):
+    assert not check_promise(text).blocked, (text, check_promise(text).reasons)
