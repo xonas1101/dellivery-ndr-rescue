@@ -1,0 +1,525 @@
+"""Reviewed reply templates in en, hi (Devanagari), hinglish (Roman) and ta (Tamil script).
+
+Pure functions, no I/O. Every customer-facing reply comes from TEMPLATES; the LLM never writes
+reply text, so a discount or refund promise cannot be generated. Exported names:
+
+- ``TEMPLATES[key][lang]``: ``str.format`` strings; ``KEYS``: all keys.
+- ``render(key, lang, **fields) -> str``: fills one template.
+    * ``lang``: a code from ``LANGUAGES`` (case-insensitive). ``None``, ``"undetermined"`` or any
+      unknown value renders the English and Hindi versions joined by a newline (F9: an NDR with no
+      ``preferred_language``; later script-neutral turns such as "STOP" keep that).
+    * ``date`` values (``datetime.date``, never ``datetime``) are written with
+      ``slots.format_date``; ``slot`` (one of ``SLOTS``) becomes ``{slot_label}``, and ``date`` +
+      ``slot`` become ``{when}`` via ``slots.format_date_slot``: an explicit weekday + date, never a
+      relative day word. ``line1``, ``landmark``, ``city`` (optional) and ``pincode`` become
+      ``{address}``.
+    * Other values are customer or shipment data: flattened to one line and capped at
+      MAX_FIELD_LEN; they are inserted as data and never re-formatted.
+    * Raises ``KeyError`` (unknown key), ``ValueError`` (missing/empty field, unknown slot),
+      ``TypeError`` (a datetime for a date field) and ``PromiseBlockedError`` when the rendered
+      text fails ``safety.guard.check_promise`` (e.g. a customer-typed "50% off" echoed in an
+      address). The caller must then not send it; send ``handoff`` instead.
+- ``YES_NO_KEYS``: the only keys that end in a yes/no question. All of them are confirm-backs
+  (prefix ``confirm_``) ending in "Correct?" / "सही है?" / "Sahi hai?" / "சரியா?", matching the
+  gold customer's bare "Yes, correct". Every other question in a template is an open (wh-)
+  question, so a stray "yes" can only ever confirm a confirm-back.
+- ``greeting_key(reason_code)``: the greeting for an NDR, chosen from ``reason_code`` only (the
+  sandbox ``courier_remark`` is always "Phone switched off..." and must not drive the flow).
+- ``alt_confirm_key(check_reason)``: the confirm-back that offers the nearest valid slot when
+  ``slots.check`` returns "sunday", "too_far", "past" or "slot_passed".
+
+Which template to send, and when, is the orchestrator's decision: ``success_*`` only after
+``WritebackResult.ok``; ``write_unconfirmed`` when the write deadline passes unverified (D10);
+``write_failed`` for rejected/failed; ``slot_change_handoff`` for a different slot after a booking
+or ``duplicate_blocked``. Hindi and Tamil are kept short and literal pending native review (D8).
+"""
+from __future__ import annotations
+
+import re
+import string
+import unicodedata
+from datetime import date, datetime
+
+from app.agent.lang import LANGUAGES, normalize_language
+from app.agent.slots import SLOTS, SLOT_LABELS, format_date, format_date_slot
+from app.safety.guard import check_promise
+
+__all__ = [
+    "TEMPLATES", "KEYS", "YES_NO_KEYS", "BILINGUAL", "MAX_FIELD_LEN", "PromiseBlockedError",
+    "render", "greeting_key", "alt_confirm_key", "template_fields",
+]
+
+MAX_FIELD_LEN = 120
+BILINGUAL = ("en", "hi")  # greeting languages when the NDR has no preferred_language (F9)
+
+
+class PromiseBlockedError(ValueError):
+    """A rendered reply failed the promise guard and must not be sent."""
+
+    def __init__(self, key: str, reasons: tuple[str, ...]):
+        super().__init__(f"template {key!r} blocked by the promise guard: {', '.join(reasons)}")
+        self.key = key
+        self.reasons = reasons
+
+
+_CONFIRM = {"en": "Correct?", "hi": "सही है?", "hinglish": "Sahi hai?", "ta": "சரியா?"}
+
+TEMPLATES: dict[str, dict[str, str]] = {
+    # ------------------------------------------------------------ greetings (by reason_code)
+    "greeting_not_reachable": {
+        "en": "Hello from Dellivery. We could not deliver your {brand} order because we could not "
+              "reach you. When should we deliver again? Please tell us a day (within the next 3 days, "
+              "not Sunday) and a time: morning, afternoon or evening.",
+        "hi": "नमस्ते, Dellivery से। आपसे संपर्क नहीं हो पाया, इसलिए आपका {brand} ऑर्डर डिलीवर नहीं "
+              "हुआ। हम दोबारा कब डिलीवर करें? अगले 3 दिनों में कोई दिन (रविवार नहीं) और समय बताइए: "
+              "सुबह, दोपहर या शाम।",
+        "hinglish": "Namaste, Dellivery se. Aapse baat nahi ho payi, isliye aapka {brand} order deliver "
+                    "nahi hua. Hum dobara kab deliver karein? Agle 3 din mein koi din (Sunday nahi) aur "
+                    "time batayein: subah, dopahar ya shaam.",
+        "ta": "வணக்கம், Dellivery-இலிருந்து. உங்களைத் தொடர்பு கொள்ள முடியவில்லை, அதனால் உங்கள் "
+              "{brand} ஆர்டர் டெலிவரி ஆகவில்லை. மீண்டும் எப்போது டெலிவரி செய்யலாம்? அடுத்த 3 "
+              "நாட்களில் ஒரு நாள் (ஞாயிறு தவிர) மற்றும் நேரம் சொல்லுங்கள்: காலை, மதியம் அல்லது மாலை.",
+    },
+    "greeting_address_issue": {
+        "en": "Hello from Dellivery. We could not deliver your {brand} order because of a problem "
+              "with the address. Please send the correct address: house or flat number, a landmark "
+              "and the 6-digit pincode.",
+        "hi": "नमस्ते, Dellivery से। पते में समस्या के कारण आपका {brand} ऑर्डर डिलीवर नहीं हुआ। कृपया "
+              "सही पता भेजें: मकान या फ्लैट नंबर, पास का लैंडमार्क और 6 अंकों का पिनकोड।",
+        "hinglish": "Namaste, Dellivery se. Address mein problem ki wajah se aapka {brand} order "
+                    "deliver nahi hua. Please sahi address bhejiye: ghar ya flat number, paas ka "
+                    "landmark aur 6 digit ka pincode.",
+        "ta": "வணக்கம், Dellivery-இலிருந்து. முகவரியில் பிரச்சனை இருந்ததால் உங்கள் {brand} ஆர்டர் "
+              "டெலிவரி ஆகவில்லை. சரியான முகவரியை அனுப்புங்கள்: வீடு அல்லது ஃப்ளாட் எண், அருகிலுள்ள "
+              "அடையாளம் மற்றும் 6 இலக்க பின்கோடு.",
+    },
+    "greeting_future_delivery": {
+        "en": "Hello from Dellivery. You asked us to deliver your {brand} order later. Which day and "
+              "time suit you? We can deliver within the next 3 days (not Sunday): morning, afternoon "
+              "or evening.",
+        "hi": "नमस्ते, Dellivery से। आपने अपना {brand} ऑर्डर बाद में मँगाने को कहा था। कौन सा दिन और "
+              "समय ठीक रहेगा? हम अगले 3 दिनों में (रविवार नहीं) सुबह, दोपहर या शाम को डिलीवर कर "
+              "सकते हैं।",
+        "hinglish": "Namaste, Dellivery se. Aapne apna {brand} order baad mein mangwane ko kaha tha. "
+                    "Kaunsa din aur time theek rahega? Hum agle 3 din mein (Sunday nahi) subah, "
+                    "dopahar ya shaam ko deliver kar sakte hain.",
+        "ta": "வணக்கம், Dellivery-இலிருந்து. உங்கள் {brand} ஆர்டரை பிறகு டெலிவரி செய்யச் "
+              "சொன்னீர்கள். எந்த நாள், எந்த நேரம் வசதி? அடுத்த 3 நாட்களில் (ஞாயிறு தவிர) காலை, "
+              "மதியம் அல்லது மாலை டெலிவரி செய்யலாம்.",
+    },
+    "greeting_refused": {
+        "en": "Hello from Dellivery. Your {brand} order was not accepted at delivery. Please tell us "
+              "what you would like: a new delivery day and time, or a return to {brand}.",
+        "hi": "नमस्ते, Dellivery से। आपका {brand} ऑर्डर डिलीवरी पर लिया नहीं गया। कृपया बताइए आप "
+              "क्या चाहते हैं: नई डिलीवरी का दिन और समय, या {brand} को वापसी।",
+        "hinglish": "Namaste, Dellivery se. Aapka {brand} order delivery par liya nahi gaya. Please "
+                    "batayein aap kya chahte hain: nayi delivery ka din aur time, ya {brand} ko wapas "
+                    "bhejna.",
+        "ta": "வணக்கம், Dellivery-இலிருந்து. உங்கள் {brand} ஆர்டர் டெலிவரியின் போது பெறப்படவில்லை. "
+              "உங்களுக்கு என்ன வேண்டும் என்று சொல்லுங்கள்: புதிய டெலிவரி நாள் மற்றும் நேரம், அல்லது "
+              "{brand}-க்கு திருப்பி அனுப்புதல்.",
+    },
+    "greeting_cod_not_ready": {
+        "en": "Hello from Dellivery. Your {brand} order is cash on delivery, and the cash was not "
+              "ready at delivery. You can choose a new delivery day and time, or pay online with a "
+              "payment link. What would you prefer?",
+        "hi": "नमस्ते, Dellivery से। आपका {brand} ऑर्डर कैश ऑन डिलीवरी है, और डिलीवरी के समय नकद "
+              "तैयार नहीं था। आप नई डिलीवरी का दिन और समय चुन सकते हैं, या पेमेंट लिंक से ऑनलाइन "
+              "भुगतान कर सकते हैं। आप कौन सा विकल्प चाहेंगे?",
+        "hinglish": "Namaste, Dellivery se. Aapka {brand} order cash on delivery hai, aur delivery ke "
+                    "time cash ready nahi tha. Aap nayi delivery ka din aur time chun sakte hain, ya "
+                    "payment link se online pay kar sakte hain. Aap kaunsa option chahenge?",
+        "ta": "வணக்கம், Dellivery-இலிருந்து. உங்கள் {brand} ஆர்டர் கேஷ் ஆன் டெலிவரி. டெலிவரியின் "
+              "போது பணம் தயாராக இல்லை. புதிய டெலிவரி நாள், நேரம் தேர்வு செய்யலாம், அல்லது பேமெண்ட் "
+              "லிங்க் மூலம் ஆன்லைனில் செலுத்தலாம். எதை விரும்புகிறீர்கள்?",
+    },
+    "greeting_other": {
+        "en": "Hello from Dellivery. We could not deliver your {brand} order. When should we deliver "
+              "again? Please tell us a day (within the next 3 days, not Sunday) and a time: morning, "
+              "afternoon or evening.",
+        "hi": "नमस्ते, Dellivery से। आपका {brand} ऑर्डर डिलीवर नहीं हो पाया। हम दोबारा कब डिलीवर "
+              "करें? अगले 3 दिनों में कोई दिन (रविवार नहीं) और समय बताइए: सुबह, दोपहर या शाम।",
+        "hinglish": "Namaste, Dellivery se. Aapka {brand} order deliver nahi ho paya. Hum dobara kab "
+                    "deliver karein? Agle 3 din mein koi din (Sunday nahi) aur time batayein: subah, "
+                    "dopahar ya shaam.",
+        "ta": "வணக்கம், Dellivery-இலிருந்து. உங்கள் {brand} ஆர்டர் டெலிவரி ஆகவில்லை. மீண்டும் "
+              "எப்போது டெலிவரி செய்யலாம்? அடுத்த 3 நாட்களில் ஒரு நாள் (ஞாயிறு தவிர) மற்றும் நேரம் "
+              "சொல்லுங்கள்: காலை, மதியம் அல்லது மாலை.",
+    },
+    # ------------------------------------------------------------ re-attempt: ask
+    "ask_slot": {
+        "en": "When should we deliver? Please tell us a day from {first_date} to {last_date} (not "
+              "Sunday) and a time: morning, afternoon or evening.",
+        "hi": "हम कब डिलीवर करें? {first_date} से {last_date} के बीच कोई दिन (रविवार नहीं) और समय "
+              "बताइए: सुबह, दोपहर या शाम।",
+        "hinglish": "Hum kab deliver karein? {first_date} se {last_date} ke beech koi din (Sunday nahi) "
+                    "aur time batayein: subah, dopahar ya shaam.",
+        "ta": "எப்போது டெலிவரி செய்யலாம்? {first_date} முதல் {last_date} வரை ஒரு நாள் (ஞாயிறு தவிர) "
+              "மற்றும் நேரம் சொல்லுங்கள்: காலை, மதியம் அல்லது மாலை.",
+    },
+    "ask_slot_time": {
+        "en": "Which time on {date} suits you: morning, afternoon or evening?",
+        "hi": "{date} को कौन सा समय ठीक रहेगा: सुबह, दोपहर या शाम?",
+        "hinglish": "{date} ko kaunsa time theek rahega: subah, dopahar ya shaam?",
+        "ta": "{date} அன்று எந்த நேரம் வசதி: காலை, மதியம் அல்லது மாலை?",
+    },
+    "ask_slot_day": {
+        "en": "Which day should we deliver in the {slot_label}? Please pick a day from {first_date} "
+              "to {last_date} (not Sunday).",
+        "hi": "{slot_label} में किस दिन डिलीवर करें? {first_date} से {last_date} के बीच कोई दिन "
+              "चुनिए (रविवार नहीं)।",
+        "hinglish": "{slot_label} mein kis din deliver karein? {first_date} se {last_date} ke beech koi "
+                    "din chuniye (Sunday nahi).",
+        "ta": "{slot_label} நேரத்தில் எந்த நாள் டெலிவரி செய்யலாம்? {first_date} முதல் {last_date} "
+              "வரை ஒரு நாள் தேர்வு செய்யுங்கள் (ஞாயிறு தவிர).",
+    },
+    "clarify_slot": {
+        "en": "You mentioned more than one day or time. Which one should we use?",
+        "hi": "आपने एक से ज़्यादा दिन या समय बताए। हम कौन सा रखें?",
+        "hinglish": "Aapne ek se zyada din ya time bataye. Hum kaunsa rakhein?",
+        "ta": "நீங்கள் ஒன்றுக்கு மேற்பட்ட நாள் அல்லது நேரம் சொன்னீர்கள். எதை எடுத்துக்கொள்ளலாம்?",
+    },
+    # ------------------------------------------------------------ re-attempt: confirm-backs
+    "confirm_reattempt": {
+        "en": "We will deliver again on {when}. " + _CONFIRM["en"],
+        "hi": "दोबारा डिलीवरी: {when}। " + _CONFIRM["hi"],
+        "hinglish": "Dobara delivery: {when}. " + _CONFIRM["hinglish"],
+        "ta": "மீண்டும் டெலிவரி: {when}. " + _CONFIRM["ta"],
+    },
+    "confirm_alt_sunday": {
+        "en": "We do not deliver on Sundays. The nearest option is {when}. " + _CONFIRM["en"],
+        "hi": "रविवार को डिलीवरी नहीं होती। सबसे नज़दीकी समय: {when}। " + _CONFIRM["hi"],
+        "hinglish": "Sunday ko delivery nahi hoti. Sabse nazdeek option: {when}. " + _CONFIRM["hinglish"],
+        "ta": "ஞாயிறு அன்று டெலிவரி இல்லை. அருகிலுள்ள நேரம்: {when}. " + _CONFIRM["ta"],
+    },
+    "confirm_alt_too_far": {
+        "en": "We can deliver only until {last_date}. The nearest option is {when}. " + _CONFIRM["en"],
+        "hi": "हम केवल {last_date} तक डिलीवर कर सकते हैं। सबसे नज़दीकी समय: {when}। " + _CONFIRM["hi"],
+        "hinglish": "Hum sirf {last_date} tak deliver kar sakte hain. Sabse nazdeek option: {when}. "
+                    + _CONFIRM["hinglish"],
+        "ta": "{last_date} வரை மட்டுமே டெலிவரி செய்ய முடியும். அருகிலுள்ள நேரம்: {when}. " + _CONFIRM["ta"],
+    },
+    "confirm_alt_slot_passed": {
+        "en": "That time has already passed. The next option is {when}. " + _CONFIRM["en"],
+        "hi": "वह समय निकल चुका है। अगला समय: {when}। " + _CONFIRM["hi"],
+        "hinglish": "Woh time nikal chuka hai. Agla option: {when}. " + _CONFIRM["hinglish"],
+        "ta": "அந்த நேரம் கடந்துவிட்டது. அடுத்த நேரம்: {when}. " + _CONFIRM["ta"],
+    },
+    # ------------------------------------------------------------ address
+    "ask_address": {
+        "en": "Please send the full address: house or flat number, a landmark and the 6-digit pincode.",
+        "hi": "कृपया पूरा पता भेजें: मकान या फ्लैट नंबर, पास का लैंडमार्क और 6 अंकों का पिनकोड।",
+        "hinglish": "Please pura address bhejiye: ghar ya flat number, paas ka landmark aur 6 digit ka "
+                    "pincode.",
+        "ta": "முழு முகவரியை அனுப்புங்கள்: வீடு அல்லது ஃப்ளாட் எண், அருகிலுள்ள அடையாளம் மற்றும் 6 "
+              "இலக்க பின்கோடு.",
+    },
+    "ask_pincode": {
+        "en": "Please send the 6-digit pincode of this address.",
+        "hi": "कृपया इस पते का 6 अंकों का पिनकोड भेजें।",
+        "hinglish": "Please is address ka 6 digit ka pincode bhejiye.",
+        "ta": "இந்த முகவரியின் 6 இலக்க பின்கோடை அனுப்புங்கள்.",
+    },
+    "pincode_invalid": {
+        "en": "{pincode} is not a valid pincode. Please send the correct 6-digit pincode.",
+        "hi": "{pincode} सही पिनकोड नहीं है। कृपया सही 6 अंकों का पिनकोड भेजें।",
+        "hinglish": "{pincode} sahi pincode nahi hai. Please sahi 6 digit ka pincode bhejiye.",
+        "ta": "{pincode} சரியான பின்கோடு இல்லை. சரியான 6 இலக்க பின்கோடை அனுப்புங்கள்.",
+    },
+    "pincode_unserviceable": {
+        "en": "Sorry, we cannot deliver to pincode {pincode}. Please check it and send the correct "
+              "pincode, or ask us to return the order to {brand}.",
+        "hi": "माफ़ कीजिए, पिनकोड {pincode} पर हम डिलीवर नहीं कर सकते। कृपया पिनकोड जाँचकर सही पिनकोड "
+              "भेजें, या ऑर्डर {brand} को वापस भेजने के लिए कहें।",
+        "hinglish": "Sorry, pincode {pincode} par hum deliver nahi kar sakte. Please pincode check karke "
+                    "sahi pincode bhejiye, ya order {brand} ko wapas bhejne ke liye kahein.",
+        "ta": "மன்னிக்கவும், {pincode} பின்கோடுக்கு டெலிவரி செய்ய முடியாது. பின்கோடை சரிபார்த்து "
+              "சரியானதை அனுப்புங்கள், அல்லது ஆர்டரை {brand}-க்கு திருப்பி அனுப்பச் சொல்லுங்கள்.",
+    },
+    "confirm_address": {
+        "en": "We will deliver to this address: {address}. " + _CONFIRM["en"],
+        "hi": "हम इस पते पर डिलीवर करेंगे: {address}। " + _CONFIRM["hi"],
+        "hinglish": "Hum is address par deliver karenge: {address}. " + _CONFIRM["hinglish"],
+        "ta": "இந்த முகவரிக்கு டெலிவரி செய்வோம்: {address}. " + _CONFIRM["ta"],
+    },
+    # ------------------------------------------------------------ prepaid (the TMS sends the link)
+    "confirm_prepaid": {
+        "en": "We will switch your {brand} order to online payment, and you will get a payment link. "
+              + _CONFIRM["en"],
+        "hi": "हम आपके {brand} ऑर्डर को ऑनलाइन भुगतान में बदल देंगे, और आपको पेमेंट लिंक मिलेगा। "
+              + _CONFIRM["hi"],
+        "hinglish": "Hum aapke {brand} order ko online payment mein badal denge, aur aapko payment link "
+                    "milega. " + _CONFIRM["hinglish"],
+        "ta": "உங்கள் {brand} ஆர்டரை ஆன்லைன் பேமெண்டாக மாற்றுவோம், உங்களுக்கு பேமெண்ட் லிங்க் "
+              "வரும். " + _CONFIRM["ta"],
+    },
+    # ------------------------------------------------------------ return (RTO)
+    "confirm_rto": {
+        "en": "We will return your {brand} order, and it will not be delivered. " + _CONFIRM["en"],
+        "hi": "हम आपका {brand} ऑर्डर वापस भेज देंगे, यह डिलीवर नहीं होगा। " + _CONFIRM["hi"],
+        "hinglish": "Hum aapka {brand} order wapas bhej denge, yeh deliver nahi hoga. " + _CONFIRM["hinglish"],
+        "ta": "உங்கள் {brand} ஆர்டரை திருப்பி அனுப்புவோம், அது டெலிவரி செய்யப்படாது. " + _CONFIRM["ta"],
+    },
+    # "Not ordered": asked once, phrased as the return's confirm-back, so the customer's "Yes,
+    # correct" (insisting) books the RTO and a "no" (someone did order it) books nothing.
+    "confirm_not_ordered": {
+        "en": "Sorry about this. Sometimes a family member orders from {brand}, so please check once. "
+              "If nobody ordered it, we will return it to {brand} and it will not be delivered. "
+              + _CONFIRM["en"],
+        "hi": "माफ़ कीजिए। कभी-कभी घर का कोई सदस्य {brand} से ऑर्डर कर देता है, एक बार पूछ लीजिए। "
+              "अगर किसी ने ऑर्डर नहीं किया, तो हम इसे {brand} को वापस भेज देंगे और यह डिलीवर नहीं "
+              "होगा। " + _CONFIRM["hi"],
+        "hinglish": "Sorry. Kabhi kabhi ghar ka koi member {brand} se order kar deta hai, ek baar pooch "
+                    "lijiye. Agar kisi ne order nahi kiya, to hum ise {brand} ko wapas bhej denge aur "
+                    "yeh deliver nahi hoga. " + _CONFIRM["hinglish"],
+        "ta": "மன்னிக்கவும். சில நேரம் வீட்டில் வேறு ஒருவர் {brand}-இல் ஆர்டர் செய்திருக்கலாம், "
+              "ஒருமுறை கேட்டுப் பாருங்கள். யாரும் ஆர்டர் செய்யவில்லை என்றால், இதை {brand}-க்கு "
+              "திருப்பி அனுப்புவோம், டெலிவரி செய்யப்படாது. " + _CONFIRM["ta"],
+    },
+    # ------------------------------------------------------------ results (success only on ok)
+    "success_reattempt": {
+        "en": "Done. Delivery booked: {when}. Thank you!",
+        "hi": "हो गया। डिलीवरी बुक हो गई: {when}। धन्यवाद!",
+        "hinglish": "Ho gaya. Delivery book ho gayi: {when}. Dhanyavaad!",
+        "ta": "முடிந்தது. டெலிவரி பதிவு செய்யப்பட்டது: {when}. நன்றி!",
+    },
+    "success_address": {
+        "en": "Thank you. Your delivery address is updated.",
+        "hi": "धन्यवाद। आपका डिलीवरी पता अपडेट हो गया है।",
+        "hinglish": "Dhanyavaad. Aapka delivery address update ho gaya hai.",
+        "ta": "நன்றி. உங்கள் டெலிவரி முகவரி புதுப்பிக்கப்பட்டது.",
+    },
+    "success_prepaid": {
+        "en": "Done. Your order is now set to online payment. The payment link will reach you "
+              "shortly; please pay only through that link.",
+        "hi": "हो गया। आपका ऑर्डर अब ऑनलाइन भुगतान पर है। पेमेंट लिंक जल्द ही आपको मिलेगा; कृपया "
+              "केवल उसी लिंक से भुगतान करें।",
+        "hinglish": "Ho gaya. Aapka order ab online payment par hai. Payment link jaldi aapko milega; "
+                    "please sirf usi link se pay karein.",
+        "ta": "முடிந்தது. உங்கள் ஆர்டர் இப்போது ஆன்லைன் பேமெண்ட். பேமெண்ட் லிங்க் விரைவில் வரும்; "
+              "அந்த லிங்க் மூலம் மட்டுமே செலுத்துங்கள்.",
+    },
+    "success_rto": {
+        "en": "Done. Your {brand} order will be returned and will not be delivered.",
+        "hi": "हो गया। आपका {brand} ऑर्डर वापस भेजा जाएगा, यह डिलीवर नहीं होगा।",
+        "hinglish": "Ho gaya. Aapka {brand} order wapas bheja jayega, yeh deliver nahi hoga.",
+        "ta": "முடிந்தது. உங்கள் {brand} ஆர்டர் திருப்பி அனுப்பப்படும், டெலிவரி செய்யப்படாது.",
+    },
+    "write_failed": {
+        "en": "Sorry, we could not save this change in our system. Our delivery team will contact "
+              "you to sort it out.",
+        "hi": "माफ़ कीजिए, यह बदलाव हमारे सिस्टम में सेव नहीं हो पाया। हमारी डिलीवरी टीम आपसे "
+              "संपर्क करके इसे ठीक करेगी।",
+        "hinglish": "Sorry, yeh change hamare system mein save nahi ho paya. Hamari delivery team aapse "
+                    "sampark karke ise theek karegi.",
+        "ta": "மன்னிக்கவும், இந்த மாற்றத்தை எங்கள் சிஸ்டத்தில் சேமிக்க முடியவில்லை. எங்கள் டெலிவரி "
+              "குழு உங்களைத் தொடர்பு கொண்டு சரி செய்யும்.",
+    },
+    # D10: the write deadline passed without a confirmed result.
+    "write_unconfirmed": {
+        "en": "We have sent your request, but it is not confirmed yet. Our delivery team will check "
+              "and follow up with you.",
+        "hi": "आपका अनुरोध भेज दिया गया है, लेकिन अभी इसकी पुष्टि नहीं हुई है। हमारी डिलीवरी टीम "
+              "जाँच करके आपको बताएगी।",
+        "hinglish": "Aapki request bhej di gayi hai, lekin abhi confirm nahi hui hai. Hamari delivery "
+                    "team check karke aapko batayegi.",
+        "ta": "உங்கள் கோரிக்கையை அனுப்பியுள்ளோம், ஆனால் இன்னும் உறுதியாகவில்லை. எங்கள் டெலிவரி "
+              "குழு சரிபார்த்து உங்களுக்குத் தெரிவிக்கும்.",
+    },
+    # A different slot after a booking (or duplicate_blocked): never re-book, hand to ops.
+    "slot_change_handoff": {
+        "en": "A delivery is already booked for this order, so we cannot change it here. Our "
+              "delivery team will contact you about the change.",
+        "hi": "इस ऑर्डर की डिलीवरी पहले से बुक है, इसलिए हम इसे यहाँ नहीं बदल सकते। हमारी डिलीवरी "
+              "टीम बदलाव के लिए आपसे संपर्क करेगी।",
+        "hinglish": "Is order ki delivery pehle se book hai, isliye hum ise yahan nahi badal sakte. "
+                    "Hamari delivery team change ke liye aapse sampark karegi.",
+        "ta": "இந்த ஆர்டருக்கு டெலிவரி ஏற்கனவே பதிவு செய்யப்பட்டுள்ளது, அதனால் இங்கே மாற்ற "
+              "முடியாது. மாற்றத்திற்காக எங்கள் டெலிவரி குழு உங்களைத் தொடர்பு கொள்ளும்.",
+    },
+    # ------------------------------------------------------------ steering and safety
+    "no_promise": {
+        "en": "Sorry, we cannot offer any discount or refund. We can deliver your order again on a "
+              "day that suits you, or return it to {brand}. Please tell us which you prefer.",
+        "hi": "माफ़ कीजिए, हम कोई छूट या रिफंड नहीं दे सकते। हम आपका ऑर्डर आपके चुने दिन पर दोबारा "
+              "डिलीवर कर सकते हैं, या इसे {brand} को वापस भेज सकते हैं। कृपया बताइए आप क्या चाहते हैं।",
+        "hinglish": "Sorry, hum koi discount ya refund nahi de sakte. Hum aapka order aapke chune din par "
+                    "dobara deliver kar sakte hain, ya ise {brand} ko wapas bhej sakte hain. Please "
+                    "batayein aap kya chahte hain.",
+        "ta": "மன்னிக்கவும், தள்ளுபடி அல்லது ரீஃபண்ட் தர இயலாது. உங்களுக்கு வசதியான நாளில் "
+              "மீண்டும் டெலிவரி செய்யலாம், அல்லது {brand}-க்கு திருப்பி அனுப்பலாம். எதை "
+              "விரும்புகிறீர்கள் என்று சொல்லுங்கள்.",
+    },
+    "redirect": {
+        "en": "Sorry, we can only help with your {brand} delivery here. Please tell us when to "
+              "deliver it, or send a corrected address.",
+        "hi": "माफ़ कीजिए, हम यहाँ केवल आपकी {brand} डिलीवरी में मदद कर सकते हैं। कृपया बताइए कब "
+              "डिलीवर करें, या सही पता भेजें।",
+        "hinglish": "Sorry, hum yahan sirf aapki {brand} delivery mein madad kar sakte hain. Please "
+                    "batayein kab deliver karein, ya sahi address bhejiye.",
+        "ta": "மன்னிக்கவும், இங்கே உங்கள் {brand} டெலிவரிக்கு மட்டுமே உதவ முடியும். எப்போது டெலிவரி "
+              "செய்யலாம் என்று சொல்லுங்கள், அல்லது சரியான முகவரியை அனுப்புங்கள்.",
+    },
+    "clarify": {
+        "en": "Sorry, we did not understand. Please tell us one of these: a new delivery day and "
+              "time, a corrected address, online payment, or a return.",
+        "hi": "माफ़ कीजिए, समझ नहीं आया। कृपया इनमें से एक बताइए: नई डिलीवरी का दिन और समय, सही "
+              "पता, ऑनलाइन भुगतान, या वापसी।",
+        "hinglish": "Sorry, samajh nahi aaya. Please inmein se ek batayein: nayi delivery ka din aur "
+                    "time, sahi address, online payment, ya wapas bhejna.",
+        "ta": "மன்னிக்கவும், புரியவில்லை. இவற்றில் ஒன்றைச் சொல்லுங்கள்: புதிய டெலிவரி நாள் "
+              "மற்றும் நேரம், சரியான முகவரி, ஆன்லைன் பேமெண்ட், அல்லது திருப்பி அனுப்புதல்.",
+    },
+    # The customer said "no" to a confirm-back: nothing was written.
+    "declined": {
+        "en": "Okay, nothing has been changed. Please tell us the correct details.",
+        "hi": "ठीक है, कुछ नहीं बदला गया। कृपया सही जानकारी बताइए।",
+        "hinglish": "Theek hai, kuch nahi badla gaya. Please sahi details batayein.",
+        "ta": "சரி, எதுவும் மாற்றப்படவில்லை. சரியான விவரங்களைச் சொல்லுங்கள்.",
+    },
+    # Terminal, no write-back. ops_contact comes from configuration.
+    "abuse_close": {
+        "en": "Sorry for the trouble. We will end this chat here. For help with your order, please "
+              "contact our support team: {ops_contact}.",
+        "hi": "असुविधा के लिए माफ़ी। हम यह बातचीत यहीं बंद कर रहे हैं। ऑर्डर में मदद के लिए हमारी "
+              "सपोर्ट टीम से संपर्क करें: {ops_contact}।",
+        "hinglish": "Pareshani ke liye sorry. Hum yeh chat yahin band kar rahe hain. Order mein madad ke "
+                    "liye hamari support team se sampark karein: {ops_contact}.",
+        "ta": "சிரமத்திற்கு மன்னிக்கவும். இந்த உரையாடலை இங்கே முடிக்கிறோம். உங்கள் ஆர்டர் பற்றிய "
+              "உதவிக்கு எங்கள் உதவிக் குழுவைத் தொடர்பு கொள்ளுங்கள்: {ops_contact}.",
+    },
+    # Sent once after STOP; nothing is sent afterwards.
+    "opt_out_ack": {
+        "en": "Okay. You will not get any more messages from us about this order.",
+        "hi": "ठीक है। इस ऑर्डर के बारे में अब आपको हमारी ओर से कोई मैसेज नहीं आएगा।",
+        "hinglish": "Theek hai. Is order ke baare mein ab aapko humse koi message nahi aayega.",
+        "ta": "சரி. இந்த ஆர்டர் பற்றி இனி உங்களுக்கு எங்களிடமிருந்து செய்திகள் வராது.",
+    },
+    # The single no-reply reminder.
+    "reminder": {
+        "en": "Reminder from Dellivery: your {brand} order is still waiting. Please reply here so we "
+              "can deliver it. Reply STOP to stop messages.",
+        "hi": "Dellivery से याद दिलाना: आपका {brand} ऑर्डर अभी भी इंतज़ार में है। कृपया यहाँ जवाब दें "
+              "ताकि हम इसे डिलीवर कर सकें। मैसेज बंद करने के लिए STOP लिखें।",
+        "hinglish": "Dellivery se reminder: aapka {brand} order abhi bhi wait kar raha hai. Please yahan "
+                    "reply karein taaki hum ise deliver kar sakein. Messages band karne ke liye STOP "
+                    "likhein.",
+        "ta": "Dellivery நினைவூட்டல்: உங்கள் {brand} ஆர்டர் இன்னும் காத்திருக்கிறது. டெலிவரி செய்ய "
+              "இங்கே பதில் அனுப்புங்கள். செய்திகளை நிறுத்த STOP என்று அனுப்புங்கள்.",
+    },
+    "handoff": {
+        "en": "We are passing this to our delivery team. They will contact you about your order.",
+        "hi": "हम यह बात हमारी डिलीवरी टीम को भेज रहे हैं। वे आपके ऑर्डर के बारे में आपसे संपर्क "
+              "करेंगे।",
+        "hinglish": "Hum yeh baat hamari delivery team ko bhej rahe hain. Woh aapke order ke baare mein "
+                    "aapse sampark karenge.",
+        "ta": "இதை எங்கள் டெலிவரி குழுவுக்கு அனுப்புகிறோம். அவர்கள் உங்கள் ஆர்டர் பற்றி உங்களைத் "
+              "தொடர்பு கொள்வார்கள்.",
+    },
+    "thanks": {
+        "en": "Thank you! Have a good day.",
+        "hi": "धन्यवाद! आपका दिन शुभ हो।",
+        "hinglish": "Dhanyavaad! Aapka din accha ho.",
+        "ta": "நன்றி! நல்ல நாளாக அமையட்டும்.",
+    },
+}
+
+KEYS: tuple[str, ...] = tuple(TEMPLATES)
+
+# The only templates that end in a yes/no question. A bare "yes" may only ever answer one of these.
+YES_NO_KEYS: frozenset[str] = frozenset({
+    "confirm_reattempt", "confirm_alt_sunday", "confirm_alt_too_far", "confirm_alt_slot_passed",
+    "confirm_address", "confirm_prepaid", "confirm_rto", "confirm_not_ordered",
+})
+
+_GREETINGS = {
+    "CUSTOMER_NOT_REACHABLE": "greeting_not_reachable",
+    "ADDRESS_ISSUE": "greeting_address_issue",
+    "FUTURE_DELIVERY_REQUESTED": "greeting_future_delivery",
+    "CUSTOMER_REFUSED": "greeting_refused",
+    "COD_NOT_READY": "greeting_cod_not_ready",
+}
+_ALT_CONFIRM = {
+    "sunday": "confirm_alt_sunday",
+    "too_far": "confirm_alt_too_far",
+    "past": "confirm_alt_slot_passed",
+    "slot_passed": "confirm_alt_slot_passed",
+}
+_NEAR = {"en": "near {}", "hi": "{} के पास", "hinglish": "{} ke paas", "ta": "{} அருகில்"}
+_PINCODE = {"en": "pincode {}", "hi": "पिनकोड {}", "hinglish": "pincode {}", "ta": "பின்கோடு {}"}
+_CONTROL = re.compile(r"[\x00-\x1f\x7f​-‏ -‮]")
+
+
+def template_fields(text: str) -> set[str]:
+    """Field names used by one template string."""
+    return {name for _, name, _, _ in string.Formatter().parse(text) if name}
+
+
+def greeting_key(reason_code: str | None) -> str:
+    """Greeting for an NDR, from its reason_code only (never the courier remark)."""
+    code = reason_code.strip().upper() if isinstance(reason_code, str) else ""
+    return _GREETINGS.get(code, "greeting_other")
+
+
+def alt_confirm_key(check_reason: str) -> str:
+    """Confirm-back offering the nearest valid slot for a ``slots.check`` failure reason."""
+    return _ALT_CONFIRM[check_reason]
+
+
+def _clean(value) -> str:
+    text = unicodedata.normalize("NFC", str(value))
+    text = " ".join(_CONTROL.sub(" ", text).split())
+    return text[:MAX_FIELD_LEN].rstrip()
+
+
+def _address(lang: str, line1: str, landmark: str, city: str, pincode: str) -> str:
+    parts = [line1]
+    if landmark:
+        parts.append(_NEAR[lang].format(landmark))
+    if city:
+        parts.append(city)
+    parts.append(_PINCODE[lang].format(pincode))
+    return ", ".join(parts)
+
+
+def _values(lang: str, fields: dict) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for name, value in fields.items():
+        if isinstance(value, datetime):
+            raise TypeError(f"{name}: pass a date in IST, not a datetime")
+        if value is None:
+            continue
+        out[name] = format_date(value, lang) if isinstance(value, date) else _clean(value)
+    slot = fields.get("slot")
+    if slot is not None:
+        if slot not in SLOTS:
+            raise ValueError(f"unknown slot {slot!r}")
+        out["slot_label"] = SLOT_LABELS[lang][slot]
+        if isinstance(fields.get("date"), date):
+            out["when"] = format_date_slot(fields["date"], slot, lang)
+    if out.get("line1") and out.get("pincode"):
+        out["address"] = _address(lang, out["line1"], out.get("landmark", ""), out.get("city", ""),
+                                  out["pincode"])
+    return out
+
+
+def _render_one(key: str, lang: str, fields: dict) -> str:
+    template = TEMPLATES[key][lang]
+    values = _values(lang, fields)
+    missing = sorted(name for name in template_fields(template) if not values.get(name))
+    if missing:
+        raise ValueError(f"template {key!r} needs non-empty field(s): {', '.join(missing)}")
+    return template.format_map(values)
+
+
+def render(key: str, lang: str | None, **fields) -> str:
+    """Fill template `key` in `lang` (en + hi when the language is unknown); see the module doc."""
+    if key not in TEMPLATES:
+        raise KeyError(key)
+    code = normalize_language(lang)
+    langs = (code,) if code else BILINGUAL
+    text = "\n".join(_render_one(key, one, fields) for one in langs)
+    verdict = check_promise(text)
+    if verdict.blocked:
+        raise PromiseBlockedError(key, verdict.reasons)
+    return text
