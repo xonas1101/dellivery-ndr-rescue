@@ -245,3 +245,61 @@ Writes accept `Idempotency-Key`. 30 requests/min per key, with 429 + Retry-After
 - **No migrations:** tables come from `create_all`. Deploy with a fresh database.
 - **No authentication yet** on the console, takeover or webhook; CORS allows `*`; keys and PII are stored in plain text.
 - **Organiser email:** a Gmail draft about the dead sandbox URL exists with no recipient. It's moot now; the user can discard it.
+
+---
+
+## Since the handoff (updated Mon 21 Dec 2026, end of session 2)
+This section is newer than everything above it. Where they disagree, trust this section.
+
+### State
+- **Repo:**
+  - §0 is done: `.git` and `.venv` are restored, and 15 tests pass.
+  - `main` is ahead of `origin` and **not pushed**; pushing waits on decision D4.
+  - Shared venv, usable from any worktree: `/c/Users/aarus/dellivery-ndr-rescue/.venv/Scripts/python`.
+- **Calendar:**
+  - **Mon 21 Dec 2026** is today; **27 Dec 2026 is a Sunday**, not a Saturday as §0 says.
+  - The freeze is treated as 27 Dec 20:00 IST until the user confirms (D7).
+  - The agent's no-Sunday rule must use the real calendar.
+- **Sandbox key:** the user created one. It is in `backend/.env` as `TMS_API_KEY`, with `TMS_BASE_URL=https://d2fx6o52qv8n2b.cloudfront.net`. Never print it.
+  - **Verified 21 Dec** with one read-only request, `GET /v1/ndr?status=open&page=1&per_page=1` → **200**.
+  - **Body:** `{data: [...], page, per_page, total, next_page}`.
+  - **Items:** same fields as `data/ndr_events.jsonl`: `ndr_id, awb, brand, reason_code, courier_remark, attempt_no, attempted_at, payment_mode, cod_amount (int), customer{}, address{}, items[]`.
+  - No rate-limit headers on a 200.
+  - `GEMINI_API_KEY` is still empty (D3).
+- **Code gaps beyond §5,** now acceptance criteria in `docs/PLAN.md`:
+  - `client.py:113` sends the raw key, so Bearer auth needs a client change.
+  - `get_ndr` scans the whole feed; switch to `?awb=`.
+  - `retry_failed` has no attempt cap and no schedule.
+  - The reminder setting and `reminder_sent_at` are unused.
+  - The tenant docstring in `models.py` is wrong.
+
+### Team (agreed with the user)
+- **Five project subagents** in `.claude/agents/`: project-planner, backend-engineer, conversation-agent-engineer, frontend-engineer, independent-reviewer.
+- **The main session is the lead.** It dispatches agents, routes requests and findings, resolves conflicts, re-runs tests itself, merges worktree branches and commits. Agents never push.
+- **Not experimental Agent Teams:** desktop (Agent SDK) sessions don't spawn teammates.
+- **Ownership:** file ownership is defined in each agent file. `docs/PLAN.md` belongs to the planner; `docs/CONTRACTS.md` belongs to the backend engineer.
+- **Parallel work** only with disjoint files and agreed interfaces.
+- **Worktrees** are for independent coding tasks that need neither `backend/.env` nor a browser check; everything else uses the main checkout, one implementer at a time.
+  - `.claude/settings.json` sets `worktree.baseRef: head`, so worktrees include local commits; whether subagent worktrees honour this is unverified until the first one.
+  - Worktrees live under `.claude/worktrees/`, which git ignores.
+  - `.env` is never copied into a worktree.
+- **Plugins:** superpowers, feature-dev, code-review, frontend-design, and PR Review Toolkit.
+  - PR Review Toolkit was installed mid-session; a new session should list its agents (silent-failure-hunter, pr-test-analyzer, code-simplifier and others).
+  - The planner and reviewer have no Skill tool, so review skills and plugin agents run from the lead.
+  - Use them where they add value, not on trivial changes.
+- **User preferences:**
+  - Wait for an explicit go-ahead before a new phase; a status update is not one.
+  - Don't push without asking.
+  - Commits use the noreply identity plus the Co-Authored-By line.
+
+### Plan
+- `docs/PLAN.md` v1 was written by the planner: 35 tasks, review gates R-00 to R-08, decisions D1 to D9, wave timeline Dec 22 to 27.
+- **Status: awaiting independent review (gate R-00).**
+
+### Next steps (approved by the user)
+1. The independent-reviewer audits `docs/PLAN.md` (gate R-00).
+2. The planner revises the plan from that report.
+3. Show the user the revised plan, the top findings and D1 to D9.
+4. Start Phase 0 (B-02 probe, then B-03 alignment; backend-engineer; main checkout).
+   - **Approved:** live sandbox writes, one per action, only on fresh NDRs created with `POST /v1/sandbox/ndr`, never on seeded shipments, within 30 requests/min.
+   - **Not yet approved:** the plan's D1(a) also asks for one replayed Idempotency-Key and one deliberate second, different re-attempt. Get the user's explicit yes on those two before running them.
