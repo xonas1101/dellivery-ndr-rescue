@@ -15,7 +15,8 @@ def upsert_ndr(session: Session, tenant: str, raw: dict, source: str = "poll") -
     data = adapter.normalize_ndr(raw)
     items = data.pop("items")
     existing = session.exec(select(Shipment).where(Shipment.tenant == tenant, Shipment.awb == data["awb"])).first()
-    if existing and existing.ndr_id == data["ndr_id"]:
+    if existing and (existing.ndr_id == data["ndr_id"] or data["attempt_no"] < existing.attempt_no):
+        # Same event again, or an older one arriving late: nothing to do.
         return existing, False
     if existing:
         # A newer NDR for the same AWB (e.g. second failed attempt): refresh it.

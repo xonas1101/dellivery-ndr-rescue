@@ -62,12 +62,6 @@ class RateLimiter:
             self.sleep(wait)
             waited += wait
 
-    def penalise(self, seconds: float) -> None:
-        """After a 429, push the window forward so we don't hammer the TMS."""
-        with self.lock:
-            now = self.clock()
-            self.calls.extend([now + seconds - self.per_s] * max(0, self.max_calls - len(self.calls)))
-
 
 _LIMITERS: dict[str, RateLimiter] = {}
 _LIMITERS_LOCK = threading.Lock()
@@ -130,7 +124,7 @@ class TmsClient:
                 log.warning("tms %s %s network error attempt=%d", method, path, attempt)
             else:
                 if resp.status_code < 400:
-                    return resp.json() if resp.content else {}
+                    return _safe_json(resp) if resp.content else {}
                 body = _safe_json(resp)
                 if resp.status_code not in RETRYABLE_STATUS:
                     raise TmsError(f"TMS {resp.status_code}", status=resp.status_code, body=body, retryable=False)
@@ -152,17 +146,21 @@ class TmsClient:
 
     # ------------------------------------------------------------ reads
 
-    def iter_ndr_events(self, page_size: int = adapter.PAGE_SIZE, start_page: int = 1, max_pages: int | None = None) -> Iterator[dict]:
+    def iter_ndr_pages(self, page_size: int = adapter.PAGE_SIZE, start_page: int = 1, max_pages: int | None = None) -> Iterator[list[dict]]:
         page: int | None = start_page
         seen = 0
         while page is not None:
             path, params = adapter.ndr_page(page, page_size)
             items, nxt = adapter.parse_ndr_page(self.request("GET", path, params=params))
-            yield from items
+            yield items
             seen += 1
             if max_pages is not None and seen >= max_pages:
                 return
             page = nxt
+
+    def iter_ndr_events(self, **kwargs) -> Iterator[dict]:
+        for items in self.iter_ndr_pages(**kwargs):
+            yield from items
 
     def get_shipment(self, awb: str) -> dict:
         return self.request("GET", adapter.shipment_path(awb))

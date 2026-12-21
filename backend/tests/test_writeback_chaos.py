@@ -91,6 +91,29 @@ def test_different_reattempt_is_blocked_locally(mock_tms):
     assert http.get("/v1/_debug/stats", params={"api_key": key}).json()["double_booked_awbs"] == []
 
 
+def test_new_ndr_on_same_awb_may_book_its_own_reattempt(mock_tms):
+    """The duplicate guard is per NDR: a second failed delivery is a new problem to solve."""
+    from app.ingest.service import upsert_ndr
+
+    srv, http, key, client = _setup(mock_tms)
+    with session_scope() as s:
+        first_page = next(client.iter_ndr_pages(max_pages=1))
+        raw = first_page[0]
+        sh, _ = upsert_ndr(s, client.tenant, raw)
+        s.commit()
+        assert outbox.execute(s, client, sh, "reattempt", {"date": next_valid_day(1), "slot": "morning"}).ok
+
+        later = {**raw, "ndr_id": raw["ndr_id"] + "-B", "attempt_no": raw["attempt_no"] + 1}
+        sh, is_new = upsert_ndr(s, client.tenant, later)
+        assert is_new and sh.ndr_id.endswith("-B")
+        res = outbox.execute(s, client, sh, "reattempt", {"date": next_valid_day(2), "slot": "evening"})
+        assert res.status != "duplicate_blocked"
+
+        # A late, older event must not roll the shipment back.
+        sh, is_new = upsert_ndr(s, client.tenant, raw)
+        assert not is_new and sh.ndr_id.endswith("-B")
+
+
 def test_unserviceable_pincode_is_rejected_not_retried(mock_tms):
     srv, http, key, client = _setup(mock_tms)
     with session_scope() as s:

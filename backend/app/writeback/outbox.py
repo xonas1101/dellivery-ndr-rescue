@@ -8,8 +8,9 @@
    the op is `verified`; otherwise `failed` and it goes to the ops queue.
 4. Calling execute() again for the same intent never calls the TMS twice once
    it has succeeded.
-5. A *different* re-attempt for a shipment that already has one booked by us
-   is refused locally (couriers get penalised for double booking).
+5. A *different* re-attempt for an NDR that already has one booked by us is
+   refused locally (couriers get penalised for double booking). A later NDR on
+   the same AWB (a second failed attempt) may book its own re-attempt.
 """
 from __future__ import annotations
 
@@ -74,6 +75,7 @@ def execute(session: Session, client: TmsClient, shipment: Shipment, action: str
         other = session.exec(
             select(WritebackOp).where(
                 WritebackOp.shipment_id == shipment.id,
+                WritebackOp.ndr_id == shipment.ndr_id,
                 WritebackOp.action == "reattempt",
                 WritebackOp.idempotency_key != key,
                 WritebackOp.status.in_(list(DONE)),  # type: ignore[attr-defined]
@@ -85,7 +87,7 @@ def execute(session: Session, client: TmsClient, shipment: Shipment, action: str
             return WritebackResult("duplicate_blocked", other.id, error="A different re-attempt is already booked for this shipment")
 
     if not op:
-        op = WritebackOp(shipment_id=shipment.id, conversation_id=conversation_id, action=action, payload_json=json.dumps(payload, ensure_ascii=False), idempotency_key=key)
+        op = WritebackOp(shipment_id=shipment.id, ndr_id=shipment.ndr_id, conversation_id=conversation_id, action=action, payload_json=json.dumps(payload, ensure_ascii=False), idempotency_key=key)
         session.add(op)
         session.flush()
         add_event(session, shipment.id, "writeback_requested", {"action": action, "payload": payload, "idempotency_key": key}, conversation_id)

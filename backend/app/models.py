@@ -84,6 +84,7 @@ class WritebackOp(SQLModel, table=True):
     """Outbox row: intent is recorded before the TMS is called."""
     id: Optional[int] = Field(default=None, primary_key=True)
     shipment_id: int = Field(foreign_key="shipment.id", index=True)
+    ndr_id: str = Field(index=True)  # a new failed attempt on the same AWB is a new NDR
     conversation_id: Optional[str] = Field(default=None, index=True)
     action: str  # reattempt | address | prepaid | rto | opt_out
     payload_json: str = "{}"

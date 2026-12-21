@@ -15,12 +15,18 @@ log = logging.getLogger("app")
 scheduler = BackgroundScheduler(timezone=settings.timezone)
 
 
+_poll_client = None
+
+
 def _poll_job():
     from app.ingest.poller import poll_once
     from app.tms.client import TmsClient
 
+    global _poll_client
+    if _poll_client is None:
+        _poll_client = TmsClient(settings.tms_api_key)
     with session_scope() as s:
-        stats = poll_once(s, TmsClient(settings.tms_api_key))
+        stats = poll_once(s, _poll_client)
     log.info("poll: %s", stats)
 
 
