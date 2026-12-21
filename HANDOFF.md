@@ -261,7 +261,7 @@ This section is newer than everything above it. Where they disagree, trust this 
   - B-03 real TMS client + double-booking guard: per-shipment lock in `outbox.execute`, TMS pre-check, fail-closed shape checks, replay = success, read-back before reject, httpx logs at WARNING (R-02 + silent-failure scan).
   - B-06a deploy skeleton: Dockerfile, `render.yaml`, `docs/DEPLOY.md`, Postgres + Docker CI jobs, `UTCDateTime`, OptOut keyed (tenant, AWB), `POLL_ENABLED` default off, webhook mounted only with `WEBHOOK_SECRET` (not set until B-08), startup schema check (R-02b).
   - C-01 language + slots, C-02 PII masking/log filter/promise guard/STOP, C-03 rule-based NLU, C-04 templates in en/hi/hinglish/ta, plus R-03 fix rounds (complaint vs abuse, scoped negation, confirm with pending slot, STOP precision).
-- **Deploy (B-06b):** waiting on the user creating Neon + Render accounts per `docs/DEPLOY.md`; `render.yaml` uses `autoDeployTrigger: checksPass` (unvalidated; fallback `autoDeploy: true`).
+- **Deploy (B-06b, partly done 21 Dec):** live at https://dellivery-ndr-rescue-r8vn.onrender.com (Render free, Blueprint synced from `render.yaml`, `autoDeployTrigger: checksPass` accepted); Neon free Postgres in AWS Singapore, direct (non-pooler) host, tables created on first start. `/health` → ok, eval_hooks true, poll false; webhook 404. DB password was shared in chat: rotate it in Neon and update `DATABASE_URL` in Render. Still to do: keep-warm monitor, cold-start measurement, walking skeleton once B-04 lands.
 
 ### Team (agreed with the user)
 - **Five project subagents** in `.claude/agents/`: project-planner, backend-engineer, conversation-agent-engineer, frontend-engineer, independent-reviewer.
