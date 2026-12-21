@@ -15,7 +15,7 @@ git remote add origin https://github.com/xonas1101/dellivery-ndr-rescue.git
 git fetch origin
 git reset --mixed origin/main
 git config user.name "xonas1101"
-git config user.email "xonas1101@users.noreply.github.com"
+git config user.email "aarushsingh1305@gmail.com"
 git status
 ```
 ```powershell
@@ -275,7 +275,7 @@ This section is newer than everything above it. Where they disagree, trust this 
 
 ### Team (agreed with the user)
 - **Five project subagents** in `.claude/agents/`: project-planner, backend-engineer, conversation-agent-engineer, frontend-engineer, independent-reviewer.
-- **The main session is the lead.** It dispatches agents, routes requests and findings, resolves conflicts, re-runs tests itself, merges worktree branches and commits. Agents never push.
+- **The main session is the lead.** It dispatches agents, routes requests and findings, resolves conflicts, re-runs tests itself, commits (in worktrees too) and merges worktree branches. Agents never commit, amend or push.
 - **Not experimental Agent Teams:** desktop (Agent SDK) sessions don't spawn teammates.
 - **Ownership:** file ownership is defined in each agent file. `docs/PLAN.md` belongs to the planner; `docs/CONTRACTS.md` belongs to the backend engineer.
 - **Parallel work** only with disjoint files and agreed interfaces.
@@ -290,7 +290,7 @@ This section is newer than everything above it. Where they disagree, trust this 
 - **User preferences:**
   - Wait for an explicit go-ahead before a new phase; a status update is not one.
   - Don't push without asking.
-  - Commits use the noreply identity plus the Co-Authored-By line.
+  - Commits use xonas1101 <aarushsingh1305@gmail.com> (repo-local config) plus the Co-Authored-By line. Only the lead commits.
 
 ### Plan
 - `docs/PLAN.md` v1 was written by the planner: 35 tasks, review gates R-00 to R-08, decisions D1 to D9, wave timeline Dec 22 to 27.

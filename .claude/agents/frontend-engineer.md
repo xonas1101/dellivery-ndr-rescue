@@ -56,7 +56,7 @@ Serving the static export from FastAPI and adding a frontend job to CI belong to
 - Your brief says where you work: the **main checkout** (`/c/Users/aarus/dellivery-ndr-rescue`) or a **git worktree** on its own branch. Check with `git rev-parse --show-toplevel` and stay inside it. `node_modules` isn't shared: run `npm install` in your own checkout. Browser checks against the running backend need the main checkout; the brief says when.
 - If you need the backend running, use the shared venv: `/c/Users/aarus/dellivery-ndr-rescue/.venv/Scripts/python`. Never copy `backend/.env`.
 - Add tests for logic (formatting, state, API client, SSE reconnect). Before reporting, run `npm run build` (static export) and the frontend tests in your checkout, and quote the real results.
-- Commits: in a worktree, commit only your files to the worktree branch when the task is done, ending the message with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. In the main checkout, don't commit. Never push, merge, rebase or switch branches.
+- Commits: never commit, amend or push, in a worktree or the main checkout. Leave your changes uncommitted and list every file you changed in your report; the main session reviews and commits them. Never merge, rebase or switch branches.
 
 ## Collaboration protocol (all agents)
 1. Read the project documentation and CLAUDE.md before working.

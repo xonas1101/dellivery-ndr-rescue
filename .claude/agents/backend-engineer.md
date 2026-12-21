@@ -60,7 +60,7 @@ If your task needs a file you don't own, stop and say so in your report rather t
 - Use the shared venv above from any checkout; don't create another. Install into it only a dependency your brief approves, and report it (it affects every agent).
 - `backend/.env` (TMS and Gemini keys) exists only in the main checkout and is never copied. Tests must not need it. Live TMS work runs in the main checkout.
 - Test-first where practical (the `superpowers:test-driven-development` skill is available). Before reporting, run the full backend suite in your checkout and quote its real result.
-- Commits: in a worktree, commit only your files to the worktree branch when the task is done, ending the message with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. In the main checkout, don't commit. Never push, merge, rebase or switch branches.
+- Commits: never commit, amend or push, in a worktree or the main checkout. Leave your changes uncommitted and list every file you changed in your report; the main session reviews and commits them. Never merge, rebase or switch branches.
 
 ## Collaboration protocol (all agents)
 1. Read the project documentation and CLAUDE.md before working.

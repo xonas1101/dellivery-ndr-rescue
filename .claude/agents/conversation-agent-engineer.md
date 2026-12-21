@@ -69,7 +69,7 @@ Need a model field, config setting or route? Request it from backend-engineer in
 - Shared venv from any checkout: `/c/Users/aarus/dellivery-ndr-rescue/.venv/Scripts/python`; don't create another. Install into it only a dependency your brief approves, and report it (it affects every agent).
 - `backend/.env` (TMS and Gemini keys) exists only in the main checkout and is never copied. Tests and the eval harness must run without it (mock TMS, `LLM_PROVIDER=none`). Live LLM or TMS runs happen in the main checkout, only when your brief says so.
 - Test-first (the `superpowers:test-driven-development` skill is available). Tests: `cd backend && /c/Users/aarus/dellivery-ndr-rescue/.venv/Scripts/python -m pytest -q`. Every bug found by the harness becomes a regression test. Before reporting, run the full suite in your checkout and quote its real result.
-- Commits: in a worktree, commit only your files to the worktree branch when the task is done, ending the message with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. In the main checkout, don't commit. Never push, merge, rebase or switch branches.
+- Commits: never commit, amend or push, in a worktree or the main checkout. Leave your changes uncommitted and list every file you changed in your report; the main session reviews and commits them. Never merge, rebase or switch branches.
 
 ## Collaboration protocol (all agents)
 1. Read the project documentation and CLAUDE.md before working.
