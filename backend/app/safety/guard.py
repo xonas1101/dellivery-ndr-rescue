@@ -5,17 +5,27 @@ Pure functions, no I/O. Exported names:
 - ``check_promise(text) -> PromiseVerdict``
     ``PromiseVerdict.blocked`` is True when an outbound reply promises a refund,
     discount, % / ₹ off, cashback, coupon, free delivery, a waiver of charges or
-    compensation. ``reasons`` lists the matched rule labels. A promise term is
-    excused only when a negation sits in the SAME clause ("we cannot offer a
-    discount" passes; "no problem, we'll give a discount" is blocked). Waivers
+    compensation, money back, a credit, "on us" or "you won't have to pay".
+    ``reasons`` lists the matched rule labels. Some promises are word-order-free
+    pairs within PROXIMITY tokens ("Delivery will be free", "Rs 100 back",
+    "पैसा लौटा", "100 ரூபாய் குறைத்து"). A promise term is excused only when a
+    refusal negation sits in the same clause AND within PROXIMITY tokens of it,
+    not counting "or/any/a/the" ("we cannot offer any discount or refund"
+    passes; "no problem, we'll give a discount" is blocked). A negation inside
+    a condition ("if you don't cancel", "agar ... nahi karte", "अगर ... नहीं")
+    never excuses the offer it is attached to. Waivers
     phrased with a negation ("you will not be charged", "koi charge nahi
     lagega", "कोई शुल्क नहीं", "கட்டணம் இல்லை") and any "N%" are always blocked.
     Callers must not send a blocked reply (C-05 for templates, B-10 for ops text).
 - ``is_stop(text) -> bool``
     True for an opt-out request: a bare STOP-style message ("stop", "please
     stop", "unsubscribe", "band karo", "बंद करो", "நிறுத்து") or an explicit
-    "stop messaging me" in any of the 4 languages. "stop wasting my time",
-    "phone band tha", "परेशान मत करो" and "stop the delivery" are NOT STOP.
+    "stop messaging me" in any of the 4 languages. The text is normalised first:
+    emoji and symbols are dropped and repeated words collapsed ("Stop stop 🛑").
+    "send me" counts only before a messaging noun or at the very end ("don't
+    send me messages", "don't send me"; not "don't send me this product" or "do
+    not send me COD"). "stop wasting my time", "phone band tha", "परेशान मत करो"
+    and "stop the delivery" are NOT STOP.
 """
 from __future__ import annotations
 
@@ -43,14 +53,19 @@ _ALWAYS = [
         r"|additional\s+)?cost\b|\bfree\s+of\s+(?:charge|cost)\b|\bon\s+the\s+house\b", _I)),
     ("waiver_hinglish", re.compile(
         r"\b(?:koi|no|extra)\s+(?:extra\s+)?(?:charge|charges|fee|fees|shulk|paisa|paise)\s+"
-        r"(?:nahi|nahin|nhi)\b|\b(?:charge|charges|shulk|fee|fees)\s+(?:nahi|nahin|nhi)\s+"
-        r"(?:lagega|lagegi|lenge|dena)\b", _I)),
+        r"(?:nahi|nahin|nhi)\b|\b(?:charge|charges|shulk|fee|fees|paisa|paise)\s+(?:nahi|nahin|nhi)\s+"
+        r"(?:lagega|lagegi|lenge|dena|dene)\b", _I)),
     ("waiver_hi", re.compile(r"(?:शुल्क|चार्ज|पैसा|पैसे)\s*(?:नहीं|नही)\s*(?:लगेगा|लगेगी|लेंगे|देना)"
                              r"|(?:कोई|बिना)\s*(?:अतिरिक्त\s*)?(?:शुल्क|चार्ज)")),
-    ("waiver_ta", re.compile(r"கட்டணம்\s*(?:இல்லை|கிடையாது|வசூலிக்கப்படாது|தேவையில்லை)")),
+    ("waiver_ta", re.compile(r"கட்டணம்\s*(?:இல்லை|கிடையாது|வசூலிக்கப்படாது|தேவையில்லை)"
+                             r"|வசூலிக்க\s*(?:மாட்டோம்|மாட்டார்கள்|மாட்டோம|வேண்டாம்)|செலுத்த\s*(?:வேண்டாம்|தேவையில்லை)")),
+    ("on_us", re.compile(r"\b(?:is|are|be|it'?s|that'?s)\s+on\s+us\b|\bon\s+the\s+company\b", _I)),
+    ("no_pay_en", re.compile(
+        r"\b(?:won'?t|will\s+not|don'?t|do\s+not|doesn'?t|does\s+not|need\s+not|needn'?t|no\s+need\s+to)"
+        r"\s+(?:have\s+to\s+|need\s+to\s+|be\s+asked\s+to\s+)?pay\b", _I)),
 ]
 
-# Blocked unless a negation appears in the same clause.
+# Blocked unless a refusal negation sits within PROXIMITY tokens of the term, in the same clause.
 _TERMS = [
     ("refund", re.compile(r"\brefund\w*|\bmoney\s+back\b|\breimburs\w*|\bpais[ae]\s+(?:wapas|vapas)\b"
                           r"|रिफंड|रिफ़ंड|पैसे\s*वापस|धनवापसी|பணம்\s*திருப்பி|பணத்தைத்?\s*திருப்பி"
@@ -71,12 +86,40 @@ _TERMS = [
                              r"|விலை\s*குறை", _I)),
 ]
 
+# Word-order-free promises: two token classes within PROXIMITY tokens of each other, in either
+# order ("Delivery will be free", "free re-delivery", "We'll give you Rs 100 back"). Amounts
+# ("₹100", "Rs. 50", "100 rupaye", "100 ரூபாய்") are folded into one token, "<amt>", first.
+PROXIMITY = 3
+_AMOUNT = re.compile(
+    r"(?:₹|\brs\.?|\binr)\s*\d[\d,]*(?:\.\d+)?|\b\d[\d,]*\s*(?:rupees?|rupaye|rupaiye|rupaya|rs\b|inr\b)"
+    r"|\d[\d,]*\s*(?:रुपये|रुपए|रुपया|रुपयों)|\d[\d,]*\s*ரூபா\S*", _I)
+_TA = "[஀-௿]*"  # Tamil suffixes (இலவசம், டெலிவரிக்கு)
+_PAIRS = [
+    ("free_delivery",
+     re.compile(r"free|फ्री|फ़्री|मुफ्त|मुफ़्त|இலவச" + _TA + r"|ஃப்ரீ", _I),
+     re.compile(r"(?:re-?)?deliver\w*|shipping|charges?|fees?|cod|डिलीवरी|शिपिंग|चार्ज|शुल्क"
+                r"|டெலிவரி|கட்டண" + _TA, _I)),
+    ("money_back",
+     re.compile(r"money|<amt>|pais[ae]|पैसा|पैसे|पैसों|रकम|பணம்|பணத்த" + _TA + r"|காச" + _TA, _I),
+     re.compile(r"back|return\w*|wapas|vapas|वापस|लौटा\w*|लौटाए\w*|திரும்ப" + _TA + r"|திருப்பி" + _TA, _I)),
+    ("amount_less",
+     re.compile(r"<amt>", _I),
+     re.compile(r"kam|less|off|कम|குறை" + _TA + r"|குறைச்சு", _I)),
+    ("credit",
+     re.compile(r"credit\w*|क्रेडिट|கிரெடிட்" + _TA, _I),
+     re.compile(r"<amt>|wallet|account|वॉलेट|खाते|வாலட்" + _TA, _I)),
+]
+
 # Refusal negations only. Tag questions ("na", "न") and imperatives ("mat", "मत")
 # are deliberately absent: "discount milega na?" is still a promise.
 _NEG_TOKENS = {
     "not", "no", "never", "cannot", "can't", "cant", "won't", "wont", "unable", "don't", "dont",
     "nahi", "nahin", "nhi", "नहीं", "नही", "असमर्थ",
 }
+# Tokens that do not count toward the negation distance: coordinators and determiners
+# ("cannot offer any discount or refund" negates both terms).
+_SKIP_TOKENS = {"or", "and", "nor", "any", "a", "an", "the", "ya", "aur", "koi", "ek", "या", "और",
+                "कोई", "अथवा", "அல்லது", "மற்றும்", "எந்த"}
 # Reassurances that contain a negation word but negate nothing in the offer.
 _REASSURANCE = re.compile(
     r"\bno\s+(?:worries|worry|problem|problems|issue|issues|tension)\b|\bnot\s+a\s+problem\b"
@@ -86,25 +129,79 @@ _REASSURANCE = re.compile(
 _NEG_SUBSTR_TA = ("இல்லை", "முடியாது", "இயலாது", "கிடையாது", "மாட்டோம்", "படாது")
 _CLAUSE_SPLIT = re.compile(r"[.,;:!?।\n]+|\s(?:but|however|and|lekin|par|magar|aur|लेकिन|मगर|और|ஆனால்)\s",
                            _I)
+# A condition ("if you don't cancel", "agar aap cancel nahi karte") does not negate the offer it is
+# attached to: its words are masked before the negation check. It ends at "to/then/तो" or the clause.
+_CONDITION = re.compile(r"(?<![^\s])(?:if|unless|agar|agr|yadi|अगर|यदि|जब\s+तक)(?![^\s]).*?"
+                        r"(?=(?<![^\s])(?:to|then|toh|तो)(?![^\s])|$)", _I)
 _TOKEN = re.compile(r"[^\s.,;:!?।\"()]+")
 
 
-def _negated(clause: str) -> bool:
-    clause = _REASSURANCE.sub(" ", clause)
-    toks = {t.casefold().replace("’", "'") for t in _TOKEN.findall(clause)}
-    if toks & _NEG_TOKENS or any(t.endswith("n't") for t in toks):
-        return True
-    return any(s in clause for s in _NEG_SUBSTR_TA)
+def _tokens(clause: str) -> list[tuple[int, int, str]]:
+    """(start, end, token) for one clause; each amount ("Rs 100", "₹50") is one "<amt>" token."""
+    amounts = [(m.start(), m.end()) for m in _AMOUNT.finditer(clause)]
+    out: list[tuple[int, int, str]] = []
+    used: set[int] = set()
+    for m in _TOKEN.finditer(clause):
+        span = next((k for k, (s, e) in enumerate(amounts) if s < m.end() and m.start() < e), None)
+        if span is None:
+            out.append((m.start(), m.end(), m.group().casefold().replace("’", "'")))
+        elif span not in used:
+            used.add(span)
+            out.append((amounts[span][0], amounts[span][1], "<amt>"))
+    return out
+
+
+def _is_neg(tok: str) -> bool:
+    return tok in _NEG_TOKENS or tok.endswith("n't") or any(s in tok for s in _NEG_SUBSTR_TA)
+
+
+def _excused(toks, negs: list[int], hit: set[int], term_idx: set[int]) -> bool:
+    """True if a negation sits within PROXIMITY tokens of a hit (skip-words and other promise
+    tokens do not count toward the distance)."""
+    for n in negs:
+        for h in hit:
+            lo, hi = sorted((n, h))
+            between = [j for j in range(lo + 1, hi) if toks[j][2] not in _SKIP_TOKENS and j not in term_idx]
+            if len(between) < PROXIMITY:
+                return True
+    return False
+
+
+def _token_is(rx: re.Pattern, tok: str) -> bool:
+    """Whole-token match; Devanagari/Tamil tokens may carry a suffix (இலவசம், டெலிவரிக்கு)."""
+    return bool(rx.fullmatch(tok) or (not tok.isascii() and rx.match(tok)))
+
+
+def _index_at(toks, pos: int) -> int:
+    for i, (s, e, _) in enumerate(toks):
+        if pos < e:
+            return i
+    return len(toks) - 1
 
 
 def check_promise(text: str) -> PromiseVerdict:
     """Verdict on an outbound reply; ``blocked`` means it must not be sent."""
     text = text or ""
     reasons = [label for label, rx in _ALWAYS if rx.search(text)]
-    for clause in _CLAUSE_SPLIT.split(text):
-        if _negated(clause):
+    for raw in _CLAUSE_SPLIT.split(text):
+        clause = _REASSURANCE.sub(lambda m: " " * len(m.group()), raw)
+        toks = _tokens(clause)
+        if not toks:
             continue
-        reasons += [label for label, rx in _TERMS if rx.search(clause) and label not in reasons]
+        conditions = [(m.start(), m.end()) for m in _CONDITION.finditer(clause) if m.group().strip()]
+        negs = [i for i, (s, _, t) in enumerate(toks)
+                if _is_neg(t) and not any(cs <= s < ce for cs, ce in conditions)]
+        hits: list[tuple[str, set[int]]] = []
+        for label, rx in _TERMS:
+            hits += [(label, {_index_at(toks, m.start())}) for m in rx.finditer(clause)]
+        for label, rx_a, rx_b in _PAIRS:
+            a = [i for i, (_, _, t) in enumerate(toks) if _token_is(rx_a, t)]
+            b = [i for i, (_, _, t) in enumerate(toks) if _token_is(rx_b, t)]
+            hits += [(label, {i, j}) for i in a for j in b if i != j and abs(i - j) <= PROXIMITY]
+        term_idx = set().union(*(h for _, h in hits)) if hits else set()
+        for label, idx in hits:
+            if label not in reasons and not _excused(toks, negs, idx, term_idx):
+                reasons.append(label)
     return PromiseVerdict(bool(reasons), tuple(dict.fromkeys(reasons)))
 
 
@@ -112,34 +209,58 @@ def check_promise(text: str) -> PromiseVerdict:
 
 _BARE_STOP = {
     "stop", "stop all", "stopall", "stop please", "please stop", "pls stop", "plz stop", "stop it",
+    "stop now", "stop pls", "stop plz", "pls stop it", "please stop it",
     "unsubscribe", "opt out", "optout", "opt-out", "stop karo", "stop kar do", "stop kijiye",
     "band karo", "band kar do", "band kijiye", "band karein", "bas karo",
     "बंद", "बंद करो", "बंद कर दो", "बंद करें", "बंद कीजिए", "बंद करिए", "स्टॉप",
-    "நிறுத்து", "நிறுத்துங்கள்", "நிறுத்தவும்", "நிறுத்துக", "ஸ்டாப்",
+    "நிறுத்து", "நிறுத்துங்கள்", "நிறுத்துங்க", "நிறுத்தவும்", "நிறுத்துக", "நிறுத்துங்கப்பா",
+    "ஸ்டாப்",
 }
 
+# Messaging nouns and verbs, including chat spellings ("msging", "msgs", "txt").
+_MSG_EN = r"(?:messages?|msgs?|msges|texts?|txts?|sms|smses|whatsapps?)"
+_MSGING_EN = (r"(?:messaging|msging|msgng|msg'ing|messeging|texting|txting|sending|contacting"
+              r"|calling\s+and\s+messaging|spamming|whatsapp\w*|pinging)")
+_MSG_HI = r"(?:मैसेज|मेसेज|संदेश|एसएमएस|मेसज)"
+_MSG_TA = r"(?:செய்தி|மெசேஜ்|மெசேஜ|எஸ்எம்எஸ்)"
+
 _STOP_PATTERNS = [
-    re.compile(r"\bstop\s+(?:messaging|texting|sending|contacting|calling\s+and\s+messaging|spamming"
-               r"|whatsapp\w*|messages?|msgs?|texts?|sms)\b", _I),
-    re.compile(r"\b(?:don'?t|do\s+not|never)\s+(?:message|text|contact|msg|whatsapp|sms|send\s+me)"
-               r"(?:\s+me)?\b", _I),
-    re.compile(r"\bno\s+more\s+(?:messages|texts|msgs|sms)\b|\bunsubscribe\b|\bopt[\s-]?out\b", _I),
-    re.compile(r"\b(?:don'?t|do\s+not)\s+want\s+(?:any\s*more\s+|more\s+|any\s+|these\s+|your\s+)?"
-               r"(?:messages|texts|msgs|sms)\b", _I),
-    re.compile(r"\b(?:messages?|msgs?|sms|bhejna|messaging)\s+(?:bhejna\s+)?(?:band|stop)\s+"
+    re.compile(rf"\bstop\s+(?:{_MSGING_EN}|{_MSG_EN})\b", _I),
+    # "send me" only with a messaging noun after it or at the very end ("don't send me", but not
+    # "don't send me this product" / "do not send me COD").
+    re.compile(rf"\b(?:don'?t|do\s+not|never|pls\s+don'?t)\s+(?:message|text|contact|msg|whatsapp|sms|ping)"
+               rf"(?:\s+me)?\b|\b(?:don'?t|do\s+not|never)\s+send\s+(?:me\s+)?(?:any\s*more\s+|more\s+|any\s+)?"
+               rf"{_MSG_EN}\b|\b(?:don'?t|do\s+not|never)\s+send\s+me$", _I),
+    re.compile(rf"\bno\s+more\s+{_MSG_EN}\b|\bunsubscribe\b|\bopt[\s-]?out\b", _I),
+    re.compile(rf"\b(?:don'?t|do\s+not)\s+want\s+(?:any\s*more\s+|more\s+|any\s+|these\s+|your\s+)?"
+               rf"{_MSG_EN}\b", _I),
+    re.compile(r"\bremove\s+(?:me|my\s+(?:number|no|phone(?:\s+number)?))\s+from\s+(?:your\s+|the\s+|this\s+)?"
+               r"(?:list|contacts?|database|mailing\s+list|messages|whatsapp)\b|\bleave\s+me\s+alone\b", _I),
+    re.compile(rf"\b(?:{_MSG_EN}|bhejna|messaging)\s+(?:bhejna\s+)?(?:band|stop)\s+"
                r"(?:karo|kar\s*do|kariye|kijiye|karein|karo\s+na)\b", _I),
-    re.compile(r"\b(?:messages?|msgs?|sms)\s+(?:mat|na|nahi|mt)\s+(?:bhejo|bhejiye|bhejna|karo|kariye"
-               r"|karna)\b", _I),
-    re.compile(r"(?:मैसेज|संदेश|एसएमएस)\s*(?:भेजना\s*)?(?:बंद|मत)|भेजना\s*बंद"),
-    re.compile(r"(?:செய்தி|மெசேஜ்|எஸ்எம்எஸ்)\S*\s*(?:அனுப்புவதை\s*)?(?:அனுப்ப\s*வேண்டாம்|அனுப்பாதீர்கள்"
-               r"|அனுப்பாதே|நிறுத்த)"),
+    re.compile(rf"\b{_MSG_EN}\s+(?:mat|na|nahi|mt)\s+(?:bhejo|bhejiye|bhejna|bhejein|karo|kariye"
+               r"|karna|karein)\b", _I),
+    # Hindi: "मैसेज मत भेजो", "संदेश न भेजें", "मैसेज भेजना बंद करो".
+    re.compile(rf"{_MSG_HI}\s*(?:भेजना\s*)?(?:बंद|मत(?![\u0900-\u097F])|न(?![\u0900-\u097F])\s*(?:भेज|कर))"
+               r"|भेजना\s*बंद"),
+    # Tamil: "மெசேஜ் அனுப்பாதீங்க", "மெசேஜ் பண்ணாதீங்க", "செய்தி அனுப்ப வேண்டாம்", "...நிறுத்துங்க".
+    re.compile(rf"{_MSG_TA}\S*\s*(?:அனுப்புவதை\s*)?(?:அனுப்ப\s*வேண்டாம்|பண்ண\s*வேண்டாம்|அனுப்பாத\S*"
+               r"|பண்ணாத\S*|செய்யாத\S*|நிறுத்த\S*)"),
 ]
+
+# Emoji, pictographs and other symbols carry no words: "stop 🛑" is "stop".
+_NON_WORD = re.compile(r"[^\w\s'\-\u0900-\u097F\u0B80-\u0BFF]+")
 
 
 def _normalise(text: str) -> str:
-    t = (text or "").casefold().replace("’", "'")
-    t = re.sub(r"[.,;:!?।\"()\[\]]+", " ", t)
-    return " ".join(t.split())
+    t = (text or "").casefold().replace("’", "'").replace("\ufe0f", "").replace("\u200d", "")
+    t = _NON_WORD.sub(" ", t)
+    t = t.replace("_", " ")
+    tokens: list[str] = []
+    for tok in t.split():  # collapse repeats: "stop stop stop" -> "stop"
+        if not tokens or tokens[-1] != tok:
+            tokens.append(tok)
+    return " ".join(tokens)
 
 
 def is_stop(text: str) -> bool:

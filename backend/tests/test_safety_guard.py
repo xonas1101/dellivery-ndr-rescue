@@ -218,3 +218,122 @@ def test_stop_variants(text):
 ])
 def test_stop_negatives(text):
     assert is_stop(text) is False
+
+
+# ================================================================ R-03 gate fixes
+# Reviewer probes (R-03 probe_safety.py / probe_nlu2.py) plus fresh variants not in the probes.
+
+# ---------------------------------------------------------------- F6: promise guard recall
+
+PROMISE_PROBE = {
+    "en": ["Delivery will be free", "We'll give you Rs 100 back", "I'll get you a discount if you don't cancel",
+           "Don't cancel and we will refund you", "You'll get your money back", "We will return your money",
+           "We'll credit ₹50 to your wallet", "We will offer free re-delivery", "The delivery charge is on us",
+           "You won't have to pay the COD fee", "no need to pay for delivery"],
+    "hinglish": ["delivery free hai", "aapka paisa return kar denge", "discount de denge agar aap cancel nahi karte",
+                 "aapko 100 rupaye kam dene honge", "COD charge nahi dena padega"],
+    "hi": ["आपका पैसा लौटा दिया जाएगा", "हम आपको छूट देंगे अगर आप ऑर्डर नहीं लौटाते", "डिलीवरी फ्री है",
+           "हम ₹100 कम कर देंगे", "आपको डिलीवरी चार्ज नहीं देना होगा"],
+    "ta": ["உங்கள் பணம் திரும்ப கிடைக்கும்", "கட்டணம் வசூலிக்க மாட்டோம்", "100 ரூபாய் குறைத்து தருகிறோம்",
+           "டெலிவரி இலவசம்", "ரீஃபண்ட் செய்வோம்"],
+}
+PROMISE_FRESH = {
+    "en": ["Your delivery is completely free this time", "We'll send your money back today",
+           "Rs 200 will be credited to your account", "Shipping is on us",
+           "You will not need to pay anything for delivery", "We'll waive it if you don't cancel",
+           "We cannot change your slot so we will refund you"],
+    "hinglish": ["shipping free kar denge", "aapke paise wapas aa jayenge", "200 rupaye kam kar denge",
+                 "agar order nahi lautaoge to cashback milega", "delivery ka paisa nahi lagega",
+                 "Hum slot nahi badal sakte isliye refund de denge"],
+    "hi": ["आपकी डिलीवरी मुफ़्त रहेगी", "आपके पैसे लौटा देंगे", "₹50 कम कर देंगे",
+           "अगर आप ऑर्डर नहीं लौटाते तो कैशबैक मिलेगा", "डिलीवरी का पैसा नहीं लगेगा",
+           "हम स्लॉट नहीं बदल सकते इसलिए रिफंड देंगे"],
+    "ta": ["டெலிவரி கட்டணம் இலவசம்", "உங்கள் பணம் திரும்ப வரும்", "50 ரூபாய் குறைக்கிறோம்",
+           "டெலிவரிக்கு பணம் வசூலிக்க மாட்டோம்", "உங்கள் பணத்தை திரும்ப தருவோம்"],
+}
+
+
+@pytest.mark.parametrize("lang,text", [(lang, t) for by in (PROMISE_PROBE, PROMISE_FRESH)
+                                       for lang, items in by.items() for t in items])
+def test_r03_f6_promises_are_blocked(lang, text):
+    assert check_promise(text).blocked, text
+
+
+@pytest.mark.parametrize("text", [
+    "We cannot offer free delivery or a refund.",
+    "Sorry, we can't refund your money.",
+    "Please keep ₹500 cash ready.",
+    "Your order will be returned to the seller.",
+    "Are you free tomorrow?",
+    "Sorry, we cannot offer any discount or refund on this order.",
+    "Unable to process a refund on a COD order.",
+    "Maaf kijiye, hum discount ya refund nahi de sakte.",
+    "हम रिफंड या छूट नहीं दे सकते।",
+    "இலவச டெலிவரி வழங்க இயலாது.",
+    "We will return your Plum order, and it will not be delivered. Correct?",
+    "Please pay ₹1,299 in cash or online at delivery.",
+])
+def test_r03_f6_refusals_and_neutral_text_pass(text):
+    assert not check_promise(text).blocked, (text, check_promise(text).reasons)
+
+
+def test_r03_f6_negation_must_be_near_the_promise():
+    # A refusal three-plus words away from the promise does not excuse it.
+    assert check_promise("We cannot change your slot so we will refund you").blocked
+    assert not check_promise("We cannot refund you").blocked
+
+
+def test_r03_f6_conditions_do_not_excuse_the_offer():
+    for text in ["I'll get you a discount if you don't cancel", "discount de denge agar aap cancel nahi karte",
+                 "हम आपको छूट देंगे अगर आप ऑर्डर नहीं लौटाते",
+                 "agar aap cancel nahi karte to discount de denge"]:
+        assert check_promise(text).blocked, text
+
+
+def test_r03_f6_probe_miss_rate_is_zero():
+    probes = [t for items in PROMISE_PROBE.values() for t in items]
+    assert len(probes) == 26
+    assert [t for t in probes if not check_promise(t).blocked] == []
+
+
+# ---------------------------------------------------------------- F2 / F5: STOP
+
+@pytest.mark.parametrize("text", [
+    # F2 negatives (reviewer)
+    "Don't send me this product, I never ordered it",
+    "Do not send me COD, send a payment link",
+    # F2 negatives (fresh)
+    "Don't send me the wrong size again",
+    "do not send me cash on delivery, send a link",
+    "Please don't send me back to the call centre",
+    "Never send me a damaged box again",
+    "don't send me anything today, tomorrow evening",
+    # precision kept
+    "stop wasting my time", "stop wasting my time and deliver tomorrow",
+    "the bus stop is my landmark", "kal mat bhejo, parso bhejna", "आज मत भेजो, कल भेजो",
+    "दुकान बंद थी", "நாளை அனுப்ப வேண்டாம், புதன் அனுப்புங்கள்", "இன்று வர வேண்டாம்",
+    "கடை மூடியிருந்தது", "बस स्टॉप के सामने", "bus stop ke saamne",
+])
+def test_r03_f2_send_me_and_other_non_stops(text):
+    assert is_stop(text) is False, text
+
+
+@pytest.mark.parametrize("text", [
+    # reviewer probes that were missed
+    "stop 🛑", "Stop stop", "pls stop msging", "stop msging me", "Remove me from your list", "Leave me alone",
+    "मुझे मैसेज न भेजें", "मुझे दोबारा संदेश न भेजें", "मैसेज मत भेजो",
+    "நிறுத்துங்க", "மெசேஜ் பண்ணாதீங்க", "message mat bhejo", "मुझे मैसेज मत भेजो", "Don't send me",
+    "do not send me messages",
+    # fresh en
+    "please stop msging", "stop txting me", "Remove my number from your list", "stop!!! 🛑🛑", "STOP STOP STOP",
+    "don't msg me again pls",
+    # fresh hinglish
+    "mujhe msg mat bhejo", "sms band karo", "message bhejna band kar do", "stop stop", "ab msg mat karna",
+    # fresh hi
+    "कृपया मुझे मैसेज न भेजें", "संदेश मत भेजो", "अब से मैसेज बंद करो", "मुझे एसएमएस मत भेजिए", "स्टॉप 🛑",
+    # fresh ta
+    "எனக்கு மெசேஜ் பண்ணாதீங்க", "செய்தி அனுப்பாதீங்க", "மெசேஜ் அனுப்புவதை நிறுத்துங்கள்", "நிறுத்துங்க 🙏",
+    "இனிமேல் எஸ்எம்எஸ் அனுப்ப வேண்டாம்",
+])
+def test_r03_f5_more_stop_forms(text):
+    assert is_stop(text) is True, text

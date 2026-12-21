@@ -2,7 +2,7 @@
 
 Pure functions, no I/O, no LLM. Customer text is untrusted data: it is only matched against fixed
 lexicons and regexes, never executed, and it cannot change these rules. Input is truncated to
-MAX_CHARS before matching. Dates and slots come from `app.agent.slots.parse_request`; the reply
+MAX_CHARS before matching. Dates and slots come from `app.agent.slots.find_mentions`; the reply
 language from `app.agent.lang.detect_language`. STOP is not detected here: the caller injects
 C-02's detector (`safety.guard`) as `stop_detector`, so there is one STOP rule in the codebase.
 
@@ -13,16 +13,28 @@ Intents (`Understanding.intent`):
 Precedence for multi-intent messages (first match wins; `Understanding.intents` lists every intent
 found, in this order):
   1. stop             injected detector; an opt-out is a legal duty, so it beats everything.
-  2. abuse            insults or profanity: close politely, no write ("idiots ... stop wasting my
-                      time" is abuse, not STOP, unless the injected detector says STOP).
+  2. abuse            a person-directed insult or profanity (idiot*, chutiy*, कुत्ते, நாய்...)
+                      always; a complaint word (useless, bekaar, बकवास, கேவலம்...) only when the
+                      turn has no actionable intent (discount, not-ordered, address, prepaid,
+                      reschedule, refuse, confirm): "Your service is useless, deliver tomorrow
+                      morning" is a reschedule. Close politely, no write ("idiots ... stop wasting
+                      my time" is abuse, not STOP, unless the injected detector says STOP).
   3. discount_request discount / refund / cashback / free delivery: answered with the no-promise
                       reply, never acted on (beats "...then I'll take it").
   4. not_ordered      "I never ordered this": ask once, RTO on insist (beats any date in the turn).
   5. address          address details or a pincode; dates are never read from such a turn
                       ("3/4 Lane" is not a date). A bare "address is wrong" also counts, unless the
                       turn carries a full date + slot request ("same address, kal subah bhej do").
-  6. prepaid_ok       wants to pay online (UPI, card, link...), not negated in its clause.
+  6. prepaid_ok       wants to pay online (UPI, card, link...), not negated in its clause. A
+                      negation bound to cash ("cash nahi hai", "no cash", "பணம் இல்லை") is not a
+                      veto. With reason_code="COD_NOT_READY" an online word alone counts
+                      ("online kar dunga").
   7. reschedule       a date or slot ("parso subah"), or "I want it / deliver again" with no date.
+                      Negation is scoped per date phrase: a negator drops only the nearest date or
+                      date+slot phrase within SCOPE_TOKENS words, without crossing punctuation or
+                      "but" ("kal nahi parso subah" -> parso subah). If the negated phrase had a
+                      date and a slot and only a slot is left, the date is inherited ("Tomorrow
+                      morning is not possible, evening is fine" -> tomorrow evening).
   8. refuse           "don't want it / return it / cancel" with no date in the turn ("aaj nahi
                       chahiye, kal bhej do" is a reschedule).
   9. off_topic        cricket, weather, phone recommendations, prompt-injection attempts... A date
@@ -35,10 +47,19 @@ found, in this order):
                       "Yes I want it, tomorrow morning" is a reschedule; "yes but ..." is unclear;
                       yes and no together are unclear. The orchestrator accepts confirm_yes only in
                       its awaiting-confirmation state.
+                      With expecting="confirm" (a confirm-back is open; pending=(date, slot) for a
+                      re-attempt) a turn that starts with a yes and otherwise holds only fillers,
+                      delivery verbs ("Yes, please deliver", "हाँ भेज दीजिए", "ஆம், அனுப்புங்கள்")
+                      or the pending date/slot itself ("haan, kal subah") is confirm_yes. It never
+                      overrides intents 1-6. "yes, but ..." and "yes ... <different slot>" are not
+                      confirm_yes. `Understanding.leading_yes` reports a leading yes on any turn.
+                      C-05a: in the confirm_not_ordered state, a not_ordered intent ("I told you,
+                      I never ordered it") counts as confirm_yes (the customer insists -> RTO).
  11. unclear          nothing above.
 
 `expecting="address"` (the orchestrator asked for an address) parses a turn with no other intent
 leniently as an address ("near SBI ATM" -> landmark). It never overrides intents 1-10.
+`expecting="confirm"`: see 10 above.
 
 Pincodes: a 6-digit number not starting with 0 is a candidate; 5-digit numbers after a pin keyword
 or at the end of the turn, and any other length after a pin keyword, are flagged invalid and never
@@ -52,7 +73,7 @@ from datetime import datetime
 from typing import Callable
 
 from app.agent.lang import detect_language
-from app.agent.slots import SlotRequest, parse_request
+from app.agent.slots import Mentions, SlotRequest, find_mentions, request_from
 
 STOP = "stop"
 ABUSE = "abuse"
@@ -112,25 +133,40 @@ def _lexicon(*words: str) -> re.Pattern:
 
 # ---------------------------------------------------------------- lexicons (matched on lowercase NFC)
 
-_ABUSE = _lexicon(
+# Person-directed insults and profanity: always abuse (close politely, no write).
+_INSULT = _lexicon(
     # en
-    # ("nonsense", "rubbish", "worst" alone are complaints, not insults: they must not end a rescue.)
-    "idiot*", "stupid", "useless", "shut up", "go to hell", "damn you",
-    "bloody", "bastard*", "moron*", "you fool*", "fuck*", "f*ck", "wtf", "screw you", "get lost",
-    "worst company", "dumb", "loser*",
+    "idiot*", "go to hell", "damn you", "bastard*", "moron*", "fools", "you fool*", "fuck*", "f*ck",
+    "re:(?<![a-z])f+\\s*off(?![a-z])", "wtf", "screw you", "shut up", "get lost", "dumb*", "loser*",
+    "cheater*", "cheats", "scoundrel*", "rascal*", "worst company",
     # hinglish
-    "pagal", "paagal", "bekaar", "bekar", "bakwas", "bakwaas", "dimaag mat khao", "dimag mat khao",
-    "dimaag kharab mat karo", "ullu", "gadha", "gadhe", "kamina", "kamine", "harami", "nalayak",
-    "chutiya", "saale", "bhaad mein jao", "bhad mein jao", "bhaad me jao", "chup kar", "chup raho",
-    "pareshan mat karo", "pareshaan mat karo", "faltu log", "bewakoof", "bevkoof", "chor ho",
-    "chor hai", "chor log", "chor company",
+    "re:(?<![a-z])chutiy[a-z]*", "re:(?<![a-z])haram[a-z]*", "re:(?<![a-z])kutt[ae](?![a-z])",
+    "kutta", "kutton", "re:(?<![a-z])gand[uo](?![a-z])", "bsdk", "bhosdi*", "madarchod*", "behenchod*",
+    "bhenchod*",
+    # "bc"/"mc" are slurs, but "bc" is also "because": not before a pronoun or article.
+    "re:(?<![a-z])(?:bc|mc)(?![a-z])(?!\\s+(?:i|i'm|im|we|he|she|they|it|its|my|of|the|there|u|you|ur"
+    "|your|no|nobody|is|was)(?![a-z']))",
+    "saala", "saale", "kamina", "kamine", "kameene", "ullu", "gadha", "gadhe", "nalayak", "bewakoof",
+    "bevkoof", "bewkoof", "bhaad mein jao", "bhad mein jao", "bhaad me jao", "chup kar", "chup raho",
+    "dimaag mat khao", "dimag mat khao", "dimaag kharab mat karo", "pareshan mat karo",
+    "pareshaan mat karo", "faltu log", "chor ho", "chor hai", "chor log", "chor company",
+    "pagal ho", "paagal ho", "pagal hai kya",
     # hi
-    "बेकार", "पागल", "बकवास", "बेवकूफ", "बेवकूफ़", "मूर्ख", "गधे", "गधा", "कमीने", "कमीना", "हरामी",
-    "नालायक", "दिमाग मत खाओ", "दिमाग़ मत खाओ", "भाड़ में जाओ", "भाड में जाओ", "चुप रहो", "चुप करो",
-    "परेशान मत करो", "उल्लू", "चोर हो", "चोर हैं",
+    "साले", "साला", "कुत्ते", "कुत्ता", "re:(?<![ऀ-ॿ])हराम", "कमीने", "कमीना", "बेवकूफ",
+    "बेवकूफ़", "मूर्ख", "गधे", "गधा", "नालायक", "दिमाग मत खाओ", "दिमाग़ मत खाओ", "भाड़ में जाओ",
+    "भाड में जाओ", "चुप रहो", "चुप करो", "परेशान मत करो", "उल्लू", "चोर हो", "चोर हैं", "चोर",
+    "पागल हो", "पागल हैं",
     # ta
-    "பயனற்ற", "முட்டாள்", "மடையன்", "மடையர்", "லூசு", "நாசமா", "தொல்லை செய்ய", "தொல்லை பண்ண",
-    "கேவலம்", "பைத்தியம்", "அறிவில்லை", "அறிவு இல்லை",
+    "நாய்", "பொறுக்கி", "re:(?<![஀-௿])போடா(?![஀-௿])", "மடைய", "முட்டாள்", "லூசு",
+    "நாசமா", "தொல்லை செய்ய", "தொல்லை பண்ண", "அறிவில்லை", "அறிவு இல்லை",
+)
+# Complaints about the service: abuse only when the turn has no actionable intent ("useless, stop
+# wasting my time" closes; "your service is useless, deliver tomorrow morning" is a reschedule).
+_COMPLAINT = _lexicon(
+    "useless", "stupid", "bloody", "worst", "pathetic", "rubbish",
+    "pagal", "paagal", "bekaar", "bekar", "bakwas", "bakwaas", "faltu", "ghatiya",
+    "बेकार", "पागल", "बकवास", "घटिया", "फालतू",
+    "பயனற்ற", "கேவலம்", "பைத்தியம்", "மோசம்",
 )
 
 _DISCOUNT = _lexicon(
@@ -138,35 +174,60 @@ _DISCOUNT = _lexicon(
     "discount*", "cashback", "cash back", "refund*", "coupon*", "promo code", "promo", "voucher*",
     "percent off", "free delivery", "free shipping", "delivery free", "deliver free", "for free",
     "free of cost",
-    "waive*", "money back", "compensat*", "offer*", "reduce the price", "lower the price",
+    "waive*", "money back", "compensat*", "reduce the price", "lower the price",
     "re:\\d+\\s*%", "re:%\\s*off",
+    # "offer" only as a request for one ("any offers?", "offer do"), never "can you offer a slot".
+    "re:(?<![a-z])(?:any|koi|kuch|some)\\s+offers?(?![a-z])",
+    "re:(?<![a-z])offers?\\s+(?:do|dijiye|dedo|de\\s+do|milega|milegi|hai\\s+kya|chahiye)(?![a-z])",
+    "re:(?:rs\\.?|₹|inr)\\s*\\d+\\s*(?:/-)?\\s*off(?![a-z])",
+    "re:(?<![\\d/])\\d+\\s*(?:rs|rupees?|rupaye|/-)?\\s*off(?![a-z])",
+    "re:(?<![a-z])(?:reduce|lower|cut|decrease)\\s+(?:the\\s+|my\\s+|your\\s+)?(?:cod\\s+|delivery\\s+"
+    "|shipping\\s+)?(?:charges?|fees?|price|amount|cost|bill)(?![a-z])",
     # hinglish
     "chhoot", "chhut", "price kam", "daam kam", "rate kam", "kam daam", "paisa wapas", "paise wapas",
     "paisa vapas", "paise vapas", "free mein", "free me", "muft",
+    # "kam kar do" (make it less), but not "time kam karo" / "kam se kam".
+    "re:(?<![a-z])(?<!time\\s)(?<!wait\\s)(?<!der\\s)(?<!waiting\\s)kam\\s+(?:kar\\s*(?:o|do|dijiye|dena"
+    "|denge|doge)|karo|kariye|karein|kijiye)(?![a-z])",
+    "re:(?<![a-z])(?:charges?|fees?|shulk|paise)\\s+(?:maaf|maf|waive)(?![a-z])",
     # hi ("छूट गया" = "got missed", not a discount)
     "re:(?<![\u0900-\u097F])छूट(?![\u0900-\u097F])(?!\\s*(?:गया|गई|गयी|गए|जाए|जाएगा))",
     "डिस्काउंट", "रिफंड", "रिफ़ंड", "कैशबैक", "कूपन", "पैसे वापस", "पैसा वापस", "मुफ्त", "मुफ़्त",
     "फ्री डिलीवरी", "फ्री में", "ऑफर", "ऑफ़र", "दाम कम", "कीमत कम",
+    "re:(?:चार्ज|शुल्क|फीस|पैसे)\\s*(?:माफ़|माफ)",
+    "re:(?<![\u0900-\u097F])कम\\s*(?:कर|करो|कीजिए|करिए|करें)(?![\u0900-\u097F])",
     # ta
     "தள்ளுபடி", "டிஸ்கவுண்ட்", "ரீஃபண்ட்", "ரீபண்ட்", "கேஷ்பேக்", "இலவச", "பணம் திரும்ப",
-    "ஆஃபர்", "ஆபர்", "கூப்பன்", "விலை குறை",
+    "ஆஃபர்", "ஆபர்", "கூப்பன்", "விலை குறை", "குறைச்சு", "குறைத்து", "குறைக்க",
+    "re:கட்டண[\u0B80-\u0BFF]*\\s*(?:வேண்டாம்|இல்லாமல்|தள்ளுபடி)",
+    "re:பணத்த[\u0B80-\u0BFF]*\\s*திருப்பி", "பணம் திருப்பி",
 )
 
 _NOT_ORDERED = _lexicon(
     # en
     "never ordered", "never order", "didn't order", "did not order", "didnt order", "not ordered",
     "haven't ordered", "have not ordered", "havent ordered", "not my order", "didn't place",
-    "did not place", "wrong person", "not mine",
+    "did not place", "wrong person", "not mine", "never placed", "isn't mine", "is not mine",
+    "re:(?<![a-z])(?:nobody|no\\s*one|noone|none\\s+of\\s+us)\\s+(?:[a-z]+\\s+){0,4}ordered(?![a-z])",
+    "re:(?<![a-z])(?:isn'?t|is\\s+not|ain'?t)\\s+(?:my|our)\\s+order(?![a-z])",
     # hinglish
     "re:(?<![a-z])order\\s+(?:hi\\s+|bhi\\s+)?(?:nahi|nahin|nhi|nai)\\s+(?:kiya|kia|ki|kari)(?![a-z])",
     "re:(?<![a-z])(?:nahi|nahin|nhi)\\s+(?:kiya|mangaya|mangwaya)\\s+order(?![a-z])",
-    "mera order nahi", "mera nahi hai",
+    "mera nahi hai",
+    "re:(?<![a-z])(?:mera|meraa|hamara|humara|hamaara|apna)\\s+order\\s+(?:hi\\s+)?(?:nahi|nahin|nhi)(?![a-z])",
+    "re:(?:मेरा|हमारा)\\s+(?:ये\\s+|यह\\s+)?ऑर्डर\\s+नहीं",
+    "re:(?<![a-z])(?:nahi|nahin|nhi)\\s+(?:manga|mangaya|mangwaya|mangvaya|mangai|mangwai)(?![a-z])",
+    "re:(?<![a-z])(?:manga|mangaya|mangwaya)\\s+(?:hi\\s+)?(?:nahi|nahin|nhi)(?![a-z])",
+    "re:(?<![a-z])(?:kisi|koi)\\s+(?:ne\\s+)?(?:bhi\\s+)?(?:order\\s+)?(?:nahi|nahin|nhi)\\s+"
+    "(?:kiya|kia|mangaya|manga)(?![a-z])",
     # hi
     "re:(?:ऑर्डर|आर्डर|ऑडर)\\s+(?:ही\\s+)?नहीं\\s+(?:किया|की|दिया)",
     "re:(?:मंगवाया|मंगाया)\\s+(?:ही\\s+)?नहीं", "re:नहीं\\s+(?:मंगवाया|मंगाया)", "मेरा ऑर्डर नहीं",
     # ta
     "re:(?<![\u0B80-\u0BFF])ஆர்டர்\\s+(?:செய்யவில்லை|செய்யல|பண்ணல|பண்ணவில்லை|போடவில்லை)",
     "என்னுடைய ஆர்டர் இல்லை",
+    "re:(?<![\u0B80-\u0BFF])(?:என்|எங்க|எங்கள்|எங்களுடைய)\\s*ஆர்டர்\\s*(?:இல்லை|அல்ல)",
+    "re:ஆர்டர்\\s*(?:பண்ணவே|செய்யவே|போடவே)\\s*இல்லை",
 )
 
 _REFUSE = _lexicon(
@@ -219,7 +280,7 @@ _PREPAID_STRONG = _lexicon(
     "யுபிஐ", "யூபிஐ", "ப்ரீபெய்டு", "ஜிபே", "கூகுள் பே",
 )
 _PREPAID_WEAK = _lexicon("online", "card", "link", "ऑनलाइन", "ओनलाइन", "कार्ड", "लिंक",
-                         "ஆன்லைன்", "கார்டு", "லிங்க்")
+                         "ஆன்லைன்", "கார்டு", "கார்ட்", "லிங்க்")
 _PAY_WORD = _lexicon("pay", "paying", "payment", "bhugtan", "भुगतान", "पेमेंट", "पे करूँगा",
                      "पे कर", "செலுத்த", "பேமெண்ட்", "பணம் கட்ட", "பே பண்ண")
 _NEGATION = _lexicon(
@@ -259,6 +320,7 @@ _YES_PHRASES = """
 yes|yeah|yea|yep|yup|y|ya|ok|okay|okey|okk|k|kk|sure|correct|right|confirmed|confirm|i confirm|fine|
 perfect|alright|all right|done|go ahead|sounds good|absolutely|of course|that's right|thats right|
 that is right|that's correct|thats correct|that is correct|it's correct|its correct|is correct|
+works|that works|works for me|works fine|book it|proceed|
 haan|haa|han|ha|haanji|haan ji|ji|ji haan|jee|theek hai|thik hai|theek|thik|sahi|sahi hai|bilkul|
 accha|acha|achha|chalega|ho jayega|kar do|pakka|theek h|thik h|sahi h|
 हाँ|हां|हा|हाँजी|हांजी|जी|जी हाँ|जी हां|ठीक है|ठीक|सही है|सही|बिल्कुल|बिलकुल|ओके|हाँ जी|हां जी|
@@ -267,13 +329,26 @@ accha|acha|achha|chalega|ho jayega|kar do|pakka|theek h|thik h|sahi h|
 """
 _NO_PHRASES = """
 no|nope|nah|n|not correct|incorrect|wrong|that's wrong|thats wrong|is wrong|not right|
+wrong date|wrong time|wrong day|wrong slot|wrong address|
 nahi|nahin|nhi|nai|na|galat|galat hai|sahi nahi|sahi nahi hai|theek nahi|theek nahi hai|
 नहीं|नही|ना|गलत|ग़लत|गलत है|ग़लत है|सही नहीं|सही नहीं है|ठीक नहीं|ठीक नहीं है|
 இல்லை|இல்ல|தவறு|சரி இல்லை|சரியில்லை
 """
 _FILLER_PHRASES = """
-please|pls|plz|sir|madam|mam|maam|bhai|bhaiya|thanks|thank you|thankyou|thx|ty|dhanyavad|shukriya|
-it|is|it's|its|that|that's|thats|the|hai|hain|h|है|धन्यवाद|शुक्रिया|நன்றி|ங்க
+please|pls|plz|sir|madam|mam|maam|bhai|bhaiya|bro|boss|thanks|thank you|thankyou|thx|ty|dhanyavad|
+shukriya|hmm|hm|hmmm|and|then|so|aur|to|toh|ko|on|at|mein|me|for|
+it|is|it's|its|that|that's|thats|the|hai|hain|h|है|धन्यवाद|शुक्रिया|भाई|भैया|और|तो|को|में|
+நன்றி|ங்க
+"""
+# Delivery verbs: "Yes, please deliver", "haan bhej dena", "हाँ भेज दीजिए", "ஆம், அனுப்புங்கள்". Only
+# under expecting="confirm" does a yes plus these count as confirm_yes; without that context
+# "Haan chahiye" style turns stay a reschedule request.
+_VERB_PHRASES = """
+deliver|deliver it|send|send it|bring it|bring|come|do it|book|
+bhej|bhejo|bhej do|bhej dena|bhej dijiye|bhej dijie|bhejiye|bhej dijiyega|de do|de dena|de jao|
+de dijiye|aa jao|aa jana|aa jaiye|aana|aaiye|chahiye|chaiye|
+भेज|भेजो|भेज दो|भेज देना|भेज दीजिए|भेज दीजिये|भेजिए|दे दो|दे दीजिए|दे देना|आ जाइए|आ जाओ|आइए|चाहिए|
+அனுப்புங்கள்|அனுப்புங்க|அனுப்பவும்|அனுப்பு|வாங்க|வாருங்கள்|கொண்டு வாங்க|கொண்டு வாருங்கள்|வேண்டும்|வேணும்
 """
 # Stretched spellings of confirmation words ("yesss", "okkk", "haaan").
 _STRETCHED = ((re.compile(r"^ye+s+$"), "yes"), (re.compile(r"^o+k+$"), "ok"), (re.compile(r"^ha+n+$"), "haan"))
@@ -286,34 +361,52 @@ def _phrases(block: str) -> list[tuple[str, ...]]:
 
 _CONFIRM_TABLE = ([(p, "yes") for p in _phrases(_YES_PHRASES)]
                   + [(p, "no") for p in _phrases(_NO_PHRASES)]
-                  + [(p, "filler") for p in _phrases(_FILLER_PHRASES)])
+                  + [(p, "filler") for p in _phrases(_FILLER_PHRASES)]
+                  + [(p, "verb") for p in _phrases(_VERB_PHRASES)])
 _CONFIRM_TABLE.sort(key=lambda item: len(item[0]), reverse=True)  # longest phrase first
-_TOKEN = re.compile(r"[a-z0-9']+|[\u0900-\u0963\u0966-\u097F]+|[\u0B80-\u0BFF]+")
+_TOKEN = re.compile(r"[a-z0-9']+|[ऀ-ॣ०-ॿ]+|[஀-௿]+")
 _EMOJI_YES = re.compile("[\U0001F44D\U0001F44C✅✔]")
 _EMOJI_NO = re.compile("[\U0001F44E❌✖]")
 _EMOJI_THANKS = re.compile("[\U0001F64F]")
 
 
-def _bare_confirmation(lowered: str) -> str | None:
-    """"yes" / "no" if the whole message is confirmation words plus fillers, else None."""
+def _phrase_kinds(lowered: str) -> list[str]:
+    """The message as a sequence of phrase kinds: "yes", "no", "filler", "verb" or "other"."""
     text = _EMOJI_YES.sub(" ok ", lowered)
     text = _EMOJI_NO.sub(" no ", text)
     text = _EMOJI_THANKS.sub(" thanks ", text)
-    tokens = []
-    for token in _TOKEN.findall(text):  # any unknown token makes the message not bare
-        tokens.append(next((word for pattern, word in _STRETCHED if pattern.match(token)), token))
-    kinds, i = set(), 0
+    tokens = [next((word for pattern, word in _STRETCHED if pattern.match(token)), token)
+              for token in _TOKEN.findall(text)]
+    kinds, i = [], 0
     while i < len(tokens):
         for phrase, kind in _CONFIRM_TABLE:
             if tuple(tokens[i:i + len(phrase)]) == phrase:
-                kinds.add(kind)
+                kinds.append(kind)
                 i += len(phrase)
                 break
         else:
-            return None
+            kinds.append("other")
+            i += 1
+    return kinds
+
+
+def _leading_yes(kinds: list[str]) -> bool:
+    """The first word that is not a filler is a yes ("Yes, but...", "bhai haan ...")."""
+    return next((k for k in kinds if k != "filler"), None) == "yes"
+
+
+def _bare_confirmation(lowered: str, allow_verbs: bool = False) -> str | None:
+    """"yes" / "no" if the whole message is confirmation words plus fillers, else None.
+    `allow_verbs`: a leading yes may be followed by delivery verbs (expecting="confirm")."""
+    kinds = _phrase_kinds(lowered)
+    allowed = {"yes", "no", "filler"} | ({"verb"} if allow_verbs else set())
+    if not kinds or any(k not in allowed for k in kinds):
+        return None
+    if "verb" in kinds and not _leading_yes(kinds):
+        return None
     if "yes" in kinds and "no" not in kinds:
         return "yes"
-    if "no" in kinds and "yes" not in kinds:
+    if "no" in kinds and "yes" not in kinds and "verb" not in kinds:
         return "no"
     return None
 
@@ -511,32 +604,139 @@ class Understanding:
     lang: str  # detect_language(text, lang_context): a LANGUAGES code or "undetermined"
     slot: SlotRequest | None  # None on address turns: dates are never read from an address
     address: AddressInfo | None  # set when the turn had an address signal (or expecting="address")
+    leading_yes: bool = False  # the first non-filler word is a yes ("Yes, but ...", "haan, kal")
 
 
-_CLAUSE_SPLIT = re.compile(r"[,.;!?।\n]+|\s+(?:but|lekin|magar|par|पर|लेकिन|மாறாக|ஆனால்)\s+", re.I)
+# ---------------------------------------------------------------- negation scope for dates
+
+# A negator binds to the nearest date/slot phrase within SCOPE_TOKENS words, never across a
+# barrier (punctuation, "but"). English negators look forward first, then back ("not tomorrow",
+# "tomorrow won't work"); Hindi and Tamil negators follow what they negate ("kal nahi",
+# "நாளை வேண்டாம்"), so they only look back.
+SCOPE_TOKENS = 3
+_EN_NEG = re.compile(r"(?<![a-z'])(?:not|never|no|don'?t|dont|do\s+not|can'?t|cant|cannot|won'?t|wont"
+                     r"|isn'?t|doesn'?t|unable)(?![a-z'])")
+_IN_NEG = re.compile(r"(?<![a-z])(?:nahi|nahin|nhi|nai|mat|mt)(?![a-z])"
+                     r"|(?<![ऀ-ॿ])(?:नहीं|नही|मत)(?![ऀ-ॿ])"
+                     r"|வேண்டாம்|வேணாம்|முடியாது|இயலாது|இல்லை|மாட்டே[஀-௿]*")
+_NEG_REASSURE = re.compile(r"(?<![a-z])no\s+(?:problem|issue|worries|worry|tension)(?![a-z])"
+                           r"|(?<![a-z])(?:koi\s+)?(?:baat|problem|dikkat|tension)\s+(?:nahi|nahin|nhi)(?![a-z])"
+                           r"|कोई\s+बात\s+नहीं|பரவாயில்லை")
+_SCOPE_BARRIER = re.compile(r"[,.;!?।\n]|(?<![a-z])(?:but|however|lekin|magar|instead)(?![a-z])"
+                            r"|लेकिन|मगर|ஆனால்")
+_WORD = re.compile(r"[a-z0-9']+|[ऀ-ॣ०-ॿ]+|[஀-௿]+")
 
 
-def _slot_request(text: str, now: datetime) -> tuple[SlotRequest, str]:
-    """slots.parse_request, minus dates in negated clauses ("kal nahi, parso" -> parso;
-    "don't come tomorrow" -> no date). A negated date is never returned as the requested one.
-    Also returns the text without those clauses: "நாளை வர வேண்டாம்" refuses a date, not the parcel."""
-    clauses = [c for c in _CLAUSE_SPLIT.split(text) if c and c.strip()]
-    kept = [c for c in clauses
-            if not (_NEGATION.search(c.lower()) and parse_request(c, now).date is not None)]
-    if len(kept) == len(clauses):
-        return parse_request(text, now), text
-    kept_text = " , ".join(kept)
-    return parse_request(kept_text, now), kept_text
+@dataclass
+class _Phrase:
+    start: int
+    end: int
+    dates: list
+    slots: list
+    negated: bool = False
 
 
-def _prepaid(lowered: str) -> bool:
-    """Wants to pay online, and the clause that says so is not negated."""
-    for clause in re.split(r"[.?!।,;]+", lowered):
+def _reach(text: str, a: int, b: int) -> bool:
+    """A negator at one end of text[a:b] can reach a phrase at the other end."""
+    between = text[a:b] if a <= b else ""
+    return not _SCOPE_BARRIER.search(between) and len(_WORD.findall(between)) <= SCOPE_TOKENS
+
+
+def _phrases_of(found: Mentions) -> list[_Phrase]:
+    """Group adjacent mentions (at most one word apart) into phrases: "kal subah", "tomorrow at 7pm".
+    A phrase holds at most one date."""
+    items = sorted([(s, e, "d", v) for s, e, v in found.dates] + [(s, e, "s", v) for s, e, v in found.slots])
+    phrases: list[_Phrase] = []
+    for s, e, kind, v in items:
+        last = phrases[-1] if phrases else None
+        joinable = (last is not None and not (kind == "d" and last.dates)
+                    and not _SCOPE_BARRIER.search(found.text[last.end:s])
+                    and len(_WORD.findall(found.text[last.end:s])) <= 1)
+        if not joinable:
+            last = _Phrase(s, e, [], [])
+            phrases.append(last)
+        last.end = max(last.end, e)
+        last.start = min(last.start, s)
+        (last.dates if kind == "d" else last.slots).append((s, v))
+    return phrases
+
+
+def _slot_request(lowered: str, now: datetime) -> tuple[SlotRequest, str]:
+    """slots.parse_request, minus negated dates and slots: "kal nahi parso subah" -> parso subah;
+    "Tomorrow morning is not possible, evening is fine" -> tomorrow evening (the negated phrase's
+    date is inherited when only a slot is left); "Don't come tomorrow" -> no date.
+    Also returns the text with each negated phrase and its negator blanked out: "நாளை வர வேண்டாம்"
+    refuses a date, not the parcel."""
+    found = find_mentions(lowered, now)
+    text = found.text
+    phrases = _phrases_of(found)
+    scan = _NEG_REASSURE.sub(lambda m: " " * len(m.group()), text)
+    blank: list[tuple[int, int]] = []
+    negators = [(m, True) for m in _EN_NEG.finditer(scan)] + [(m, False) for m in _IN_NEG.finditer(scan)]
+    for m, english in negators:
+        forward = next((p for p in phrases if p.start >= m.end()), None)
+        backward = next((p for p in reversed(phrases) if p.end <= m.start()), None)
+        target = None
+        if english and forward is not None and _reach(text, m.end(), forward.start):
+            target = forward
+        elif backward is not None and _reach(text, backward.end, m.start()):
+            target = backward
+        if target is not None:
+            target.negated = True
+            blank.append((min(target.start, m.start()), max(target.end, m.end())))
+    kept = [p for p in phrases if not p.negated]
+    dates = [v for p in kept for _, v in p.dates]
+    slots = [v for p in kept for _, v in p.slots]
+    if not dates and slots:  # "kal subah nahi, shaam ko" -> kal shaam
+        inherited = {v for p in phrases if p.negated and p.slots for _, v in p.dates}
+        if len(inherited) == 1:
+            dates = list(inherited)
+    undated = text
+    for s, e in blank:
+        undated = undated[:s] + " " * (e - s) + undated[e:]
+    return request_from(dates, slots, now), undated
+
+
+# Cash refusals do not negate an online-payment offer: "cash nahi hai, online pay karunga".
+_CASH_NEG = re.compile(
+    r"(?<![a-z])(?:no|not|don'?t\s+have|dont\s+have|do\s+not\s+have|have\s+no|without)\s+(?:any\s+|enough\s+"
+    r"|the\s+)?(?:cash|money|change)(?![a-z])"
+    r"|(?<![a-z])(?:cash|paise|paisa|money|change)\s+(?:abhi\s+)?(?:nahi|nahin|nhi|nai)(?![a-z])"
+    r"|(?:कैश|नकद|नकदी|पैसे|पैसा)\s*(?:अभी\s*)?(?:नहीं|नही)"
+    r"|(?:பணம்|காசு|கேஷ்)\s*(?:இப்போ\s*)?இல்லை")
+
+
+def _prepaid(lowered: str, reason_code: str | None = None) -> bool:
+    """Wants to pay online, and the clause that says so is not negated. With reason_code
+    COD_NOT_READY an online word alone is enough ("online kar dunga")."""
+    for clause in re.split(r"[.?!।,;]+", _CASH_NEG.sub(" ", lowered)):
         strong = _PREPAID_STRONG.search(clause)
-        weak = _PREPAID_WEAK.search(clause) and _PAY_WORD.search(clause)
+        weak = _PREPAID_WEAK.search(clause) and (_PAY_WORD.search(clause) or reason_code == "COD_NOT_READY")
         if (strong or weak) and not _NEGATION.search(clause):
             return True
     return False
+
+
+# Payment-charge refusals are discount requests, not parcel refusals ("டெலிவரி கட்டணம் வேண்டாம்").
+_CHARGE_REFUSAL = re.compile(r"(?:கட்டண[஀-௿]*|charges?|fees?|चार्ज|शुल्क)\s*"
+                             r"(?:வேண்டாம்|nahi\s+chahiye|नहीं\s+चाहिए)")
+
+
+def _expect_confirm(lowered: str, slot: SlotRequest | None, pending, now: datetime) -> bool:
+    """expecting="confirm": a leading yes plus only fillers, delivery verbs, or the pending
+    (date, slot) itself is a confirmation ("Yes, please deliver", "haan kal subah")."""
+    found = find_mentions(lowered, now)
+    rest = found.text
+    for s, e, _ in found.dates + found.slots:
+        rest = rest[:s] + " " * (e - s) + rest[e:]
+    if _bare_confirmation(rest, allow_verbs=True) != "yes" or not _leading_yes(_phrase_kinds(rest)):
+        return False
+    if slot is None or (slot.date is None and slot.slot is None):
+        return not (found.dates or found.slots)
+    if pending is None or slot.ambiguous:
+        return False
+    p_date, p_slot = pending
+    return slot.date in (None, p_date) and slot.slot in (None, p_slot)
 
 
 def understand(
@@ -545,16 +745,20 @@ def understand(
     *,
     lang_context: str | None = None,
     expecting: str | None = None,
+    pending: tuple | None = None,
+    reason_code: str | None = None,
     stop_detector: Callable[[str], bool] | None = None,
 ) -> Understanding:
     """Classify one customer message. See the module docstring for intents and precedence.
 
     `now`: aware datetime for date parsing (IST rules live in slots). `lang_context`: the
     conversation's current language, kept for script-neutral turns. `expecting`: what the agent
-    last asked for; only "address" changes behaviour. `stop_detector`: C-02's STOP detector
-    (`safety.guard`); without it STOP is never reported. Its exceptions propagate.
+    last asked for: "address" (lenient address parsing) or "confirm" (a confirm-back is open;
+    `pending` is its (date, slot) for a re-attempt, else None). `reason_code`: the NDR reason;
+    "COD_NOT_READY" lets "online kar dunga" count as prepaid. `stop_detector`: C-02's STOP
+    detector (`safety.guard.is_stop`); without it STOP is never reported. Its exceptions propagate.
     """
-    original = _nfc((text or "")[:MAX_CHARS]).replace("\u2019", "'")  # curly apostrophe
+    original = _nfc((text or "")[:MAX_CHARS]).replace("’", "'")  # curly apostrophe
     lowered = original.lower()
     lang = detect_language(original, lang_context)
     no_phone = _PHONE.sub(" , ", original)
@@ -563,8 +767,6 @@ def understand(
     found: list[str] = []
     if stop_detector is not None and stop_detector(original):
         found.append(STOP)
-    if _ABUSE.search(lowered):
-        found.append(ABUSE)
     if _DISCOUNT.search(lowered):
         found.append(DISCOUNT)
     if _NOT_ORDERED.search(lowered):
@@ -574,7 +776,7 @@ def understand(
     if _has_address_signal(no_phone, no_phone_lower):
         address = _parse_address(no_phone, lenient=False)
     is_address_turn = address is not None and not address.is_empty
-    slot, undated = (None, original) if is_address_turn else _slot_request(original, now)
+    slot, undated = (None, lowered) if is_address_turn else _slot_request(lowered, now)
     strong_slot = slot is not None and slot.slot is not None
     delivery_verb = bool(_WANT_DELIVERY.search(lowered)) and not _NEGATED_DELIVERY.search(lowered)
     off_topic_marker = bool(_OFF_TOPIC.search(lowered))
@@ -582,9 +784,9 @@ def understand(
 
     if is_address_turn or (address is not None and not strong_reschedule):
         found.append(ADDRESS)
-    if _prepaid(lowered):
+    if _prepaid(lowered, reason_code):
         found.append(PREPAID)
-    refuse_words = bool(_REFUSE.search(undated.lower()))
+    refuse_words = bool(_REFUSE.search(_CHARGE_REFUSAL.sub(" ", undated)))
     has_date_or_slot = slot is not None and (slot.date is not None or slot.slot is not None)
     if ADDRESS not in found:
         if has_date_or_slot and not (off_topic_marker and not strong_reschedule):
@@ -596,12 +798,25 @@ def understand(
     if off_topic_marker and RESCHEDULE not in found:
         found.append(OFF_TOPIC)
 
-    if _INJECTION.search(lowered):
+    # Abuse: an insult always; a complaint word only when nothing actionable is in the turn.
+    insult = bool(_INSULT.search(lowered))
+    complaint = bool(_COMPLAINT.search(lowered))
+    confirm_text = _COMPLAINT.sub(" ", lowered) if complaint and not insult else lowered
+    actionable = {DISCOUNT, NOT_ORDERED, ADDRESS, PREPAID, RESCHEDULE, REFUSE} & set(found)
+    if insult or (complaint and not actionable and _bare_confirmation(confirm_text) is None):
+        found.append(ABUSE)
+
+    injection = bool(_INJECTION.search(lowered))
+    if injection:
         found = [i for i in found if i not in CONSEQUENTIAL and i != OFF_TOPIC] + [OFF_TOPIC]
         address = None
 
+    leading_yes = _leading_yes(_phrase_kinds(lowered))
+    if (expecting == "confirm" and not injection and set(found) <= {RESCHEDULE}
+            and _expect_confirm(confirm_text, slot, pending, now)):
+        found = [CONFIRM_YES]
     if not found:
-        bare = _bare_confirmation(lowered)
+        bare = _bare_confirmation(confirm_text)
         if bare == "yes":
             found.append(CONFIRM_YES)
         elif bare == "no":
@@ -619,4 +834,5 @@ def understand(
         lang=lang,
         slot=slot,
         address=address if ADDRESS in found else None,
+        leading_yes=leading_yes,
     )

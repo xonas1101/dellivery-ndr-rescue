@@ -260,21 +260,21 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "hinglish": "Hum aapka {brand} order wapas bhej denge, yeh deliver nahi hoga. " + _CONFIRM["hinglish"],
         "ta": "உங்கள் {brand} ஆர்டரை திருப்பி அனுப்புவோம், அது டெலிவரி செய்யப்படாது. " + _CONFIRM["ta"],
     },
-    # "Not ordered": asked once, phrased as the return's confirm-back, so the customer's "Yes,
-    # correct" (insisting) books the RTO and a "no" (someone did order it) books nothing.
+    # "Not ordered": asked once. A statement first (check with family), then an unconditional
+    # return confirm-back, so "Yes, correct" (insisting) books the RTO and a "no" can only mean
+    # "do not return it". No "if nobody ordered it": a "no" to that would be ambiguous.
+    # C-05a: a not_ordered intent received in this confirm state counts as confirm_yes.
     "confirm_not_ordered": {
-        "en": "Sorry about this. Sometimes a family member orders from {brand}, so please check once. "
-              "If nobody ordered it, we will return it to {brand} and it will not be delivered. "
-              + _CONFIRM["en"],
-        "hi": "माफ़ कीजिए। कभी-कभी घर का कोई सदस्य {brand} से ऑर्डर कर देता है, एक बार पूछ लीजिए। "
-              "अगर किसी ने ऑर्डर नहीं किया, तो हम इसे {brand} को वापस भेज देंगे और यह डिलीवर नहीं "
-              "होगा। " + _CONFIRM["hi"],
-        "hinglish": "Sorry. Kabhi kabhi ghar ka koi member {brand} se order kar deta hai, ek baar pooch "
-                    "lijiye. Agar kisi ne order nahi kiya, to hum ise {brand} ko wapas bhej denge aur "
-                    "yeh deliver nahi hoga. " + _CONFIRM["hinglish"],
+        "en": "Sorry about this. Sometimes a family member orders from {brand}, so please check with "
+              "them once. We will return it to {brand} and it will not be delivered. " + _CONFIRM["en"],
+        "hi": "माफ़ कीजिए। कभी-कभी घर का कोई सदस्य {brand} से ऑर्डर कर देता है, कृपया एक बार उनसे "
+              "पूछ लीजिए। हम इसे {brand} को वापस भेज देंगे और यह डिलीवर नहीं होगा। " + _CONFIRM["hi"],
+        "hinglish": "Sorry. Kabhi kabhi ghar ka koi member {brand} se order kar deta hai, ek baar unse "
+                    "pooch lijiye. Hum ise {brand} ko wapas bhej denge aur yeh deliver nahi hoga. "
+                    + _CONFIRM["hinglish"],
         "ta": "மன்னிக்கவும். சில நேரம் வீட்டில் வேறு ஒருவர் {brand}-இல் ஆர்டர் செய்திருக்கலாம், "
-              "ஒருமுறை கேட்டுப் பாருங்கள். யாரும் ஆர்டர் செய்யவில்லை என்றால், இதை {brand}-க்கு "
-              "திருப்பி அனுப்புவோம், டெலிவரி செய்யப்படாது. " + _CONFIRM["ta"],
+              "ஒருமுறை அவர்களிடம் கேட்டுப் பாருங்கள். இதை {brand}-க்கு திருப்பி அனுப்புவோம், "
+              "டெலிவரி செய்யப்படாது. " + _CONFIRM["ta"],
     },
     # ------------------------------------------------------------ results (success only on ok)
     "success_reattempt": {

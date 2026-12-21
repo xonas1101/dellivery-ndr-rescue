@@ -9,6 +9,7 @@ import pytest
 from app.agent.slots import (
     MAX_DAYS_AHEAD,
     SLOT_CUTOFF,
+    SLOT_HOURS,
     SLOTS,
     check,
     format_date,
@@ -63,7 +64,7 @@ def test_gold_reattempt_extraction_accuracy():
     ("today evening", 0, "evening"),
     ("Deliver tomorrow in the morning please", 1, "morning"),
     ("day after tomorrow afternoon", 2, "afternoon"),
-    ("tmrw eve", 1, None),
+    ("tmrw eve", 1, "evening"),  # R-03 F8: "eve" is evening
     ("come at 10 am tomorrow", 1, "morning"),
     ("tomorrow 5pm", 1, "evening"),
     ("tomorrow 2 pm", 1, "afternoon"),
@@ -107,7 +108,8 @@ def test_relative_dates_and_slots(text, offset, slot):
     ("25dec", date(2026, 12, 25)),
     ("25th December evening", date(2026, 12, 25)),
     ("Dec 24", date(2026, 12, 24)),
-    ("25/12", date(2026, 12, 25)),
+    ("on 25/12", date(2026, 12, 25)),       # numeric +4: only with a date keyword (F14)
+    ("23/12", date(2026, 12, 23)),          # numeric inside the 0..3 window
     ("24-12-2026", date(2026, 12, 24)),
     ("2 Jan", date(2027, 1, 2)),              # year roll-over: nearest to today
     ("25 दिसंबर", date(2026, 12, 25)),
@@ -159,7 +161,9 @@ def test_naive_now_is_rejected():
 def test_constants():
     assert SLOTS == ("morning", "afternoon", "evening")
     assert MAX_DAYS_AHEAD == 3
-    assert [SLOT_CUTOFF[s].hour for s in SLOTS] == [12, 16, 20]
+    # R-03 F13: same-day cut-offs morning 09:00, afternoon 12:00, evening 16:00 IST.
+    assert [(SLOT_CUTOFF[s].hour, SLOT_CUTOFF[s].minute) for s in SLOTS] == [(9, 0), (12, 0), (16, 0)]
+    assert SLOT_HOURS == {"morning": (6, 12), "afternoon": (12, 17), "evening": (17, 24)}
 
 
 @pytest.mark.parametrize("now,d,slot,reason", [
@@ -172,7 +176,14 @@ def test_constants():
     (ist(2026, 12, 21, 15), date(2026, 12, 21), "evening", "ok"),
     (MON, date(2026, 12, 22), "night", "bad_slot"),
     (MON, date(2026, 12, 22), None, "ok"),                   # date only
-    (ist(2026, 12, 21, 20), date(2026, 12, 21), None, "slot_passed"),  # nothing left today
+    (ist(2026, 12, 21, 16), date(2026, 12, 21), None, "slot_passed"),  # nothing left today
+    (ist(2026, 12, 21, 8, 59), date(2026, 12, 21), "morning", "ok"),       # F13 cut-offs
+    (ist(2026, 12, 21, 9), date(2026, 12, 21), "morning", "slot_passed"),
+    (ist(2026, 12, 21, 11, 59), date(2026, 12, 21), "afternoon", "ok"),
+    (ist(2026, 12, 21, 12), date(2026, 12, 21), "afternoon", "slot_passed"),
+    (ist(2026, 12, 21, 15, 59), date(2026, 12, 21), "evening", "ok"),
+    (ist(2026, 12, 21, 16), date(2026, 12, 21), "evening", "slot_passed"),
+    (ist(2026, 12, 21, 16), date(2026, 12, 22), "morning", "ok"),          # tomorrow unaffected
 ])
 def test_check(now, d, slot, reason):
     assert check(d, slot, now) == reason
@@ -215,22 +226,24 @@ def test_valid_request_is_its_own_nearest():
 
 
 def test_date_only_gets_earliest_open_slot():
-    assert nearest_valid(date(2026, 12, 21), None, ist(2026, 12, 21, 13)) == (date(2026, 12, 21), "afternoon")
+    assert nearest_valid(date(2026, 12, 21), None, ist(2026, 12, 21, 11)) == (date(2026, 12, 21), "afternoon")
+    assert nearest_valid(date(2026, 12, 21), None, ist(2026, 12, 21, 13)) == (date(2026, 12, 21), "evening")
 
 
-@pytest.mark.parametrize("hh,mm,valid", [(18, 0, True), (19, 59, True), (20, 0, False), (21, 0, False)])
+@pytest.mark.parametrize("hh,mm,valid", [(15, 0, True), (15, 59, True), (16, 0, False), (17, 0, False)])
 def test_revalidation_at_confirm_time(hh, mm, valid):
-    # Offered at 18:00 ("today evening"); the "yes" may arrive later. Callers re-check with a fresh now.
-    offered_at = ist(2026, 12, 21, 18)
+    # Offered at 15:00 ("today evening"); the "yes" may arrive later. Callers re-check with a fresh now.
+    offered_at = ist(2026, 12, 21, 15)
     req = parse_request("today evening", offered_at)
     assert is_valid(req.date, req.slot, offered_at)
     assert is_valid(req.date, req.slot, ist(2026, 12, 21, hh, mm)) is valid
 
 
 def test_valid_options_skip_sunday_and_past_slots():
-    opts = valid_options(ist(2026, 12, 24, 13))  # Thursday 13:00
+    opts = valid_options(ist(2026, 12, 24, 13))  # Thursday 13:00: morning and afternoon cut off
     assert (date(2026, 12, 24), "morning") not in opts
-    assert opts[0] == (date(2026, 12, 24), "afternoon")
+    assert (date(2026, 12, 24), "afternoon") not in opts
+    assert opts[0] == (date(2026, 12, 24), "evening")
     assert all(d.weekday() != 6 for d, _ in opts)
     assert max(d for d, _ in opts) == date(2026, 12, 26)  # Sun 27 skipped, nothing after +3
     assert opts == sorted(opts, key=lambda o: (o[0], SLOTS.index(o[1])))
@@ -260,3 +273,97 @@ def test_formatter_exact_en():
 
 def test_formatter_unknown_language_falls_back_to_en():
     assert format_date(date(2026, 12, 22), "fr") == format_date(date(2026, 12, 22), "en")
+
+
+# ---------- R-03 F8 / F14: more date and time forms ----------
+
+@pytest.mark.parametrize("text,offset,slot", [
+    # next <weekday>: +7 on that weekday, else the occurrence after this week's
+    ("next Monday morning", 7, "morning"),
+    ("agle somvar subah", 7, "morning"),
+    ("अगले सोमवार शाम", 7, "evening"),
+    ("அடுத்த திங்கள் காலை", 7, "morning"),
+    ("next wednesday", 9, None),
+    # in N days / N din baad / N दिन बाद / N நாள் கழித்து
+    ("in 2 days, morning", 2, "morning"),
+    ("after 3 days evening", 3, "evening"),
+    ("2 days later, afternoon", 2, "afternoon"),
+    ("do din baad shaam ko", 2, "evening"),
+    ("teen din ke baad subah", 3, "morning"),
+    ("ek din baad", 1, None),
+    ("दो दिन बाद सुबह", 2, "morning"),
+    ("3 दिन बाद दोपहर", 3, "afternoon"),
+    ("இரண்டு நாள் கழித்து மாலை", 2, "evening"),
+    ("3 நாட்கள் கழித்து காலை", 3, "morning"),
+    # bare day of month: ordinal or tareekh / तारीख / தேதி -> nearest future date
+    ("23rd evening please", 2, "evening"),
+    ("on the 22nd, afternoon", 1, "afternoon"),
+    ("23 tareekh ko shaam", 2, "evening"),
+    ("24 tarikh subah", 3, "morning"),
+    ("23 तारीख को शाम", 2, "evening"),
+    ("22 तारीख़ सुबह", 1, "morning"),
+    ("23ஆம் தேதி மாலை", 2, "evening"),
+    # N baje: 1..5 and 12 are pm hours; 6..11 defer to the slot word
+    ("kal 4 baje ke baad aana", 1, "afternoon"),
+    ("kal 5 baje", 1, "evening"),
+    ("kal 2 bje", 1, "afternoon"),
+    ("kal 12 baje", 1, "afternoon"),
+    ("kal sham 6 baje aana", 1, "evening"),
+    ("kal 10 baje", 1, None),
+    ("कल 3 बजे", 1, "afternoon"),
+    ("कल पांच बजे", 1, "evening"),
+    ("நாளை 4 மணிக்கு", 1, "afternoon"),
+    ("நாளை காலை 10 மணிக்கு", 1, "morning"),
+    ("tomorrow anytime after 3pm", 1, "afternoon"),
+    ("Can you come tomorrow after 5 pm?", 1, "evening"),
+    ("tomorrow 4pm", 1, "afternoon"),
+    ("tomorrow 9 pm", 1, "evening"),
+    # night words, short forms
+    ("kal raat ko aa jao", 1, "evening"),
+    ("कल रात को", 1, "evening"),
+    ("நாளை ராத்திரி", 1, "evening"),
+    ("நாளை இரவு", 1, "evening"),
+    ("tomorrow night", 1, "evening"),
+    ("tonight", 0, "evening"),
+    ("Wed eve", 2, "evening"),
+    ("thurs morning", 3, "morning"),
+    ("kal sube aa jao", 1, "morning"),
+    ("kl subah bhej do", 1, "morning"),
+    ("naalai maalai vaanga", 1, "evening"),
+])
+def test_r03_more_date_and_time_forms(text, offset, slot):
+    req = parse_request(text, MON)
+    assert (req.day_offset, req.slot) == (offset, slot), ascii(text)
+
+
+@pytest.mark.parametrize("text", [
+    "2nd floor", "5th cross road", "21st main", "3rd block",   # ordinals in addresses
+    "flat 12/4",                                              # numeric outside the window
+    "25/12",                                                  # +4 with no date keyword
+    "house 3/1 near temple",
+])
+def test_r03_numbers_that_are_not_dates(text):
+    assert parse_request(text, MON).date is None, ascii(text)
+
+
+def test_r03_flat_number_does_not_make_tomorrow_ambiguous():
+    req = parse_request("flat 12/4 tomorrow", MON)
+    assert req.day_offset == 1 and not req.ambiguous
+
+
+def test_r03_numeric_with_year_or_keyword_is_still_a_date():
+    assert parse_request("24-12-2026", MON).date == date(2026, 12, 24)
+    assert parse_request("date 26/12", MON).date == date(2026, 12, 26)
+    assert parse_request("22/12 evening", MON).day_offset == 1
+
+
+def test_r03_day_of_month_rolls_to_next_month_when_past():
+    assert parse_request("5th", MON).date == date(2027, 1, 5)
+    assert parse_request("21st", MON).date == date(2026, 12, 21)  # today counts
+
+
+def test_r03_find_mentions_reports_spans():
+    from app.agent.slots import find_mentions
+    m = find_mentions("Kal nahi, parso subah", MON)
+    assert [(m.text[s:e], d.day) for s, e, d in m.dates] == [("kal", 22), ("parso", 23)]
+    assert [(m.text[s:e], v) for s, e, v in m.slots] == [("subah", "morning")]
