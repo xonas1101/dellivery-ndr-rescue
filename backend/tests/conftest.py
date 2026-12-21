@@ -3,11 +3,21 @@ import sys
 import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-# Must be set before any app module is imported.
-_tmp = Path(tempfile.mkdtemp(prefix="ndr_test_"))
-os.environ["DATABASE_URL"] = f"sqlite:///{(_tmp / 'test.db').as_posix()}"
+
+def _local_postgres(url: str) -> bool:
+    """A Postgres URL on this machine (the CI `services:` container). A remote database
+    (Neon, production) is never used by the tests, whatever DATABASE_URL says."""
+    return url.startswith(("postgres://", "postgresql")) and urlsplit(url).hostname in {"localhost", "127.0.0.1", "::1"}
+
+
+# Must be set before any app module is imported. The suite runs on a fresh temp SQLite
+# file, or on a local Postgres when DATABASE_URL names one (CI Postgres job).
+if not _local_postgres(os.environ.get("DATABASE_URL", "")):
+    _tmp = Path(tempfile.mkdtemp(prefix="ndr_test_"))
+    os.environ["DATABASE_URL"] = f"sqlite:///{(_tmp / 'test.db').as_posix()}"
 os.environ.setdefault("LLM_PROVIDER", "none")
 os.environ.setdefault("TMS_API_KEY", "")
 

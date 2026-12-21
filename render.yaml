@@ -1,0 +1,28 @@
+# Render Blueprint: one free Docker web service in Singapore (D2).
+# Secrets are listed by NAME only (sync: false): Render asks for their values in the
+# dashboard; they never live in this file. Our own TMS key and the host-polling switch
+# are deliberately absent: the eval hooks use the organisers' key, and host polling
+# stays off (D1(e)); see docs/DEPLOY.md. WEBHOOK_SECRET is also absent: B-08 adds it
+# back here together with webhook verification (until then the webhook isn't mounted).
+# One instance (the free plan's default): in-process locks need it.
+services:
+  - type: web
+    name: dellivery-ndr-rescue
+    runtime: docker
+    plan: free
+    region: singapore
+    branch: main
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    # Deploy only after the GitHub checks (CI) on the commit pass.
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: ENABLE_EVAL_HOOKS
+        value: "true"
+      - key: TMS_BASE_URL
+        value: https://d2fx6o52qv8n2b.cloudfront.net
+      - key: DATABASE_URL
+        sync: false
+      - key: PHONE_HMAC_SECRET
+        sync: false
