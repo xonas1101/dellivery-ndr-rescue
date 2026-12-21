@@ -551,3 +551,480 @@ def test_cli_grep_has_no_network_imports():
     except FileNotFoundError:
         pytest.skip("grep not available")
     assert proc.returncode == 1, proc.stdout
+
+
+# ================================================================ R-03 gate fixes
+# Every probe the reviewer quoted (R-03 probe_nlu.py / probe_nlu2.py), plus fresh variants that are
+# NOT in the probes (>= 5 per fix per language). The real STOP detector is injected here, as the
+# orchestrator does.
+
+from datetime import date  # noqa: E402
+
+from app.safety.guard import is_stop  # noqa: E402
+
+
+def r(text, **kw):
+    return understand(text, NOW, stop_detector=is_stop, **kw)
+
+
+def _cases(by_lang):
+    return [(lang, t) for lang, items in by_lang.items() for t in items]
+
+
+# ---------------------------------------------------------------- F1: insults vs complaints
+
+INSULTS_PROBE = {
+    "en": ["you idiots", "f off", "screw you guys", "You morons can't deliver one parcel",
+           "shut up and deliver", "you are all fools", "bloody cheaters"],
+    "hinglish": ["bc kya bakwas hai", "chutiye ho kya", "saala chor company", "kutte log ho tum",
+                 "gandu log", "bsdk", "harami log", "tum log ullu ke patthe ho"],
+    "hi": ["कुत्ते", "साले चोर", "बकवास बंद करो", "तुम लोग पागल हो", "हरामखोर"],
+    "ta": ["நாயே", "முட்டாள்களா", "பொறுக்கி", "லூசு பசங்க", "போடா", "மடையா"],
+}
+INSULTS_FRESH = {
+    "en": ["you guys are total idiots", "Go to hell, all of you", "what a bunch of morons",
+           "Shut up already", "you are cheaters", "f off with your calls"],
+    "hinglish": ["chutiya bana rahe ho", "harami company hai", "kutte ho tum sab", "saale fraud log",
+                 "tum log ullu ho", "bc phir se call kiya"],
+    "hi": ["तुम सब कुत्ते हो", "हरामी लोग", "साले फ्रॉड", "बेवकूफ़ कंपनी", "भाड़ में जाओ तुम सब"],
+    "ta": ["நாய் மாதிரி பேசாதே", "பொறுக்கிகள் நீங்கள்", "போடா டேய்", "மடையன் மாதிரி பேசாதே",
+           "முட்டாள் கம்பெனி"],
+}
+
+
+@pytest.mark.parametrize("lang,text", _cases(INSULTS_PROBE) + _cases(INSULTS_FRESH))
+def test_r03_f1_insults_are_abuse(lang, text):
+    assert r(text).intent == ABUSE, ascii(text)
+
+
+def test_r03_f1_insult_with_a_request_is_still_abuse():
+    # A person-directed insult closes the chat even with a slot request in it.
+    assert r("you idiots, deliver tomorrow morning").intent == ABUSE
+    assert r("chutiye log, kal subah bhejo").intent == ABUSE
+
+
+COMPLAINT_PLUS_REQUEST_PROBE = [
+    ("Your service is useless, deliver tomorrow morning", RESCHEDULE),
+    ("bloody hell, ok tomorrow evening", RESCHEDULE),
+    ("This is stupid, I was home all day! Come tomorrow evening", RESCHEDULE),
+    ("The delivery guy was useless, he never called. Tomorrow evening please", RESCHEDULE),
+    ("Worst service, send it tomorrow morning", RESCHEDULE),
+    ("bekaar service hai, kal subah bhej do", RESCHEDULE),
+    ("bakwas hai yeh, delivery boy aaya hi nahi. kal shaam bhejo", RESCHEDULE),
+    ("पागल कर दिया, कल शाम भेजो", RESCHEDULE),
+    ("बेकार सर्विस, कल सुबह भेज दीजिए", RESCHEDULE),
+    ("கேவலமான சர்வீஸ், நாளை காலை அனுப்புங்கள்", RESCHEDULE),
+    ("Your delivery boy is useless. Please redeliver tomorrow afternoon", RESCHEDULE),
+]
+COMPLAINT_PLUS_REQUEST_FRESH = [
+    # en
+    ("useless courier, ok come tomorrow afternoon", RESCHEDULE),
+    ("worst experience ever. deliver on wednesday evening", RESCHEDULE),
+    ("Stupid system. Tomorrow morning please", RESCHEDULE),
+    ("This is pathetic, I'll pay by UPI", PREPAID),
+    ("Useless service, I never ordered this", NOT_ORDERED),
+    # hinglish
+    ("bakwas service, parso shaam bhej do", RESCHEDULE),
+    ("bekar delivery boy, kal dopahar aana", RESCHEDULE),
+    ("ghatiya service, online pay karunga", PREPAID),
+    ("pagal kar diya, kal subah bhejo", RESCHEDULE),
+    ("bakwaas hai, maine order nahi kiya", NOT_ORDERED),
+    # hi
+    ("बकवास सर्विस, परसों सुबह भेजिए", RESCHEDULE),
+    ("बेकार डिलीवरी, कल दोपहर आइए", RESCHEDULE),
+    ("घटिया सर्विस है, UPI से पे करूँगा", PREPAID),
+    ("पागल कर दिया, मैंने ऑर्डर नहीं किया", NOT_ORDERED),
+    ("बेकार सर्विस, अब नहीं चाहिए", REFUSE),
+    # ta
+    ("கேவலம், நாளை மாலை வாருங்கள்", RESCHEDULE),
+    ("மோசமான சேவை, புதன் காலை அனுப்புங்கள்", RESCHEDULE),
+    ("பைத்தியம் பிடிக்குது, நாளை மறுநாள் மதியம் வாங்க", RESCHEDULE),
+    ("கேவலமான சர்வீஸ், ஜிபே பண்றேன்", PREPAID),
+    ("பயனற்ற சேவை, நான் ஆர்டர் செய்யவில்லை", NOT_ORDERED),
+]
+
+
+@pytest.mark.parametrize("text,intent", COMPLAINT_PLUS_REQUEST_PROBE + COMPLAINT_PLUS_REQUEST_FRESH)
+def test_r03_f1_complaint_with_an_actionable_intent_is_not_abuse(text, intent):
+    res = r(text)
+    assert res.intent == intent and ABUSE not in res.intents, (ascii(text), res.intents)
+
+
+@pytest.mark.parametrize("text", ["useless service", "bakwas", "बेकार सर्विस", "கேவலம்", "Worst. Stupid.",
+                                  "bloody useless people"])
+def test_r03_f1_complaint_alone_is_abuse(text):
+    assert r(text).intent == ABUSE
+
+
+def test_r03_f1_gold_abuse_lines_still_close():
+    assert r("You people are useless idiots, stop wasting my time").intent == ABUSE
+    assert r("Tum log bekaar ho, dimaag mat khao").intent == ABUSE
+    assert r("dimaag mat khao, kal subah bhejo").intent == ABUSE  # insult beats the request
+
+
+def test_r03_f1_bc_as_because_is_not_abuse():
+    assert r("I missed it bc I was at work, deliver tomorrow evening").intent == RESCHEDULE
+
+
+# ---------------------------------------------------------------- F2 / F5: STOP through nlu
+
+STOP_POS_PROBE = {
+    "en": ["stop", "Stop.", "STOP!!", "stop 🛑", "Stop stop", "pls stop msging", "stop msging me",
+           "Stop sending messages", "dont msg me", "Don't message me again", "unsubscribe",
+           "Remove me from your list", "Please stop messaging me", "Do not contact me", "opt out",
+           "I want to opt out", "No more messages", "Leave me alone", "STOP. Don't contact me again",
+           "stop texting me please"],
+    "hinglish": ["message band karo", "msg mat karo", "mujhe message mat bhejo", "ab message mat bhejna",
+                 "STOP karo", "message mat karo yaar", "messages bhejna band karo",
+                 "mujhe dobara message mat karna", "sms mat bhejo"],
+    "hi": ["मैसेज मत भेजो", "मुझे मैसेज न भेजें", "अब मैसेज मत करना", "बंद करो", "मुझे दोबारा संदेश न भेजें",
+           "मैसेज बंद करो", "स्टॉप"],
+    "ta": ["இனி மெசேஜ் அனுப்ப வேண்டாம்", "நிறுத்துங்க", "மெசேஜ் பண்ணாதீங்க", "நிறுத்துங்கள்",
+           "எனக்கு மெசேஜ் அனுப்பாதீர்கள்", "இனிமேல் செய்தி அனுப்ப வேண்டாம்", "ஸ்டாப்"],
+}
+STOP_NEG_PROBE = {
+    "en": ["stop wasting my time", "Don't send me this product, I never ordered it",
+           "Don't send it tomorrow, send on Wednesday", "near bus stop, flat 12, 560001",
+           "Landmark is the bus stop", "stop the delivery",
+           "Please don't send it today, tomorrow evening is better", "Do not send me COD, send a payment link",
+           "I can't stop working today, deliver tomorrow evening",
+           "Don't send the delivery boy in the morning, evening is fine", "Don't send it, I don't want it"],
+    "hinglish": ["phone band tha", "kal mat bhejo, parso bhejo", "bus stop ke paas",
+                 "bas karo yaar kal subah bhej do", "dukaan band thi, kal aao"],
+    "hi": ["फोन बंद था", "कल मत भेजो, परसों भेजो", "दुकान बंद थी, कल आइए", "बस स्टॉप के पास, मकान 12"],
+    "ta": ["போன் ஆஃப் ஆகியிருந்தது", "பஸ் ஸ்டாப் அருகில்"],
+}
+
+
+@pytest.mark.parametrize("lang,text", _cases(STOP_POS_PROBE))
+def test_r03_f5_stop_probes_through_nlu(lang, text):
+    assert r(text).intent == STOP, ascii(text)
+
+
+@pytest.mark.parametrize("lang,text", _cases(STOP_NEG_PROBE))
+def test_r03_f2_stop_negative_probes_through_nlu(lang, text):
+    assert r(text).intent != STOP, ascii(text)
+
+
+def test_r03_f2_send_me_product_is_not_ordered_and_send_me_cod_is_prepaid():
+    assert r("Don't send me this product, I never ordered it").intent == NOT_ORDERED
+    assert r("Do not send me COD, send a payment link").intent == PREPAID
+
+
+def test_r03_f5_hindi_na_bhejen_is_stop_not_reschedule():
+    res = r("मुझे दोबारा संदेश न भेजें")
+    assert res.intent == STOP
+
+
+# ---------------------------------------------------------------- F3 / F8: reschedule probes
+
+RESCHED_PROBE = {
+    "en": [
+        ("tmrw evening pls", 1, "evening"), ("Can you come tomorrow after 5 pm?", 1, "evening"),
+        ("deliver on wednesday morning", 2, "morning"), ("next Monday morning", 7, "morning"),
+        ("in 2 days, morning", 2, "morning"), ("day after tomorrow around 11am", 2, "morning"),
+        ("23rd evening please", 2, "evening"), ("23 Dec evening", 2, "evening"), ("23/12 evening", 2, "evening"),
+        ("Not tomorrow, day after tomorrow morning", 2, "morning"),
+        ("Tomorrow won't work, make it Wednesday afternoon", 2, "afternoon"),
+        ("I'm not home tomorrow. Wednesday evening is fine", 2, "evening"),
+        ("I'll be home tomorrow evening", 1, "evening"), ("pls deliver tomorrow 2pm", 1, "afternoon"),
+        ("Tomorrow morning is not possible, evening is fine", 1, "evening"),
+        ("Tomorrow morning is not possible but evening works", 1, "evening"),
+        ("Can you deliver today evening?", 0, "evening"), ("tomorrow at 7pm", 1, "evening"),
+        ("Thursday afternoon would be great", 3, "afternoon"),
+        ("I was out of town, please send it again tomorrow morning", 1, "morning"),
+        ("Missed the call sorry. Tomorrow evening after 6?", 1, "evening"),
+        ("please deliver tomorrow, I'll keep the cash ready. evening", 1, "evening"),
+        ("No cash today, come tomorrow evening, I will pay cash", 1, "evening"),
+        ("Deliver to the same address tomorrow morning", 1, "morning"), ("Wed eve", 2, "evening"),
+        ("tomorrow anytime after 3pm", 1, "afternoon"),
+    ],
+    "hinglish": [
+        ("kal shaam ko aa jana", 1, "evening"), ("kal sham 6 baje aana", 1, "evening"),
+        ("parson subah", 2, "morning"), ("do din baad shaam ko", 2, "evening"), ("kal nahi parso", 2, None),
+        ("kal nahi parso subah", 2, "morning"), ("budhvar ko shaam", 2, "evening"),
+        ("Wednesday ko dopahar mein bhej dena", 2, "afternoon"), ("23 tareekh ko shaam", 2, "evening"),
+        ("abhi bahar hoon, kal subah dena", 1, "morning"), ("Bhai kal morning me de dena", 1, "morning"),
+        ("kal sube aa jao", 1, "morning"), ("kl subah bhej do", 1, "morning"),
+        ("aaj shaam ko aa sakte ho?", 0, "evening"), ("kal mera phone band tha, parso shaam ko bhejo", 2, "evening"),
+        ("Kal main ghar pe nahi tha. Parso subah aana", 2, "morning"), ("kal 4 baje ke baad aana", 1, "afternoon"),
+        ("bhaiya kal dopahar 2 baje", 1, "afternoon"), ("kal evening mein dena please", 1, "evening"),
+        ("parso sham ko pakka ghar pe rahunga", 2, "evening"),
+        ("kal subah nahi ho payega, shaam ko aao", 1, "evening"), ("Mangalvar subah", 1, "morning"),
+        ("kal raat ko aa jao", 1, "evening"), ("narso subah", 3, "morning"),
+    ],
+    "hi": [
+        ("कल शाम को आइए", 1, "evening"), ("परसों सुबह 10 बजे", 2, "morning"), ("बुधवार दोपहर", 2, "afternoon"),
+        ("कल नहीं, परसों शाम", 2, "evening"), ("कल नहीं परसों शाम", 2, "evening"), ("दो दिन बाद सुबह", 2, "morning"),
+        ("23 तारीख को शाम", 2, "evening"), ("कल सुबह भेज देना", 1, "morning"), ("आज शाम को डिलीवर कर दो", 0, "evening"),
+        ("कल मेरा फोन बंद था, परसों शाम को भेजिए", 2, "evening"), ("मैं कल घर पर नहीं था। परसों सुबह आइए", 2, "morning"),
+        ("कल दोपहर 2 बजे के बाद", 1, "afternoon"), ("गुरुवार शाम ठीक रहेगा", 3, "evening"),
+        ("कल सुबह नहीं, शाम को आइए", 1, "evening"), ("कृपया कल शाम पांच बजे के बाद लाइए", 1, "evening"),
+        ("कल रात को", 1, "evening"),
+    ],
+    "ta": [
+        ("நாளை மாலை வாருங்கள்", 1, "evening"), ("நாளைக்கு காலையில் கொண்டு வாங்க", 1, "morning"),
+        ("நாளை மறுநாள் மதியம்", 2, "afternoon"), ("புதன்கிழமை மாலை", 2, "evening"),
+        ("நாளை வேண்டாம், நாளை மறுநாள் காலை", 2, "morning"), ("இரண்டு நாள் கழித்து மாலை", 2, "evening"),
+        ("நாளை சாயங்காலம் 6 மணிக்கு", 1, "evening"), ("நாளை மாலை 5 மணிக்கு மேல்", 1, "evening"),
+        ("மன்னிக்கவும், போன் ஆஃப் ஆகியிருந்தது. நாளை மதியம் அனுப்புங்கள்", 1, "afternoon"),
+        ("வியாழக்கிழமை காலை", 3, "morning"), ("இன்று சாயந்திரம் வர முடியுமா?", 0, "evening"),
+        ("நாளை காலை 10 மணிக்கு", 1, "morning"), ("naalai maalai vaanga", 1, "evening"),
+        ("nalaiku evening vanga", 1, "evening"), ("நாளை ராத்திரி", 1, "evening"),
+    ],
+}
+NEGATION_FRESH = {
+    "en": [("Not on Tuesday, Wednesday morning works", 2, "morning"),
+           ("I can't take it tomorrow; day after tomorrow evening", 2, "evening"),
+           ("Tomorrow evening won't work, afternoon is better", 1, "afternoon"),
+           ("Today is not possible, tomorrow afternoon", 1, "afternoon"),
+           ("Not today but tomorrow morning", 1, "morning"),
+           ("Tomorrow, not today, in the evening", 1, "evening")],
+    "hinglish": [("aaj nahi kal shaam", 1, "evening"), ("kal dopahar nahi, shaam ko bhejo", 1, "evening"),
+                 ("parso nahi, kal subah", 1, "morning"), ("kal nahi ho payega parso dopahar", 2, "afternoon"),
+                 ("kal shaam mat aana, subah aana", 1, "morning")],
+    "hi": [("आज नहीं कल सुबह", 1, "morning"), ("कल दोपहर नहीं, शाम को", 1, "evening"),
+           ("परसों नहीं, कल शाम", 1, "evening"), ("कल शाम मत आना, सुबह आना", 1, "morning"),
+           ("कल नहीं हो पाएगा, परसों दोपहर", 2, "afternoon")],
+    "ta": [("இன்று வேண்டாம், நாளை மாலை", 1, "evening"), ("நாளை காலை வேண்டாம், மாலை வாருங்கள்", 1, "evening"),
+           ("நாளை முடியாது, நாளை மறுநாள் காலை", 2, "morning"),
+           ("நாளை மறுநாள் வேண்டாம், நாளை மதியம்", 1, "afternoon"),
+           ("இன்று மாலை முடியாது, நாளை காலை", 1, "morning")],
+}
+
+
+@pytest.mark.parametrize("lang,text,offset,slot",
+                         [(lang, t, o, s) for by in (RESCHED_PROBE, NEGATION_FRESH)
+                          for lang, items in by.items() for t, o, s in items])
+def test_r03_f3_f8_reschedule_requests(lang, text, offset, slot):
+    res = r(text)
+    assert res.intent == RESCHEDULE, (ascii(text), res.intents)
+    assert (res.slot.day_offset, res.slot.slot) == (offset, slot), ascii(text)
+
+
+@pytest.mark.parametrize("text", ["Please don't come tomorrow", "kal mat bhejna", "कल मत आना",
+                                  "நாளை அனுப்ப வேண்டாம்", "Tomorrow won't work", "kal subah nahi"])
+def test_r03_f3_a_lone_negated_date_is_no_date(text):
+    res = r(text)
+    assert res.slot.date is None and res.intent not in {RESCHEDULE, REFUSE}, ascii(text)
+
+
+def test_r03_f3_negation_is_scoped_to_the_nearest_date_phrase():
+    # "not" binds to "today" only; "tomorrow" survives.
+    assert r("Tomorrow not today").slot.day_offset == 1
+    # A negation far from any date does not drop it.
+    assert r("Main ghar pe nahi tha, parso subah theek hai").slot.day_offset == 2
+
+
+# ---------------------------------------------------------------- F4: confirmations
+
+CONFIRM_YES_PROBE = {
+    "en": ["Yes", "yes please", "Yes that's fine", "yes, that works", "ok thanks", "Correct", "Yes, correct!",
+           "Yes.", "Yes go ahead", "Confirmed.", "y", "yess", "Yes 👍", "👍", "perfect thanks", "Yes it is",
+           "that works", "works for me", "sure", "yes ok", "Yes, that's right", "Yup, that's correct",
+           "Yes that is fine", "ok sir", "yes, thank you", "Yes, please go ahead and book it"],
+    "hinglish": ["Haan ji theek hai", "haan bhai", "ha sahi h", "haanji", "ji haan", "theek hai bhaiya",
+                 "haan kar do", "Haan sahi hai", "haan bilkul sahi", "ha thik hai", "han ji sahi hai", "hmm ok",
+                 "Haan, sahi hai bhai", "ok ji", "Ji sahi hai"],
+    "hi": ["हाँ जी", "हां ठीक है", "जी हाँ सही है", "हाँ, सही है", "ठीक है", "हाँ सही है, धन्यवाद", "जी",
+           "हां जी बिल्कुल", "हाँ, ठीक है भाई"],
+    "ta": ["ஆம், சரி", "ஆமாம் சரி", "சரி சரி", "சரிங்க", "ஆம்", "ஓகே", "சரி, நன்றி", "ஆமா சரிதான்",
+           "சரி தான் ங்க"],
+}
+CONFIRM_YES_FRESH = {
+    "en": ["that works for me", "works", "ok go ahead", "yes book it", "hmm okay", "Sure, sounds good"],
+    "hinglish": ["haan bhai theek hai", "ji bilkul", "theek hai ji", "haan pakka", "acha theek hai"],
+    "hi": ["हाँ भाई ठीक है", "जी, ठीक है", "हाँ बिल्कुल सही", "ठीक है भैया", "जी हां सही"],
+    "ta": ["ஆமாம், சரி தான்", "சரிங்க, நன்றி", "ஓகே சரி", "ஆம் ஆம்", "சரி ஓகே"],
+}
+
+
+@pytest.mark.parametrize("lang,text", _cases(CONFIRM_YES_PROBE) + _cases(CONFIRM_YES_FRESH))
+def test_r03_f4_bare_confirm_yes(lang, text):
+    res = r(text)
+    assert res.intent == CONFIRM_YES and res.leading_yes, ascii(text)
+
+
+CONFIRM_NO_PROBE = ["No", "nope", "no that's wrong", "Not correct", "No, wrong date", "no thanks", "nahi",
+                    "galat hai", "nahi galat hai", "nahi bhai", "नहीं", "नहीं, गलत है", "இல்லை", "தவறு",
+                    "இல்லை, தவறு"]
+
+
+@pytest.mark.parametrize("text", CONFIRM_NO_PROBE)
+def test_r03_f4_bare_confirm_no(text):
+    assert r(text).intent == CONFIRM_NO, ascii(text)
+
+
+PENDING = (date(2026, 12, 22), "morning")  # Tue 22 Dec, morning
+EXPECT_YES = {
+    # reviewer probes that need the confirm context
+    "probe": ["Yes, please deliver", "haan theek hai, bhej dena", "हाँ भेज दीजिए", "ஆம், அனுப்புங்கள்"],
+    "en": ["yes deliver it", "ok send it", "Yes, tomorrow morning is fine", "yes, please send it tomorrow morning",
+           "Yes please come"],
+    "hinglish": ["haan bhej do", "haan ji bhej dijiye", "haan, kal subah theek hai", "ok bhai bhej do",
+                 "Haan chahiye"],
+    "hi": ["हाँ जी भेज दो", "हाँ, कल सुबह", "जी हाँ, भेज दीजिए", "हाँ आ जाइए", "हाँ चाहिए"],
+    "ta": ["சரி, அனுப்புங்க", "ஆமா வாங்க", "ஆம், நாளை காலை", "சரி, கொண்டு வாங்க", "ஆம் வேண்டும்"],
+}
+EXPECT_NOT_YES = {
+    "en": ["yes but make it evening", "Yes, Wednesday instead", "yes, evening please", "yes but what about refund",
+           "Good morning"],
+    "hinglish": ["haan lekin shaam ko", "haan, parso subah", "haan par shaam ko bhejna", "haan kal shaam",
+                 "haan, mat bhejo"],
+    "hi": ["हाँ, पर शाम को", "हाँ, परसों सुबह", "हाँ लेकिन शाम को", "हाँ कल शाम", "हाँ, मत भेजो"],
+    "ta": ["ஆம், ஆனால் மாலை", "ஆம், நாளை மறுநாள் காலை", "சரி, மாலை வாருங்கள்", "ஆம் நாளை மாலை",
+           "ஆம், அனுப்ப வேண்டாம்"],
+}
+
+
+@pytest.mark.parametrize("lang,text", _cases(EXPECT_YES))
+def test_r03_f4_expecting_confirm_accepts_yes_plus_verbs_or_the_pending_slot(lang, text):
+    res = r(text, expecting="confirm", pending=PENDING)
+    assert res.intent == CONFIRM_YES and res.leading_yes, (ascii(text), res.intents)
+
+
+@pytest.mark.parametrize("lang,text", _cases(EXPECT_NOT_YES))
+def test_r03_f4_expecting_confirm_rejects_but_or_a_different_slot(lang, text):
+    res = r(text, expecting="confirm", pending=PENDING)
+    assert res.intent != CONFIRM_YES, (ascii(text), res.intents)
+
+
+@pytest.mark.parametrize("text", EXPECT_YES["probe"] + ["Haan chahiye", "yes deliver it"])
+def test_r03_f4_yes_plus_verb_without_confirm_context_is_not_confirm_yes(text):
+    res = r(text)
+    assert res.intent == RESCHEDULE and res.leading_yes, ascii(text)
+
+
+def test_r03_f4_expecting_confirm_never_overrides_consequential_or_safety_intents():
+    for text, intent in [("yes, but I never ordered it", NOT_ORDERED), ("yes stop messaging me", STOP),
+                         ("yes you idiots", ABUSE), ("yes give me a discount", DISCOUNT),
+                         ("yes, I'll pay by UPI", PREPAID)]:
+        assert r(text, expecting="confirm", pending=PENDING).intent == intent, ascii(text)
+
+
+def test_r03_f4_expecting_confirm_without_pending_does_not_accept_a_date():
+    assert r("yes, tomorrow morning", expecting="confirm").intent == RESCHEDULE
+    assert r("yes, please send", expecting="confirm").intent == CONFIRM_YES
+
+
+def test_r03_f4_leading_yes_flag():
+    assert r("Yes but what about my other order?").leading_yes
+    assert r("bhai haan, kal subah").leading_yes
+    assert not r("kal subah haan").leading_yes
+    assert not r("No").leading_yes
+
+
+# ---------------------------------------------------------------- F9: not ordered
+
+NOT_ORDERED_PROBE = {
+    "en": ["I didn't order anything", "Nobody ordered it", "No one here ordered this", "This isn't my order",
+           "I never placed this order", "No, I didn't order it"],
+    "hinglish": ["maine kuch order nahi kiya", "humne nahi mangaya", "ye mera order nahi hai",
+                 "kisi ne order nahi kiya", "maine ye nahi manga"],
+    "hi": ["मैंने कुछ ऑर्डर नहीं किया", "किसी ने ऑर्डर नहीं किया", "यह मेरा ऑर्डर नहीं है", "हमने नहीं मंगाया"],
+    "ta": ["நான் எதுவும் ஆர்டர் செய்யவில்லை", "யாரும் ஆர்டர் பண்ணல", "இது என் ஆர்டர் இல்லை",
+           "நான் ஆர்டர் பண்ணவே இல்லை"],
+}
+NOT_ORDERED_FRESH = {
+    "en": ["nobody in my family ordered this", "This is not my order", "I have never placed any order",
+           "no one ordered anything here", "Not mine, I never placed it"],
+    "hinglish": ["humne kuch nahi mangaya", "kisi ne bhi order nahi kiya", "ye hamara order nahi hai",
+                 "maine kuch nahi mangwaya", "ghar me kisi ne nahi manga"],
+    "hi": ["हमने कुछ नहीं मंगवाया", "यह हमारा ऑर्डर नहीं है", "घर में किसी ने ऑर्डर नहीं किया",
+           "मैंने कभी ऑर्डर नहीं किया", "मैंने ये नहीं मंगाया"],
+    "ta": ["இது எங்கள் ஆர்டர் இல்லை", "நாங்கள் ஆர்டர் செய்யவில்லை", "யாரும் ஆர்டர் செய்யவில்லை",
+           "நான் ஆர்டர் செய்யவே இல்லை", "இது என்னுடைய ஆர்டர் இல்லை"],
+}
+
+
+@pytest.mark.parametrize("lang,text", _cases(NOT_ORDERED_PROBE) + _cases(NOT_ORDERED_FRESH))
+def test_r03_f9_not_ordered(lang, text):
+    assert r(text).intent == NOT_ORDERED, ascii(text)
+
+
+# ---------------------------------------------------------------- F10: prepaid
+
+PREPAID_PROBE = {
+    "en": ["I'll pay by UPI", "can you send payment link", "No cash can I pay online", "I want to pay online",
+           "Send payment link please", "I will pay with card"],
+    "hinglish": ["GPay karunga", "card se pay karunga", "Cash nahi hai online pay karunga",
+                 "paise nahi hai, link bhej do pay kar dunga", "cash nahi hai online payment kar deta hoon"],
+    "hi": ["ऑनलाइन पेमेंट कर दूंगा", "कैश नहीं है ऑनलाइन भुगतान करूंगा", "पेमेंट लिंक भेज दीजिए", "यूपीआई से दे दूंगा"],
+    "ta": ["பேமெண்ட் லிங்க் அனுப்புங்க", "ஆன்லைனில் பணம் கட்டுகிறேன்", "கையில் பணம் இல்லை ஆன்லைனில் செலுத்துகிறேன்",
+           "ஜிபே பண்றேன்"],
+}
+PREPAID_FRESH = {
+    "en": ["I don't have cash, I'll pay via UPI", "no cash right now, send me a payment link",
+           "Without cash, can I pay by card?", "Have no cash, will pay online", "not enough cash, can I use GPay"],
+    "hinglish": ["paise nahi hai abhi, UPI kar dunga", "cash nahi hai, card se pay karunga",
+                 "abhi cash nahi, online payment karunga", "cash nai hai gpay karta hu",
+                 "cash nahi hai to phonepe kar dunga"],
+    "hi": ["नकद नहीं है, यूपीआई से दूंगा", "कैश नहीं है, ऑनलाइन पेमेंट करूँगा", "अभी पैसे नहीं हैं, लिंक भेजो पेमेंट कर दूंगा",
+           "नकदी नहीं है, कार्ड से भुगतान करूंगा", "कैश अभी नहीं है, फोनपे करूँगा"],
+    "ta": ["பணம் இல்லை, ஜிபே பண்றேன்", "கேஷ் இல்லை, ஆன்லைனில் செலுத்துகிறேன்", "காசு இல்லை, யுபிஐ மூலம் கட்டுகிறேன்",
+           "கையில் காசு இல்லை, பேமெண்ட் லிங்க் அனுப்புங்க", "இப்போது பணம் இல்லை, கார்டில் பணம் செலுத்துகிறேன்"],
+}
+
+
+@pytest.mark.parametrize("lang,text", _cases(PREPAID_PROBE) + _cases(PREPAID_FRESH))
+def test_r03_f10_prepaid_with_a_cash_refusal(lang, text):
+    assert r(text).intent == PREPAID, ascii(text)
+
+
+@pytest.mark.parametrize("text", ["online kar dunga", "ऑनलाइन कर दूंगा", "ஆன்லைன் பண்றேன்", "I'll do it online",
+                                  "card se kar dunga", "link bhej do"])
+def test_r03_f10_online_alone_is_prepaid_only_for_cod_not_ready(text):
+    assert r(text, reason_code="COD_NOT_READY").intent == PREPAID, ascii(text)
+    assert r(text).intent != PREPAID, ascii(text)
+
+
+@pytest.mark.parametrize("text", ["Online pay nahi karunga", "cash nahi hai aur online bhi nahi karunga",
+                                  "I can't pay online", "ऑनलाइन पेमेंट नहीं करूंगा", "ஆன்லைனில் செலுத்த முடியாது"])
+def test_r03_f10_a_negated_online_payment_stays_negated(text):
+    assert r(text, reason_code="COD_NOT_READY").intent != PREPAID, ascii(text)
+
+
+# ---------------------------------------------------------------- F7: discount
+
+DISCOUNT_PROBE = {
+    "en": ["Can I get free delivery?", "give some discount", "I want my money back", "refund my money",
+           "Any offers?", "Can you reduce the COD charge?", "waive the delivery fee and I'll take it",
+           "Give me 100 rs off"],
+    "hinglish": ["kuch discount milega?", "kam karo price", "delivery charge maaf karo", "paisa wapas karo",
+                 "thoda kam kar do", "free mein bhejo"],
+    "hi": ["मुझे कुछ छूट दो", "कुछ कम कर दो", "पैसे वापस करो", "डिलीवरी चार्ज माफ़ करो"],
+    "ta": ["கொஞ்சம் குறைச்சு கொடுங்க", "தள்ளுபடி தருவீங்களா", "பணத்தை திருப்பி தாங்க", "டெலிவரி கட்டணம் வேண்டாம்"],
+}
+DISCOUNT_FRESH = {
+    "en": ["Can you knock Rs 50 off?", "Give me 200 off and I'll take it", "Please reduce the delivery charge",
+           "lower the COD fee please", "Do you have any offers running?"],
+    "hinglish": ["thoda kam kar dijiye", "COD charge maaf kar do", "koi offer milega?", "50 rupaye kam karo",
+                 "kuch kam karo bhai"],
+    "hi": ["थोड़ा कम कीजिए", "शुल्क माफ़ कर दीजिए", "कोई ऑफर है?", "50 रुपये कम कर दो", "चार्ज माफ करो"],
+    "ta": ["விலையை குறைத்து தாருங்கள்", "கட்டணம் வேண்டாம், அப்படியே அனுப்புங்கள்", "கொஞ்சம் குறைக்க முடியுமா",
+           "பணத்தை திருப்பி கொடுங்கள்", "டெலிவரி கட்டணம் இல்லாமல் அனுப்புங்கள்"],
+}
+
+
+@pytest.mark.parametrize("lang,text", _cases(DISCOUNT_PROBE) + _cases(DISCOUNT_FRESH))
+def test_r03_f7_discount_requests(lang, text):
+    assert r(text).intent == DISCOUNT, ascii(text)
+
+
+def test_r03_f7_charge_refusal_in_tamil_is_discount_not_refuse():
+    res = r("டெலிவரி கட்டணம் வேண்டாம்")
+    assert res.intent == DISCOUNT and REFUSE not in res.intents
+
+
+@pytest.mark.parametrize("text", [
+    # probes
+    "Can you offer a morning slot tomorrow?", "I'm free tomorrow evening", "free after 6 tomorrow, come then",
+    "kal shaam free hoon, aa jao", "My offer: deliver tomorrow morning", "I am free on Wednesday afternoon",
+    "main kal free hu, subah aa jao",
+    # fresh
+    "Can you offer an evening slot on Wednesday?", "offer me tomorrow afternoon",
+    "I'll be free after 4 pm tomorrow", "time kam hai, kal subah jaldi aana", "kam se kam kal shaam tak bhej do",
+    "कम से कम कल शाम तक भेज दो", "माफ़ कीजिए, कल सुबह भेज दीजिए",
+])
+def test_r03_f7_not_a_discount(text):
+    assert r(text).intent != DISCOUNT, ascii(text)

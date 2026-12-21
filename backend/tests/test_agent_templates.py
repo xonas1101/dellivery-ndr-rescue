@@ -350,3 +350,21 @@ def test_no_network_or_db_imports():
     path = Path(T.__file__)
     bad = re.compile(r"^(from|import) (httpx|sqlmodel|app\.(db|tms|models|writeback|llm))", re.M)
     assert not bad.search(path.read_text(encoding="utf-8"))
+
+
+# ---------------------------------------------------------------- R-03 F9: not-ordered confirm-back
+
+@pytest.mark.parametrize("lang", sorted(LANGUAGES))
+def test_r03_not_ordered_confirm_back_is_unconditional(lang):
+    # First a statement (check with family), then an unconditional return confirm-back: no
+    # "if nobody ordered it", so a "no" can only mean "do not return it".
+    text = rendered("confirm_not_ordered", lang)
+    assert not re.search(r"\bif\b|\bagar\b|अगर|என்றால்", text, re.I), (lang, text)
+    assert text.count("?") == 1 and text.endswith(CONFIRM_QUESTION[lang])
+    statement = re.split(r"[.।]\s+", text)[-2]  # the sentence right before the confirm question
+    assert SAMPLE["brand"] in statement, (lang, statement)
+
+
+def test_r03_not_ordered_en_wording():
+    assert rendered("confirm_not_ordered", "en").endswith(
+        f"We will return it to {SAMPLE['brand']} and it will not be delivered. Correct?")
