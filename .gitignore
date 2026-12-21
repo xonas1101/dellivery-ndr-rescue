@@ -8,3 +8,5 @@ node_modules/
 .next/
 frontend/out/
 eval/results/
+.claude/worktrees/
+.claude/settings.local.json
