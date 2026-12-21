@@ -31,7 +31,7 @@ Environment notes:
 - Windows 11, PowerShell 5.1. Python 3.12.10, Node 26 LTS and Git 2.56 were installed via winget.
 - A non-interactive shell may need its PATH refreshed: `$env:Path = [Environment]::GetEnvironmentVariable("Path","Machine")+";"+[Environment]::GetEnvironmentVariable("Path","User")`.
 - Git Credential Manager already holds the GitHub login. The first push ever needed an interactive terminal tab.
-- Commits use the noreply identity above, **never the user's personal email**, and end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+- Commits use the identity above (xonas1101, repo-local config) as sole author and committer, with no co-author trailers.
 
 ---
 
@@ -254,7 +254,7 @@ This section is newer than everything above it. Where they disagree, trust this 
 ### State
 - **Repo:**
   - §0 is done: `.git` and `.venv` are restored, and 15 tests pass.
-  - `main` is ahead of `origin` and **not pushed**; pushing waits on decision D4.
+  - `main` is pushed; D4 is settled: the lead pushes after each commit.
   - Shared venv, usable from any worktree: `/c/Users/aarus/dellivery-ndr-rescue/.venv/Scripts/python`.
 - **Calendar:**
   - **Mon 21 Dec 2026** is today; **27 Dec 2026 is a Sunday**, not a Saturday as §0 says.
@@ -289,8 +289,8 @@ This section is newer than everything above it. Where they disagree, trust this 
   - Use them where they add value, not on trivial changes.
 - **User preferences:**
   - Wait for an explicit go-ahead before a new phase; a status update is not one.
-  - Don't push without asking.
-  - Commits use xonas1101 <aarushsingh1305@gmail.com> (repo-local config) plus the Co-Authored-By line. Only the lead commits.
+  - The lead pushes `main` after committing, without asking.
+  - Commits use xonas1101 <aarushsingh1305@gmail.com> (repo-local config) as sole author and committer: no co-author trailers and no tool or AI attribution in messages. Only the lead commits; verify with `git log -1 --format=fuller`.
 
 ### Plan
 - `docs/PLAN.md` v1 was written by the planner: 35 tasks, review gates R-00 to R-08, decisions D1 to D9, wave timeline Dec 22 to 27.
