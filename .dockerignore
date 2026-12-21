@@ -1,0 +1,23 @@
+# Never send secrets, local databases or tooling state to the Docker build.
+.env
+**/.env
+.env.*
+**/.env.*
+.venv/
+**/.venv/
+*.db
+**/*.db
+**/*.sqlite*
+.git/
+.claude/
+.github/
+**/__pycache__/
+**/*.pyc
+.pytest_cache/
+**/.pytest_cache/
+node_modules/
+**/node_modules/
+frontend/.next/
+data/
+eval/results/
+docs/
