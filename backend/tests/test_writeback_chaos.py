@@ -17,7 +17,7 @@ from tests.conftest import next_valid_day
 
 def _setup(mock_tms, max_retries=6):
     srv, http = mock_tms
-    key = http.post("/v1/sandbox/tenants").json()["api_key"]
+    key = http.post("/v1/sandbox/tenants", json={"name": "chaos"}).json()["api_key"]
     client = TmsClient(key, http=http, limiter=RateLimiter(100000), max_retries=max_retries, sleep=lambda s: None)
     return srv, http, key, client
 
@@ -103,15 +103,19 @@ def test_new_ndr_on_same_awb_may_book_its_own_reattempt(mock_tms):
         s.commit()
         assert outbox.execute(s, client, sh, "reattempt", {"date": next_valid_day(1), "slot": "morning"}).ok
 
-        later = {**raw, "ndr_id": raw["ndr_id"] + "-B", "attempt_no": raw["attempt_no"] + 1}
+        # The courier tries again and fails: the TMS records a new DELIVERY_FAILED and a new NDR.
+        assert http.post(f"/v1/_debug/shipments/{raw['awb']}/delivery_failed", params={"api_key": key}).status_code == 200
+        later = client.get_ndr(raw["awb"])
+        assert later["ndr_id"] != raw["ndr_id"] and later["attempt_no"] == raw["attempt_no"] + 1
         sh, is_new = upsert_ndr(s, client.tenant, later)
-        assert is_new and sh.ndr_id.endswith("-B")
+        assert is_new and sh.ndr_id == later["ndr_id"]
         res = outbox.execute(s, client, sh, "reattempt", {"date": next_valid_day(2), "slot": "evening"})
-        assert res.status != "duplicate_blocked"
+        assert res.status == "succeeded", res
 
         # A late, older event must not roll the shipment back.
         sh, is_new = upsert_ndr(s, client.tenant, raw)
-        assert not is_new and sh.ndr_id.endswith("-B")
+        assert not is_new and sh.ndr_id == later["ndr_id"]
+    assert http.get("/v1/_debug/stats", params={"api_key": key}).json()["double_booked_awbs"] == []
 
 
 def test_unserviceable_pincode_is_rejected_not_retried(mock_tms):
@@ -131,5 +135,29 @@ def test_naive_client_without_key_does_double_book(mock_tms, monkeypatch):
     monkeypatch.setattr(srv, "CHAOS_LOST_WRITE_RATE", 1.0)
     body = {"date": next_valid_day(1), "slot": "morning"}
     for _ in range(2):
-        http.post("/v1/shipments/DLVSAMPLE100001/reattempt", json=body, headers={"X-API-Key": key})
+        http.post("/v1/shipments/DLVSAMPLE100001/reattempt", json=body, headers={"Authorization": f"Bearer {key}"})
     assert "DLVSAMPLE100001" in http.get("/v1/_debug/stats", params={"api_key": key}).json()["double_booked_awbs"]
+
+
+def test_no_double_booking_when_replays_409_and_customers_change_slot(mock_tms, monkeypatch):
+    """F1 under chaos: lost responses, 409 on every replay, random 500s, then a different slot for each."""
+    srv, http, key, client = _setup(mock_tms)
+    with session_scope() as s:
+        poll_once(s, client, max_pages=1)
+    monkeypatch.setattr(srv, "CHAOS_500_RATE", 0.3)
+    monkeypatch.setattr(srv, "CHAOS_LOST_WRITE_RATE", 0.5)
+    monkeypatch.setattr(srv, "FORCE_REPLAY_409", True)
+    random.seed(1234)
+    first_slot = {"date": next_valid_day(1), "slot": "morning"}
+    second_slot = {"date": next_valid_day(2), "slot": "afternoon"}
+
+    with session_scope() as s:
+        ships = s.exec(select(Shipment).where(Shipment.tenant == client.tenant)).all()[:20]
+        first = [outbox.execute(s, client, sh, "reattempt", first_slot) for sh in ships]
+        second = [outbox.execute(s, client, sh, "reattempt", second_slot) for sh in ships]
+
+    assert {r.status for r in first} <= {"succeeded", "verified", "failed"}, [r.status for r in first]
+    assert all(r.status == "duplicate_blocked" for r in second), [r.status for r in second]
+    stats = http.get("/v1/_debug/stats", params={"api_key": key}).json()
+    assert stats["double_booked_awbs"] == []
+    assert stats["writes"]["reattempt"] <= 20
