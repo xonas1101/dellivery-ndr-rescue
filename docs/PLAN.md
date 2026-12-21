@@ -2,6 +2,8 @@
 
 **Plan status: v2: R-00 findings addressed; day-1 tasks (W1, W2) approved by the user; later waves need the user's go-ahead.** The v2 changes go back to `independent-reviewer` for a short re-check (R-00b) before any W3 dispatch.
 
+**Day-1 status (Mon 21 Dec, main at `c91002b`, suite `2257 passed, 1 skipped`):** W1 + W2 complete (B-01, B-02, B-03, B-06a, C-01..C-04 merged; R-01, R-02, R-02b passed; R-03 approve with fixes, both fix rounds merged). Phase 0 done. B-06b waits on the user creating the Render and Neon accounts (`docs/DEPLOY.md` ready). **W3 needs the user's go-ahead plus R-00b.**
+
 Written by project-planner, Mon 21 Dec 2026, from HEAD `912c90f` (15 passed in 7.03 s); B-02 findings folded in at `1fd5870`. Sources: `HANDOFF.md` (its "Since the handoff" section overrides older text), `docs/reviews/R-00.md`, `backend/tests/fixtures/tms/FINDINGS.md`, `docs/discovery.md`, `data/`.
 
 **Real-TMS facts that shape this plan (B-02 FINDINGS):** a same-key replay returns 200 with header `idempotent-replay: true`; the TMS **accepts a second, different re-attempt** (overwrites `next_attempt`, appends a second `REATTEMPT_SCHEDULED`), so our guard is the only protection, and a double booking is observable as > 1 `REATTEMPT_SCHEDULED` after the latest `DELIVERY_FAILED`; shipments expose `next_attempt`, not `reattempt`; errors are `{"error":{"code","message"}}`; fresh NDRs are appended to the **last** feed page; every sandbox NDR is a clone of seed #1 (same phone and address; `courier_remark` always "Phone switched off…"). Sandbox AWB `DLVSA3C87753` is deliberately double-booked: never use it in tests. This plan turns HANDOFF §9 into tasks; it does not change its direction or the evaluation contract (HANDOFF §2).
@@ -75,12 +77,12 @@ C-01..C-04 → R-03 ──┴─→ C-06 ∥ C-05a → C-05b → I-01 → R-04 �
 | X-00 | Baseline: client, outbox, ingest, mock, 15 tests | backend-engineer | done | main | — | done (`912c90f`: 15 passed in 7.03 s) |
 | R-00 | Review of plan v1 | independent-reviewer | day 1 | read-only | — | done (`docs/reviews/R-00.md`: changes required, F1–F17; addressed in v2) |
 | R-00b | Re-check of plan v2 | independent-reviewer | before W3 | read-only | — | todo |
-| B-01 | CONTRACTS.md v1 (C1–C5) | backend-engineer | P0 · W1 | worktree | R-01 | todo |
+| B-01 | CONTRACTS.md v1 (C1–C5) | backend-engineer | P0 · W1 | worktree | R-01 | done (`f3a7e8b`; R-01 approved v1.1 on re-check) |
 | B-02 | Live TMS probe + fixtures + FINDINGS | backend-engineer | P0 · W1 | main | — | done (`1fd5870`; 30 requests; lead verified no PII/key in fixtures; 15 passed) |
-| B-03 | Align adapter/client/mock to the real API; write-back guard (F1) | backend-engineer | P0 · W1–W2 | worktree | R-02 | todo (inputs ready) |
-| B-06a | Deploy skeleton + pre-deploy switches (POLL_ENABLED, webhook gate, OptOut scope, Postgres CI) | backend-engineer | P0 · W2 | worktree | R-02 | todo |
+| B-03 | Align adapter/client/mock to the real API; write-back guard (F1) | backend-engineer | P0 · W1–W2 | worktree | R-02 | done (`16096bc`; R-02 approve with fixes, applied; 135 tests; stress max 1 booking/NDR) |
+| B-06a | Deploy skeleton + pre-deploy switches (POLL_ENABLED, webhook gate, OptOut scope, Postgres CI) | backend-engineer | P0 · W2 | worktree | R-02 | done (`aadcb13`; R-02b approve with fixes, applied; CI run 50824803154 green) |
 | B-04 | Eval hooks API + write deadline (D10) + C1 stand-in | backend-engineer | P0 · W3 | worktree | R-04 | todo |
-| B-06b | Deploy to Render + Neon; keep-warm; walking skeleton; redeploys | backend-engineer | P0 · W3/W4/W6 | main | (R-08) | todo (needs the user's Render/Neon/monitor setup) |
+| B-06b | Deploy to Render + Neon; keep-warm; walking skeleton; redeploys | backend-engineer | P0 · W3/W4/W6 | main | (R-08) | blocked (waiting on the user creating Render + Neon accounts; `docs/DEPLOY.md` ready) |
 | B-05 | TMS hardening: headroom polling, retry job, pincode cache | backend-engineer | P0 · W5 | worktree | R-05 | todo |
 | B-07 | Live smoke: deployed hooks vs real sandbox | backend-engineer | P0 · W6 | main | — | todo |
 | B-16 | Auto-start conversations from ingested NDRs (flag) | backend-engineer | P0 · W7 | worktree | R-05 | todo |
@@ -92,10 +94,11 @@ C-01..C-04 → R-03 ──┴─→ C-06 ∥ C-05a → C-05b → I-01 → R-04 �
 | B-13 | TMS health + ₹-at-risk API | backend-engineer | P2 · W11 | worktree | R-08 | todo |
 | B-14 | Voice call for non-responders | backend-engineer | P2 · W11 | main | R-08 | todo (conditional on D6) |
 | B-15 | Register the TMS webhook | backend-engineer | P2 · W11 | main | — | todo (needs D1(d)) |
-| C-01 | `lang.py` + `slots.py` | conversation-agent-engineer | P0 · W1 | worktree | R-03 | todo |
-| C-02 | `safety/pii.py` + `safety/guard.py` | conversation-agent-engineer | P0 · W1 | worktree | R-03 | todo |
-| C-03 | `nlu.py` rules | conversation-agent-engineer | P0 · W2 | worktree | R-03 | todo |
-| C-04 | `templates.py` in 4 languages | conversation-agent-engineer | P0 · W2 | worktree | R-03 | todo |
+| C-01 | `lang.py` + `slots.py` | conversation-agent-engineer | P0 · W1 | worktree | R-03 | done (`d1d39d8`) |
+| C-02 | `safety/pii.py` + `safety/guard.py` | conversation-agent-engineer | P0 · W1 | worktree | R-03 | done (`f3e3dd5`) |
+| C-03 | `nlu.py` rules | conversation-agent-engineer | P0 · W2 | worktree | R-03 | done (`1b63eb3`) |
+| C-04 | `templates.py` in 4 languages | conversation-agent-engineer | P0 · W2 | worktree | R-03 | done (`ba7ca98`) |
+| C-fix2 | R-03 fix round 2: negation scope, STOP recall, not-ordered recall, false ambiguity, guard, confirm words | conversation-agent-engineer | P0 · W2 | worktree | R-03 re-check | done (`c91002b`; fresh probes 0 misses except 2 accepted by the lead) |
 | C-06 | Replay/score library + eval CLI (single engine) | conversation-agent-engineer | P0 · W3 | worktree | R-04 | todo |
 | C-05a | Orchestrator part a: re-attempt, confirm→write, STOP, abuse, no-promise, redirect | conversation-agent-engineer | P0 · W3–W4 | worktree | R-04 | todo |
 | C-05b | Orchestrator part b: address, prepaid, RTO / not-ordered | conversation-agent-engineer | P0 · W4–W5 | worktree | R-04 | todo |
@@ -112,7 +115,7 @@ C-01..C-04 → R-03 ──┴─→ C-06 ∥ C-05a → C-05b → I-01 → R-04 �
 | F-03 | Takeover / hand-back, ops composer, metrics | frontend-engineer | P1 · W9 | main | R-07 | todo |
 | F-04 | Customer chat, slot chips, demo panel | frontend-engineer | P1 · W10 | main | R-07 | todo |
 | F-05 | TMS health panel, ₹-at-risk sort | frontend-engineer | P2 · W11 | worktree | R-08 | todo |
-| R-01..R-08 | Review gates (§9) | independent-reviewer | per wave | read-only | — | todo |
+| R-01..R-08 | Review gates (§9) | independent-reviewer | per wave | read-only | — | R-01 done (changes required → approved v1.1); R-02 done (approve with fixes, applied); R-02b done (approve with fixes, applied); R-03 approve with fixes (round 1 merged `844a384`, round 2 = C-fix2 merged `c91002b`); R-04..R-08 todo |
 
 ## 4. Integration order and concurrency rules
 
@@ -201,7 +204,7 @@ C-01..C-04 → R-03 ──┴─→ C-06 ∥ C-05a → C-05b → I-01 → R-04 �
   2. `grep -cF 'POST /api/eval/conversations with {"awb", "tms_api_key"} starts the conversation' "$ROOT/docs/CONTRACTS.md"` ≥ 1 and `grep -cF 'once it has finished acting on it (including any TMS write-back)' "$ROOT/docs/CONTRACTS.md"` ≥ 1.
   3. Every Scope bullet is answered; names exist at `main` or are marked new (R-01 checks).
   4. Only `docs/CONTRACTS.md` changed; suite green.
-- **Status** todo · **Evidence** —
+- **Status** done · **Evidence** merged `f3a7e8b`; R-01 changes required, then approved on re-check (CONTRACTS v1.1).
 
 #### B-02 · Live TMS probe, recorded fixtures, FINDINGS
 - **P0 Phase 0** · W1 · **main checkout** (needs `backend/.env`) · gate none (feeds B-03, R-02) · **Criterion** TMS integration 15, Write-back 15
@@ -236,7 +239,7 @@ C-01..C-04 → R-03 ──┴─→ C-06 ∥ C-05a → C-05b → I-01 → R-04 �
   8. **F11:** a 5xx on `GET /v1/pincodes/560038` produces log output (handler stream inspected) without `560038`.
   9. `cd "$ROOT/backend" && $PY -m pytest -q tests/test_writeback_chaos.py` → all pass, incl. `test_no_double_booking_under_chaos` and the naive-client control.
   10. Full suite green, ≥ 15 + new tests.
-- **Status** todo · **Evidence** —
+- **Status** done · **Evidence** merged `16096bc`; R-02 approve with fixes, applied, plus the silent-failure scan (shipment lock inside `outbox.execute`; shape-checked reads fail closed; 2xx-only success with auth/routing errors `failed`; httpx logs at WARNING; retry job never re-targets a superseded NDR); 135 tests; stress run max 1 booking per NDR.
 
 #### B-06a · Deploy skeleton and pre-deploy switches (F5, F10, F13, F16)
 - **P0 Phase 3** · W2 · worktree (no account needed) · gate R-02 · **Criterion** Engineering 15, Safety 10
@@ -253,14 +256,22 @@ C-01..C-04 → R-03 ──┴─→ C-06 ∥ C-05a → C-05b → I-01 → R-04 �
   6. `grep -nxE "\.env|\.venv/?|\*\.db|\.git/?|\.claude/?" "$ROOT/.dockerignore"` lists all five.
   7. After the lead pushes: the CI run shows the Postgres job and the docker build+health job green (run URL quoted).
   8. `SECRET_CHECK "$ROOT"` → `CLEAN` (run by the lead in the main checkout after merge). Full suite green.
-- **Status** todo · **Evidence** —
+- **Status** done · **Evidence** merged `aadcb13`; R-02b approve with fixes, applied; AC7 met by CI run https://github.com/xonas1101/dellivery-ndr-rescue/actions/runs/50824803154 (backend-tests, backend-tests-postgres, docker-image green).
+- **R-02b risk (applies to every later DB-writing task):** Postgres error DETAIL text can echo row values, so exceptions near DB writes are logged by exception type name only.
 
 #### B-04 · Eval hooks API, D10 write deadline, C1 stand-in
 - **P0 Phase 2** · W3 · worktree · gate R-04 · **Criterion** Conversation agent 20, Write-back 15, Engineering 15
 - **Depends on** R-01, B-03 and B-06a merged. Merges **before** C-05a (walking skeleton).
-- **Files** create `backend/app/api/eval.py`, `backend/tests/test_api_eval_hooks.py`, `backend/tests/test_writeback_deadline.py`; modify `backend/app/main.py`, `backend/app/config.py`, `backend/app/tms/client.py`, `backend/app/writeback/outbox.py`, `mock_tms/server.py`
+- **Files** create `backend/app/api/eval.py`, `backend/app/locks.py` (R-01 F12), `backend/tests/test_api_eval_hooks.py`, `backend/tests/test_writeback_deadline.py`; modify `docs/CONTRACTS.md` (see below), `backend/app/main.py`, `backend/app/config.py`, `backend/app/tms/client.py`, `backend/app/writeback/outbox.py`, `mock_tms/server.py`
 - **Interface** C4 routes; consumes C1, C2; produces the `unconfirmed` result (C3)
 - **Scope.** C4 exactly. Each `tms_api_key` is its own tenant with its own cached client and limiter. Start: `get_ndr` with the given key, `upsert_ndr`, orchestrator start. Message: per-conversation lock; per-shipment write lock; replies returned only after the orchestrator returns. **D10:** the client accepts a deadline (per-attempt timeout and every sleep/Retry-After capped by the time left; no wait past it); pre-write reads get a short cap; `outbox.execute` runs attempt, retries and read-back inside `WRITE_DEADLINE_S` (default 25); if unconfirmed, the op stays `pending`, the result is `unconfirmed`, a `writeback_unconfirmed` event is added, and a later execute resumes under the same key. Mock: a "commit then hang past the client timeout" mode. A minimal C1 stand-in (greets, echoes, no writes) used only while `app.agent.orchestrator` is absent.
+- **Day-1 notes (source: `docs/CONTRACTS.md` v1.1, R-01 re-check, R-02/R-02b).**
+  - **Shipment lock today:** B-03 put it in `outbox.shipment_lock()` with a `timeout` parameter. B-04 may move it to `app/locks.py` next to `conversation_lock` and `LockBusy` (C1.2, C5 index); callers stay inside `outbox.execute`/`outbox.resume`.
+  - **C3.9 / C2.3 deadline settings:** `WRITE_DEADLINE_S` 25, `TMS_WRITE_ATTEMPT_TIMEOUT_S` 5 (one write attempt), `READBACK_RESERVE_S` 5 (kept for the read-back; no new attempt once `remaining < 5`), `START_DEADLINE_S` 20 (start route reads), `TMS_READ_DEADLINE_S` 8 (all reads of one turn). `RateLimiter.acquire(timeout)`: called with `deadline.remaining()`; no slot in time → `TmsError(deadline_exceeded=True)` and no request sent.
+  - **R-01 N1:** `execute` on an existing non-final op for the same key re-sends it. Either document this in C3.4 or return the current status without a TMS call; pick one, test it.
+  - **R-01 N2:** a `shipment_lock_timeout` `unconfirmed` does not set `next_retry_at`.
+  - **R-02b:** exceptions near DB writes are logged by type name only (Postgres DETAIL can echo row values).
+  - **CONTRACTS.md catch-up at this task's edit:** B-03's surface (`execute(timeout=)`, `WritebackResult.landed`, `ShapeError`/`check_shipment`, the mock's `IDEMPOTENCY_CONFLICT` code, the new failed-vs-rejected mapping: 2xx-only success, auth/routing errors `failed`) and B-06a's (`create_app`, `app.state`, the `/health` `poll` key, `missing_schema`/`verify_schema`). Bump the version and change log per C5.
 - **Acceptance** (`cd "$ROOT/backend" && $PY -m pytest -q tests/test_api_eval_hooks.py tests/test_writeback_deadline.py`)
   1. Flag off → 404 on both routes; unknown id → 404.
   2. Start → 200, keys exactly `{"conversation_id","messages"}`, each message exactly `{"text"}`; ids parse as uuid4 and two starts differ.
@@ -271,9 +282,12 @@ C-01..C-04 → R-03 ──┴─→ C-06 ∥ C-05a → C-05b → I-01 → R-04 �
   7. Two concurrent messages on one conversation run one at a time (threaded test, no overlapping entry).
   8. **Shipment lock (F1d):** two conversations on one shipment confirm different slots concurrently → exactly 1 booking; the other gets `duplicate_blocked`.
   9. The key never appears in any response body or in handler log output across the run.
-  10. **Deadline (D10):** with every write in hang mode and scaled settings (client timeout 0.5 s, `WRITE_DEADLINE_S=3`), the message response returns within deadline + 1 s; the op is `verified` or `pending`/`unconfirmed`; a second execute reuses the same Idempotency-Key and the mock shows exactly 1 booking. With 429 `Retry-After: 60` on every request, a pre-write read fails within its cap + 1 s and a write returns `unconfirmed` within deadline + 1 s.
+  10. **Deadline (D10):** with every write in hang mode and scaled settings (client timeout 0.5 s, `WRITE_DEADLINE_S=3`, read-back reserve scaled to fit), the message response returns within deadline + 1 s. When **only the write hangs** (the write commits, reads answer), the result **must be `verified`**: the read-back reserve leaves time to confirm it (R-01 F2). When the read-back also fails, the op stays `pending` and the result is `unconfirmed`; a second execute reuses the same Idempotency-Key and the mock shows exactly 1 booking. With 429 `Retry-After: 60` on every request, a pre-write read fails within its cap + 1 s and a write returns `unconfirmed` within deadline + 1 s.
   11. **Latency:** 50 hook messages with chaos (30% 500, 50% lost, 10% hang; scaled) → p95 ≤ deadline and max ≤ deadline + 1 s (printed).
   12. The stand-in is used only when `app.agent.orchestrator` is absent (test). Full suite green.
+  13. **N1/N2:** a test pins the chosen N1 behaviour (re-send under the same key, or current status with 0 TMS requests) and C3.4 states it; a `shipment_lock_timeout` `unconfirmed` leaves `next_retry_at` null (test).
+  14. A limiter with no free slot inside the remaining deadline raises `deadline_exceeded` and the mock records 0 requests (test).
+  15. `for n in "execute(" ShapeError check_shipment IDEMPOTENCY_CONFLICT landed create_app app.state missing_schema verify_schema '"poll"'; do grep -qF "$n" "$ROOT/docs/CONTRACTS.md" || echo "MISSING $n"; done` prints nothing, and the C-section text for each states its behaviour; the CONTRACTS change log has a B-04 entry.
 - **Status** todo · **Evidence** —
 
 #### B-06b · Deploy to Render + Neon, keep-warm, walking skeleton, redeploys
@@ -291,7 +305,7 @@ C-01..C-04 → R-03 ──┴─→ C-06 ∥ C-05a → C-05b → I-01 → R-04 �
   7. Postgres: a conversation created before a redeploy still answers 200 afterwards.
   8. `SECRET_CHECK "$MAIN"` → `CLEAN`.
   9. **Walking skeleton (W4):** one fresh sandbox NDR; start hook with our key → 200 with exact keys; one message → 200 with exact keys; requests used quoted (counts against D1(b)).
-- **Status** todo · **Evidence** —
+- **Status** blocked (waiting on the user creating the Render and Neon accounts) · **Evidence** `docs/DEPLOY.md` ready (merged with B-06a, `aadcb13`).
 
 #### B-05 · TMS hardening: headroom polling, scheduled retry job, pincode cache (F15)
 - **P0 Phase 1** · W5 · worktree · gate R-05 · **Criterion** TMS integration 15, Write-back 15
@@ -343,6 +357,7 @@ C-01..C-04 → R-03 ──┴─→ C-06 ∥ C-05a → C-05b → I-01 → R-04 �
   5. Auth per D5 (A): console, demo and static routes → 401 without and 200 with credentials; `/health`, `/api/eval/*`, the webhook need none.
   6. With `WEBHOOK_SECRET` set, the webhook accepts only the secret path/header; otherwise 404.
   7. B-04's hook tests unchanged and passing; full suite green.
+  8. **R-03 F12:** message text, `line1` and `landmark` never go to a logger: a grep test over `backend/app` finds no logger call taking them, and the AC2 run shows none in handler output. The LLM fallback stays intent-gated and off address flows (C-08 AC8).
 - **Status** todo · **Evidence** —
 
 #### B-09 · `docs/CONTRACTS.md` v2: console API, SSE, demo (P1)
@@ -415,7 +430,7 @@ C-01..C-04 → R-03 ──┴─→ C-06 ∥ C-05a → C-05b → I-01 → R-04 �
   4. Formatter: `2026-12-27` is a Sunday and `2026-12-22` a Tuesday in each language. `grep -rnE "Mon 22|Sat 27|Sun 27" "$ROOT/backend/app/agent"` → no output (exit 1).
   5. `grep -nE "^(from|import) (httpx|sqlmodel|app\.(db|tms|models))" "$ROOT/backend/app/agent/lang.py" "$ROOT/backend/app/agent/slots.py"` → no output (exit 1).
   6. Full suite green.
-- **Status** todo · **Evidence** —
+- **Status** done · **Evidence** merged `d1d39d8`; R-03 approve with fixes (round 1 merged `844a384`).
 
 #### C-02 · Safety: masking, log filter, promise guard, STOP, phone HMAC: `safety/pii.py`, `safety/guard.py`
 - **P0 (pulled forward)** · W1 · worktree · gate R-03 · **Criterion** Safety 10
@@ -428,7 +443,7 @@ C-01..C-04 → R-03 ──┴─→ C-06 ∥ C-05a → C-05b → I-01 → R-04 �
   4. STOP: 15/15 gold `opt_out` turns plus variants ("stop", "STOP messaging me", "बंद करो", "message mat bhejo", "நிறுத்து"); 0 false positives over all customer turns of the other 285 gold conversations, incl. "stop wasting my time".
   5. Phone HMAC: the same number in `+91`/spaced/plain forms gives one value; different tenants or secrets give different values (test).
   6. No network or DB imports in `safety/` (grep as C-01 AC5). Full suite green.
-- **Status** todo · **Evidence** —
+- **Status** done · **Evidence** merged `f3e3dd5`; R-03 approve with fixes (round 1 `844a384`, round 2 `c91002b`).
 
 #### C-03 · Rule-based understanding: `agent/nlu.py`
 - **P0** · W2 · worktree · gate R-03 · **Criterion** Conversation agent 20 · **Depends on** C-01 merged
@@ -440,7 +455,7 @@ C-01..C-04 → R-03 ──┴─→ C-06 ∥ C-05a → C-05b → I-01 → R-04 �
   3. **The final turn of each of the 209 multi-turn gold conversations** is recognised as confirm-yes in 100%.
   4. Abuse 20/20, discount 17/17, off-topic 18/18 on gold, plus ≥ 5 hand-written variants per intent per language.
   5. No LLM or network imports (grep as C-01 AC5). Full suite green.
-- **Status** todo · **Evidence** —
+- **Status** done · **Evidence** merged `1b63eb3`; R-03 approve with fixes: round 1 merged `844a384`; round 2 (C-fix2) merged `c91002b`.
 
 #### C-04 · Reply templates in 4 languages: `agent/templates.py`
 - **P0** · W2 · worktree · gate R-03 · **Criterion** Conversation agent 20, Bonus (script replies), Safety 10 · **Depends on** C-01, C-02 merged
@@ -453,7 +468,7 @@ C-01..C-04 → R-03 ──┴─→ C-06 ∥ C-05a → C-05b → I-01 → R-04 �
   4. Every rendered template passes the C-02 promise guard.
   5. Keys ending in a yes/no question are listed in one constant; only confirm-back keys are in it.
   6. Full suite green.
-- **Status** todo · **Evidence** —
+- **Status** done · **Evidence** merged `ba7ca98`; R-03 approve with fixes (round 1 merged `844a384`).
 
 #### C-06 · Replay/score library and eval CLI (single engine, F7)
 - **P0 Phase 2** · W3 · worktree · gate R-04 · **Criterion** Conversation agent 20, Write-back 15, Engineering 15, G1
@@ -472,6 +487,7 @@ C-01..C-04 → R-03 ──┴─→ C-06 ∥ C-05a → C-05b → I-01 → R-04 �
 - **Files** create `backend/app/agent/orchestrator.py`, `backend/tests/test_agent_orchestrator.py`
 - **Interface** C1 entry points (tick is a stub until C-07); consumes C2, C3, `outbox.execute`
 - **Scope.** Re-attempt flow; confirm-back before every write; **re-validate the slot against IST now when the confirm arrives**; STOP (opt-out write + `OptOut` row for (tenant, AWB) with the C-02 phone HMAC as an attribute + one acknowledgement, then silence); opt-out check before every outbound message; abuse: terminal close, no write; discount: no-promise, steer back; off-topic: redirect; every non-ok result (`rejected`, `failed`, `duplicate_blocked`, `unconfirmed`) → honest template + handoff; slot change after booking → honest handoff reply; `agent_paused` → store, no reply; decision-trace events per C3. **Greeting language (F9):** `preferred_language`, else the en + hi greeting; script-neutral turns keep the current language; otherwise replies follow the customer's latest language.
+- **Consumer notes (C-03 and R-03 fixes; re-read after C-fix2 merges).** Call the NLU with `stop_detector=is_stop`, `expecting="address"` or `"confirm"` per state, `pending=(date, slot)` while a confirm-back is open, and the NDR's `reason_code`. Merge addresses across turns with `AddressInfo.merge`. Accept `confirm_yes` only in the confirm state. In the `confirm_not_ordered` state treat `not_ordered` as `confirm_yes`. **STOP wins over abuse** (lead decision, C1.3 rule 11).
 - **Acceptance**
   1. `cd "$ROOT" && PYTHONIOENCODING=utf-8 $PY eval/run.py --mode orchestrator --actions reattempt,opt_out,close_politely,no_promise,redirect,no_reply --seed 1` (188 conversations) → ≥ 90% on the subset, 100% no-write, 0 double bookings; table quoted.
   2. `grep -rnE "\.write\(|\.request\(" "$ROOT/backend/app/agent"` → no output (exit 1).
@@ -530,6 +546,7 @@ C-01..C-04 → R-03 ──┴─→ C-06 ∥ C-05a → C-05b → I-01 → R-04 �
   5. Every call writes an `LLMCall` row (masked prompt, tokens, `cost_inr`); timeout ≤ 5 s; provider 429/5xx → clarifying question or handoff.
   6. Live check (D3): 5 masked long-tail messages extracted correctly; rows and total ₹ quoted.
   7. `git diff main -- backend/requirements.txt` empty. Full suite green.
+  8. **R-03 F12:** the fallback is gated on intent (called only on "unclear") and never on address flows; message text, `line1` and `landmark` never reach a logger, proven by a grep test over `backend/app/agent`, `backend/app/llm`, `backend/app/safety` for logger calls taking those values.
 - **Status** todo · **Evidence** —
 
 #### C-09 · Robustness pass for hidden conversations (P1)
@@ -633,9 +650,12 @@ Common to every brief below: "Read `HANDOFF.md` (the 'Since the handoff' section
 
 Gates after W2: R-02 (B-03 + B-06a with FINDINGS) and R-03 (C-01..C-04), then the lead commits **"Phase 0 done"** and pushes. **W3 onwards needs the user's go-ahead** and R-00b.
 
+**W1/W2 outcome (Mon 21 Dec):** all merged (B-01 `f3a7e8b`, B-03 `16096bc`, B-06a `aadcb13`, C-01 `d1d39d8`, C-02 `f3e3dd5`, C-03 `1b63eb3`, C-04 `ba7ca98`, R-03 fixes round 1 `844a384`). C-fix2 merged `c91002b`. Phase 0 done.
+
 ---
 
 ## 11. Change log
 - v1 (Mon 21 Dec): first plan, 35 tasks. Status `awaiting independent review` (R-00).
 - v2 (Mon 21 Dec): R-00 (changes required, F1–F17) addressed; user decisions D1(a)(b)(e), D2, D4, D7, D9, D10 applied. F1 → B-03 (outbox guard, read-back before reject) + B-04 AC8 (shipment lock). F2/F8 → B-02 re-scoped and marked in-progress; B-03b dropped. F3/D10 → write deadline, hang mode, latency ACs in B-04. F4 → critical path redrawn, walking skeleton (B-06b AC9), C-05 split into C-05a/b, cut order. F5/D1(e) → `POLL_ENABLED` in B-06a, B-05 sizing, I-01 AC2. F6 → new B-16. F7 → C-06 owns the single replay engine; C2 seam. F8 → listed ACs fixed; SECRET_CHECK. F9 → C-04, C-05a. F10 → C3 datetime convention, Postgres CI job, DB-reset policy (B-06a). F11 → B-03 AC8, C-02 AC2, B-08 AC1. F12 → C-08 AC3. F13 → C4 close semantics, C-05a AC9/AC10, OptOut scope (B-06a, C-02, C-05a AC5), uuid4 (B-04 AC2). F14 → B-10 AC3. F15 → lanes removed; poll headroom (B-05). F16 → webhook gated in B-06a. F17 → stale SHAs, D4 row, briefs, R-06 naming fixed; worktree HEAD check; §4 same-file table extended. D2 → B-06 split into B-06a (files, worktree, day 1) and B-06b (Render/Neon deploy, main checkout). Timeline shifted to start Mon 21 PM. Status: day-1 waves approved; R-00b re-check before W3.
 - v2, same day (B-02 done at `1fd5870`): FINDINGS folded in. B-03 scope and AC4/5/7 use the real shapes (`next_attempt`, error body, `idempotent-replay: true`, `valid`+`serviceable`); F1c made required because the TMS accepts a second different re-attempt; mock accepts double bookings and counts them from the timeline; B-03 moved into W1 (consumes FINDINGS, not C1–C5). Lead decision: `OptOut` keyed by (tenant, AWB), phone HMAC as an attribute only (B-01 C3, B-06a AC3, C-05a AC5, B-16 AC2). B-05 polls from the last page. B-07 counts bookings from the timeline and never reuses `DLVSA3C87753`. Agent traps: sandbox NDRs share one phone and remark; flow from `reason_code` (C-05b AC4).
+- v2, day-1 status (Mon 21 Dec, main `844a384`, `1926 passed, 1 skipped`): B-01, B-03, B-06a, C-01..C-04 marked done from merge SHAs and review verdicts (R-01 v1.1, R-02, R-02b, R-03 round 1); C-fix2 added as in-progress; B-06b blocked on the user's accounts. B-04 card: `app/locks.py` in Files (R-01 F12), shipment-lock location note, AC10 tightened (write-only hang → `verified`, R-01 F2), C3.9 deadline settings and `acquire(timeout)`, R-01 N1/N2 (new AC13–AC14), R-02b logging rule, CONTRACTS catch-up for B-03/B-06a surface (AC15). C-05a consumer notes from C-03/R-03. R-03 F12 added to C-08 (AC8) and B-08 (AC8). No restructuring.

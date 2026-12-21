@@ -248,30 +248,20 @@ Writes accept `Idempotency-Key`. 30 requests/min per key, with 429 + Retry-After
 
 ---
 
-## Since the handoff (updated Mon 21 Dec 2026, end of session 2)
+## Since the handoff (updated Mon 21 Dec 2026, end of day 1)
 This section is newer than everything above it. Where they disagree, trust this section.
 
 ### State
-- **Repo:**
-  - §0 is done: `.git` and `.venv` are restored, and 15 tests pass.
-  - `main` is pushed; D4 is settled: the lead pushes after each commit.
-  - Shared venv, usable from any worktree: `/c/Users/aarus/dellivery-ndr-rescue/.venv/Scripts/python`.
-- **Calendar:**
-  - **Mon 21 Dec 2026** is today; **27 Dec 2026 is a Sunday**, not a Saturday as §0 says.
-  - The freeze is treated as 27 Dec 20:00 IST until the user confirms (D7).
-  - The agent's no-Sunday rule must use the real calendar.
-- **Sandbox key:** the user created one. It is in `backend/.env` as `TMS_API_KEY`, with `TMS_BASE_URL=https://d2fx6o52qv8n2b.cloudfront.net`. Never print it.
-  - **Verified 21 Dec** with one read-only request, `GET /v1/ndr?status=open&page=1&per_page=1` → **200**.
-  - **Body:** `{data: [...], page, per_page, total, next_page}`.
-  - **Items:** same fields as `data/ndr_events.jsonl`: `ndr_id, awb, brand, reason_code, courier_remark, attempt_no, attempted_at, payment_mode, cod_amount (int), customer{}, address{}, items[]`.
-  - No rate-limit headers on a 200.
-  - `GEMINI_API_KEY` is still empty (D3).
-- **Code gaps beyond §5,** now acceptance criteria in `docs/PLAN.md`:
-  - `client.py:113` sends the raw key, so Bearer auth needs a client change.
-  - `get_ndr` scans the whole feed; switch to `?awb=`.
-  - `retry_failed` has no attempt cap and no schedule.
-  - The reminder setting and `reminder_sent_at` are unused.
-  - The tenant docstring in `models.py` is wrong.
+- **Repo:** `main` is pushed and CI is green (jobs backend-tests, backend-tests-postgres, docker-image). Shared venv, usable from any worktree: `/c/Users/aarus/dellivery-ndr-rescue/.venv/Scripts/python`. Day-1 work (W1 + W2) is merged; see `docs/PLAN.md` status board for SHAs and review verdicts.
+- **Calendar:** 27 Dec 2026 is a Sunday; freeze 27 Dec 20:00 IST (D7). The agent's no-Sunday rule uses the real calendar.
+- **Sandbox key:** in `backend/.env` as `TMS_API_KEY` (never print it); `TMS_BASE_URL=https://d2fx6o52qv8n2b.cloudfront.net`. `GEMINI_API_KEY` still empty (D3).
+- **Real TMS behaviour:** `backend/tests/fixtures/tms/FINDINGS.md` (B-02 live probe). Key facts: Bearer auth; `?awb=` lookup; replay returns 200 + `idempotent-replay: true`; **the TMS accepts a second, different re-attempt**, so our guard is the only protection. AWB `DLVSA3C87753` is deliberately double-booked: never reuse it.
+- **Done on day 1 (all reviewed):**
+  - B-01 `docs/CONTRACTS.md` v1.1 (R-01 approved on re-check): eval hooks, D9 key storage, D10 deadline (5 s write attempt, 5 s read-back reserve, 20 s start, 8 s per-turn reads), outbox order, STOP-over-abuse.
+  - B-03 real TMS client + double-booking guard: per-shipment lock in `outbox.execute`, TMS pre-check, fail-closed shape checks, replay = success, read-back before reject, httpx logs at WARNING (R-02 + silent-failure scan).
+  - B-06a deploy skeleton: Dockerfile, `render.yaml`, `docs/DEPLOY.md`, Postgres + Docker CI jobs, `UTCDateTime`, OptOut keyed (tenant, AWB), `POLL_ENABLED` default off, webhook mounted only with `WEBHOOK_SECRET` (not set until B-08), startup schema check (R-02b).
+  - C-01 language + slots, C-02 PII masking/log filter/promise guard/STOP, C-03 rule-based NLU, C-04 templates in en/hi/hinglish/ta, plus R-03 fix rounds (complaint vs abuse, scoped negation, confirm with pending slot, STOP precision).
+- **Deploy (B-06b):** waiting on the user creating Neon + Render accounts per `docs/DEPLOY.md`; `render.yaml` uses `autoDeployTrigger: checksPass` (unvalidated; fallback `autoDeploy: true`).
 
 ### Team (agreed with the user)
 - **Five project subagents** in `.claude/agents/`: project-planner, backend-engineer, conversation-agent-engineer, frontend-engineer, independent-reviewer.
@@ -293,16 +283,14 @@ This section is newer than everything above it. Where they disagree, trust this 
   - Commits use xonas1101 <aarushsingh1305@gmail.com> (repo-local config) as sole author and committer: no co-author trailers and no tool or AI attribution in messages. Only the lead commits; verify with `git log -1 --format=fuller`.
 
 ### Plan
-- `docs/PLAN.md` v1 was written by the planner: 35 tasks, review gates R-00 to R-08, decisions D1 to D9, wave timeline Dec 22 to 27.
-- **Status: awaiting independent review (gate R-00).**
+- `docs/PLAN.md` v2 (R-00 addressed) with the day-1 status board. Reviews: `docs/reviews/R-00.md`; gate verdicts in the plan.
 
-### Next steps (approved by the user)
-1. The independent-reviewer audits `docs/PLAN.md` (gate R-00).
-2. The planner revises the plan from that report.
-3. Show the user the revised plan, the top findings and D1 to D9.
-4. Start Phase 0 (B-02 probe, then B-03 alignment; backend-engineer; main checkout).
-   - **Approved:** live sandbox writes, one per action, only on fresh NDRs created with `POST /v1/sandbox/ndr`, never on seeded shipments, within 30 requests/min.
-   - **Also approved (21 Dec):** one replayed Idempotency-Key and one deliberate second, different re-attempt, both on a probe-created NDR. Nothing beyond that (e.g. "same key, different body" or extra writes per action) without a new yes.
+### Next steps
+1. User: create Neon + Render accounts (`docs/DEPLOY.md`), send the service URL; lead runs the checks (B-06b).
+2. R-00b re-check of the plan's W3 cards, then **W3 needs the user's go-ahead**: B-04 (eval hooks + D10 deadline), C-05a (orchestrator), C-06 (eval harness). Briefs must include the B-04 "Day-1 notes" and C-05a consumer notes in PLAN.
+3. Open decisions: D3 (Gemini key), D5 (console auth, rec. Basic), D6 (voice, rec. cut), D8 (native-speaker review of hi/ta), D1(c) demo, D1(d) webhook.
+4. Live writes stay limited to the approvals below.
+   - **Approved:** live sandbox writes, one per action, only on fresh NDRs created with `POST /v1/sandbox/ndr`, never on seeded shipments, within 30 requests/min; plus one replayed Idempotency-Key and one deliberate second re-attempt (both done in B-02). Anything more needs a new yes.
 
 ### Decisions taken 21 Dec (user)
 - **R-00** reviewed plan v1: changes required, 17 findings (`docs/reviews/R-00.md`). The planner revises to v2.
@@ -313,4 +301,5 @@ This section is newer than everything above it. Where they disagree, trust this 
 - **D7** confirmed: freeze 27 Dec 2026 20:00 IST.
 - **D9** option A: store the organisers' key on the conversation row; never returned or logged; uuid4 conversation ids.
 - **D10** (new): never reply before the write-back is finished or verified; each write gets a hard ~25 s deadline (attempt, retries, read-back); if still unconfirmed, an honest "not confirmed yet" reply + handoff, op resumable under the same key.
+- **Lead decisions (day 1):** STOP wins over abuse (opt-out write + one acknowledgement; abuse still blocks delivery-outcome writes); only the retry job resumes write-back ops; D10 numbers as in State.
 - Still open: D3 (Gemini key), D5 (console auth, rec. Basic auth), D6 (voice, rec. cut), D8 (native-speaker review).
