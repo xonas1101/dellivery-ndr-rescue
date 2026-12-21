@@ -1,0 +1,93 @@
+{
+  "ndrs": {
+    "ndr1_hinglish_attempt": {
+      "reason": "CUSTOMER_NOT_REACHABLE",
+      "language": "hinglish",
+      "status": 201,
+      "awb": "DLVSA3C87753",
+      "ndr_id": "NDRS0E88A175"
+    },
+    "ndr1": {
+      "reason": "CUSTOMER_NOT_REACHABLE",
+      "language": "hinglish",
+      "status": 201,
+      "awb": "DLVSA3C87753",
+      "ndr_id": "NDRS0E88A175"
+    },
+    "ndr2": {
+      "reason": "ADDRESS_ISSUE",
+      "language": "hi",
+      "status": 201,
+      "awb": "DLVS3D5FDB46",
+      "ndr_id": "NDRS53DFC916"
+    },
+    "ndr3": {
+      "reason": "COD_NOT_READY",
+      "language": "ta",
+      "status": 201,
+      "awb": "DLVS372E0245",
+      "ndr_id": "NDRS6B07E19A"
+    },
+    "ndr4": {
+      "reason": "CUSTOMER_REFUSED",
+      "language": "en",
+      "status": 201,
+      "awb": "DLVSF1F28753",
+      "ndr_id": "NDRS181E4CDA"
+    }
+  },
+  "notes": [],
+  "dates": {
+    "today_ist": "2026-12-21",
+    "reattempt_1": "2026-12-22",
+    "reattempt_2": "2026-12-23"
+  },
+  "feed_order": {
+    "page1_ndr_id_ascending": true,
+    "page1_first_ndr_id": "NDR1B4300001",
+    "page1_last_ndr_id": "NDR1B4300050",
+    "total_before_creates": 2000,
+    "page_read_after_creates": 41,
+    "total_reported_after_creates": 2004,
+    "next_page_after_creates": null,
+    "fresh_awb_positions_on_that_page": {
+      "DLVS372E0245": 2,
+      "DLVS3D5FDB46": 1,
+      "DLVSA3C87753": 0,
+      "DLVSF1F28753": 3
+    },
+    "items_on_that_page": 4
+  },
+  "pincodes": {
+    "400013": {
+      "status": 200,
+      "serviceable": true
+    },
+    "744101": {
+      "status": 200,
+      "serviceable": false
+    }
+  },
+  "reattempt_1": {
+    "status": 200,
+    "date": "2026-12-22",
+    "slot": "morning",
+    "idempotency_key": "a50d34ed-4004-4e1d-bad8-371e2134cc0e"
+  },
+  "reattempt_replay": {
+    "status": 200,
+    "idempotency_key": "a50d34ed-4004-4e1d-bad8-371e2134cc0e"
+  },
+  "reattempt_2": {
+    "status": 200,
+    "date": "2026-12-23",
+    "slot": "afternoon",
+    "idempotency_key": "929c4774-96b9-4826-a5c9-f1add3d0790a"
+  },
+  "phone_reuse": {
+    "probe_ndrs_with_phone": 4,
+    "distinct_phones_among_probe_ndrs": 1,
+    "all_same": true,
+    "any_probe_phone_in_seeded_page1": true
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "request": {
+    "method": "POST",
+    "path_template": "/v1/shipments/{awb}/rto",
+    "path": "/v1/shipments/DLVSF1F28753/rto",
+    "params": null,
+    "auth": "Bearer <redacted>",
+    "idempotency_key": "bf06efda-ab38-40e2-a2b2-b8b7a447d32a",
+    "body": {
+      "reason": "Customer refused delivery (B-02 probe)"
+    }
+  },
+  "status": 200,
+  "error": null,
+  "elapsed_ms": 63,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "awb": "DLVSF1F28753",
+    "status": "RTO_CONFIRMED",
+    "next_attempt": null,
+    "address": {
+      "line1": "LINE1_1",
+      "city": "Mumbai",
+      "pincode": "PIN_1"
+    },
+    "payment_mode": "COD",
+    "payment_link": null,
+    "opted_out": false
+  }
+}

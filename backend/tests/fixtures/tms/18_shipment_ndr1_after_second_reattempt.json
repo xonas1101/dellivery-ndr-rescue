@@ -1,0 +1,51 @@
+{
+  "request": {
+    "method": "GET",
+    "path_template": "/v1/shipments/{awb}",
+    "path": "/v1/shipments/DLVSA3C87753",
+    "params": null,
+    "auth": "Bearer <redacted>",
+    "idempotency_key": null,
+    "body": null
+  },
+  "status": 200,
+  "error": null,
+  "elapsed_ms": 47,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "awb": "DLVSA3C87753",
+    "brand": "Wakefit",
+    "status": "REATTEMPT_SCHEDULED",
+    "payment_mode": "COD",
+    "cod_amount": 399,
+    "address": {
+      "line1": "LINE1_1",
+      "city": "Mumbai",
+      "pincode": "PIN_1"
+    },
+    "next_attempt": {
+      "date": "2026-12-23",
+      "slot": "afternoon"
+    },
+    "opted_out": false,
+    "timeline": [
+      {
+        "at": "2026-12-21T08:40:42.054Z",
+        "event": "DELIVERY_FAILED",
+        "detail": "CUSTOMER_NOT_REACHABLE"
+      },
+      {
+        "at": "2026-12-21T08:41:08.539Z",
+        "event": "REATTEMPT_SCHEDULED",
+        "detail": "2026-12-22 morning: B-02 probe"
+      },
+      {
+        "at": "2026-12-21T08:41:16.453Z",
+        "event": "REATTEMPT_SCHEDULED",
+        "detail": "2026-12-23 afternoon: B-02 probe second"
+      }
+    ]
+  }
+}

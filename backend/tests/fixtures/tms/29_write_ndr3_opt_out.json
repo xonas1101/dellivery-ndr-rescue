@@ -1,0 +1,30 @@
+{
+  "request": {
+    "method": "POST",
+    "path_template": "/v1/shipments/{awb}/opt-out",
+    "path": "/v1/shipments/DLVS372E0245/opt-out",
+    "params": null,
+    "auth": "Bearer <redacted>",
+    "idempotency_key": "ceb0efa1-3c79-4796-b700-7ea30647c543",
+    "body": {}
+  },
+  "status": 200,
+  "error": null,
+  "elapsed_ms": 46,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "awb": "DLVS372E0245",
+    "status": "NDR",
+    "next_attempt": null,
+    "address": {
+      "line1": "LINE1_1",
+      "city": "Mumbai",
+      "pincode": "PIN_1"
+    },
+    "payment_mode": "PREPAID_PENDING",
+    "payment_link": "https://pay.dellivery.example/DLVS372E0245",
+    "opted_out": true
+  }
+}

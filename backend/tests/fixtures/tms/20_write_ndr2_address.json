@@ -1,0 +1,36 @@
+{
+  "request": {
+    "method": "POST",
+    "path_template": "/v1/shipments/{awb}/address",
+    "path": "/v1/shipments/DLVS3D5FDB46/address",
+    "params": null,
+    "auth": "Bearer <redacted>",
+    "idempotency_key": "c43258a4-c94e-476b-a382-ca833931a210",
+    "body": {
+      "line1": "LINE1_51",
+      "landmark": "LANDMARK_1",
+      "city": "Mumbai",
+      "pincode": "PIN_1"
+    }
+  },
+  "status": 200,
+  "error": null,
+  "elapsed_ms": 78,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "awb": "DLVS3D5FDB46",
+    "status": "NDR",
+    "next_attempt": null,
+    "address": {
+      "line1": "LINE1_51",
+      "landmark": "LANDMARK_1",
+      "city": "Mumbai",
+      "pincode": "PIN_1"
+    },
+    "payment_mode": "COD",
+    "payment_link": null,
+    "opted_out": false
+  }
+}

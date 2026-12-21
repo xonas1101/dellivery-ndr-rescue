@@ -1,0 +1,27 @@
+{
+  "request": {
+    "method": "GET",
+    "path_template": "/v1/ndr",
+    "path": "/v1/ndr",
+    "params": {
+      "status": "open",
+      "page": 1,
+      "per_page": 1
+    },
+    "auth": null,
+    "idempotency_key": null,
+    "body": null
+  },
+  "status": 401,
+  "error": null,
+  "elapsed_ms": 140,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "error": {
+      "code": "UNAUTHORIZED",
+      "message": "Missing or invalid API key"
+    }
+  }
+}

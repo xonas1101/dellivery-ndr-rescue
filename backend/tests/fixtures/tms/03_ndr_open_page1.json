@@ -1,0 +1,1429 @@
+{
+  "request": {
+    "method": "GET",
+    "path_template": "/v1/ndr",
+    "path": "/v1/ndr",
+    "params": {
+      "status": "open",
+      "page": 1,
+      "per_page": 50
+    },
+    "auth": "Bearer <redacted>",
+    "idempotency_key": null,
+    "body": null
+  },
+  "status": 200,
+  "error": null,
+  "elapsed_ms": 63,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "data": [
+      {
+        "ndr_id": "NDR1B4300001",
+        "awb": "DLV1B43100000",
+        "brand": "Wakefit",
+        "reason_code": "CUSTOMER_NOT_REACHABLE",
+        "courier_remark": "Phone switched off, no answer at door",
+        "attempt_no": 2,
+        "attempted_at": "2026-12-18T00:06:05.510Z",
+        "payment_mode": "COD",
+        "cod_amount": 399,
+        "customer": {
+          "name": "NAME_1",
+          "phone": "98XXXXXX01",
+          "preferred_language": null
+        },
+        "address": {
+          "line1": "LINE1_1",
+          "city": "Mumbai",
+          "pincode": "PIN_1"
+        },
+        "items": [
+          {
+            "sku": "SKU8413",
+            "name": "Kurta",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300002",
+        "awb": "DLV1B43100001",
+        "brand": "Plum",
+        "reason_code": "CUSTOMER_NOT_REACHABLE",
+        "courier_remark": "Phone switched off, no answer at door",
+        "attempt_no": 2,
+        "attempted_at": "2026-12-17T23:36:51.014Z",
+        "payment_mode": "COD",
+        "cod_amount": 749,
+        "customer": {
+          "name": "NAME_2",
+          "phone": "98XXXXXX02",
+          "preferred_language": null
+        },
+        "address": {
+          "line1": "LINE1_2",
+          "city": "Delhi",
+          "pincode": "PIN_2"
+        },
+        "items": [
+          {
+            "sku": "SKU1376",
+            "name": "Kurta",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300003",
+        "awb": "DLV1B43100002",
+        "brand": "boAt",
+        "reason_code": "CUSTOMER_NOT_REACHABLE",
+        "courier_remark": "Phone switched off, no answer at door",
+        "attempt_no": 1,
+        "attempted_at": "2026-12-18T14:00:03.157Z",
+        "payment_mode": "COD",
+        "cod_amount": 649,
+        "customer": {
+          "name": "NAME_3",
+          "phone": "98XXXXXX03",
+          "preferred_language": "hi"
+        },
+        "address": {
+          "line1": "LINE1_3",
+          "city": "Mumbai",
+          "pincode": "PIN_3"
+        },
+        "items": [
+          {
+            "sku": "SKU9087",
+            "name": "Trimmer",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300004",
+        "awb": "DLV1B43100003",
+        "brand": "Sugar Cosmetics",
+        "reason_code": "CUSTOMER_NOT_REACHABLE",
+        "courier_remark": "Phone switched off, no answer at door",
+        "attempt_no": 2,
+        "attempted_at": "2026-12-20T15:29:47.604Z",
+        "payment_mode": "COD",
+        "cod_amount": 999,
+        "customer": {
+          "name": "NAME_4",
+          "phone": "98XXXXXX04",
+          "preferred_language": "hi"
+        },
+        "address": {
+          "line1": "LINE1_4",
+          "city": "Delhi",
+          "pincode": "PIN_4"
+        },
+        "items": [
+          {
+            "sku": "SKU6152",
+            "name": "Wireless earbuds",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300005",
+        "awb": "DLV1B43100004",
+        "brand": "Mamaearth",
+        "reason_code": "CUSTOMER_NOT_REACHABLE",
+        "courier_remark": "Phone switched off, no answer at door",
+        "attempt_no": 2,
+        "attempted_at": "2026-12-19T06:54:39.616Z",
+        "payment_mode": "COD",
+        "cod_amount": 999,
+        "customer": {
+          "name": "NAME_5",
+          "phone": "98XXXXXX05",
+          "preferred_language": null
+        },
+        "address": {
+          "line1": "LINE1_5",
+          "city": "Bengaluru",
+          "pincode": "PIN_5"
+        },
+        "items": [
+          {
+            "sku": "SKU7208",
+            "name": "Pillow",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300006",
+        "awb": "DLV1B43100005",
+        "brand": "Bewakoof",
+        "reason_code": "COD_NOT_READY",
+        "courier_remark": "Customer did not have cash",
+        "attempt_no": 2,
+        "attempted_at": "2026-12-19T15:25:14.715Z",
+        "payment_mode": "COD",
+        "cod_amount": 549,
+        "customer": {
+          "name": "NAME_6",
+          "phone": "98XXXXXX06",
+          "preferred_language": "hi"
+        },
+        "address": {
+          "line1": "LINE1_6",
+          "city": "Jaipur",
+          "pincode": "PIN_6"
+        },
+        "items": [
+          {
+            "sku": "SKU5969",
+            "name": "Trimmer",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300007",
+        "awb": "DLV1B43100006",
+        "brand": "Lenskart Lite",
+        "reason_code": "CUSTOMER_REFUSED",
+        "courier_remark": "Refused at door",
+        "attempt_no": 2,
+        "attempted_at": "2026-12-19T01:20:02.145Z",
+        "payment_mode": "COD",
+        "cod_amount": 649,
+        "customer": {
+          "name": "NAME_7",
+          "phone": "98XXXXXX07",
+          "preferred_language": null
+        },
+        "address": {
+          "line1": "LINE1_7",
+          "city": "Pune",
+          "pincode": "PIN_7"
+        },
+        "items": [
+          {
+            "sku": "SKU8027",
+            "name": "Wireless earbuds",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300008",
+        "awb": "DLV1B43100007",
+        "brand": "Lenskart Lite",
+        "reason_code": "FUTURE_DELIVERY_REQUESTED",
+        "courier_remark": "Customer asked to come later",
+        "attempt_no": 2,
+        "attempted_at": "2026-12-19T02:27:51.115Z",
+        "payment_mode": "COD",
+        "cod_amount": 1649,
+        "customer": {
+          "name": "NAME_8",
+          "phone": "98XXXXXX08",
+          "preferred_language": "ta"
+        },
+        "address": {
+          "line1": "LINE1_8",
+          "city": "Coimbatore",
+          "pincode": "PIN_8"
+        },
+        "items": [
+          {
+            "sku": "SKU4291",
+            "name": "Kurta",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300009",
+        "awb": "DLV1B43100008",
+        "brand": "Bombay Shaving Co",
+        "reason_code": "CUSTOMER_NOT_REACHABLE",
+        "courier_remark": "Phone switched off, no answer at door",
+        "attempt_no": 1,
+        "attempted_at": "2026-12-21T03:00:20.524Z",
+        "payment_mode": "COD",
+        "cod_amount": 1149,
+        "customer": {
+          "name": "NAME_9",
+          "phone": "98XXXXXX09",
+          "preferred_language": "en"
+        },
+        "address": {
+          "line1": "LINE1_9",
+          "city": "Pune",
+          "pincode": "PIN_9"
+        },
+        "items": [
+          {
+            "sku": "SKU8258",
+            "name": "Cotton T-shirt",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300010",
+        "awb": "DLV1B43100009",
+        "brand": "boAt",
+        "reason_code": "CUSTOMER_REFUSED",
+        "courier_remark": "Customer says not ordered",
+        "attempt_no": 1,
+        "attempted_at": "2026-12-18T00:18:54.880Z",
+        "payment_mode": "COD",
+        "cod_amount": 349,
+        "customer": {
+          "name": "NAME_10",
+          "phone": "98XXXXXX10",
+          "preferred_language": "hi"
+        },
+        "address": {
+          "line1": "LINE1_10",
+          "city": "Lucknow",
+          "pincode": "PIN_10"
+        },
+        "items": [
+          {
+            "sku": "SKU7074",
+            "name": "Face wash",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300011",
+        "awb": "DLV1B43100010",
+        "brand": "Plum",
+        "reason_code": "COD_NOT_READY",
+        "courier_remark": "Customer did not have cash",
+        "attempt_no": 2,
+        "attempted_at": "2026-12-18T11:47:01.054Z",
+        "payment_mode": "COD",
+        "cod_amount": 899,
+        "customer": {
+          "name": "NAME_11",
+          "phone": "98XXXXXX11",
+          "preferred_language": "en"
+        },
+        "address": {
+          "line1": "LINE1_11",
+          "city": "Hyderabad",
+          "pincode": "PIN_11"
+        },
+        "items": [
+          {
+            "sku": "SKU2902",
+            "name": "Face wash",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300012",
+        "awb": "DLV1B43100011",
+        "brand": "Sugar Cosmetics",
+        "reason_code": "FUTURE_DELIVERY_REQUESTED",
+        "courier_remark": "Customer asked to come later",
+        "attempt_no": 1,
+        "attempted_at": "2026-12-19T19:19:39.218Z",
+        "payment_mode": "COD",
+        "cod_amount": 299,
+        "customer": {
+          "name": "NAME_12",
+          "phone": "98XXXXXX12",
+          "preferred_language": "en"
+        },
+        "address": {
+          "line1": "LINE1_12",
+          "city": "Pune",
+          "pincode": "PIN_12"
+        },
+        "items": [
+          {
+            "sku": "SKU6533",
+            "name": "Cotton T-shirt",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300013",
+        "awb": "DLV1B43100012",
+        "brand": "Wakefit",
+        "reason_code": "CUSTOMER_REFUSED",
+        "courier_remark": "Customer says not ordered",
+        "attempt_no": 1,
+        "attempted_at": "2026-12-19T20:40:57.128Z",
+        "payment_mode": "COD",
+        "cod_amount": 1499,
+        "customer": {
+          "name": "NAME_13",
+          "phone": "98XXXXXX13",
+          "preferred_language": "en"
+        },
+        "address": {
+          "line1": "LINE1_13",
+          "city": "Hyderabad",
+          "pincode": "PIN_13"
+        },
+        "items": [
+          {
+            "sku": "SKU9000",
+            "name": "Pillow",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300014",
+        "awb": "DLV1B43100013",
+        "brand": "Sugar Cosmetics",
+        "reason_code": "ADDRESS_ISSUE",
+        "courier_remark": "Address incomplete, house number missing",
+        "attempt_no": 1,
+        "attempted_at": "2026-12-19T00:34:56.871Z",
+        "payment_mode": "COD",
+        "cod_amount": 349,
+        "customer": {
+          "name": "NAME_9",
+          "phone": "98XXXXXX14",
+          "preferred_language": "en"
+        },
+        "address": {
+          "line1": "LINE1_14",
+          "city": "Hyderabad",
+          "pincode": "PIN_14"
+        },
+        "items": [
+          {
+            "sku": "SKU8984",
+            "name": "Pillow",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300015",
+        "awb": "DLV1B43100014",
+        "brand": "boAt",
+        "reason_code": "FUTURE_DELIVERY_REQUESTED",
+        "courier_remark": "Customer asked to come later",
+        "attempt_no": 2,
+        "attempted_at": "2026-12-20T04:25:41.771Z",
+        "payment_mode": "COD",
+        "cod_amount": 1199,
+        "customer": {
+          "name": "NAME_14",
+          "phone": "98XXXXXX15",
+          "preferred_language": null
+        },
+        "address": {
+          "line1": "LINE1_15",
+          "city": "Chennai",
+          "pincode": "PIN_15"
+        },
+        "items": [
+          {
+            "sku": "SKU2031",
+            "name": "Face wash",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300016",
+        "awb": "DLV1B43100015",
+        "brand": "Bombay Shaving Co",
+        "reason_code": "CUSTOMER_NOT_REACHABLE",
+        "courier_remark": "Phone switched off, no answer at door",
+        "attempt_no": 2,
+        "attempted_at": "2026-12-16T16:33:28.152Z",
+        "payment_mode": "COD",
+        "cod_amount": 949,
+        "customer": {
+          "name": "NAME_15",
+          "phone": "98XXXXXX16",
+          "preferred_language": "ta"
+        },
+        "address": {
+          "line1": "LINE1_16",
+          "city": "Chennai",
+          "pincode": "PIN_16"
+        },
+        "items": [
+          {
+            "sku": "SKU3040",
+            "name": "Trimmer",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300017",
+        "awb": "DLV1B43100016",
+        "brand": "Plum",
+        "reason_code": "CUSTOMER_NOT_REACHABLE",
+        "courier_remark": "Phone switched off, no answer at door",
+        "attempt_no": 1,
+        "attempted_at": "2026-12-19T09:52:23.148Z",
+        "payment_mode": "COD",
+        "cod_amount": 1249,
+        "customer": {
+          "name": "NAME_9",
+          "phone": "98XXXXXX17",
+          "preferred_language": null
+        },
+        "address": {
+          "line1": "LINE1_17",
+          "city": "Chennai",
+          "pincode": "PIN_17"
+        },
+        "items": [
+          {
+            "sku": "SKU7717",
+            "name": "Wireless earbuds",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300018",
+        "awb": "DLV1B43100017",
+        "brand": "Snitch",
+        "reason_code": "CUSTOMER_NOT_REACHABLE",
+        "courier_remark": "Phone switched off, no answer at door",
+        "attempt_no": 2,
+        "attempted_at": "2026-12-20T18:11:50.827Z",
+        "payment_mode": "COD",
+        "cod_amount": 949,
+        "customer": {
+          "name": "NAME_16",
+          "phone": "98XXXXXX18",
+          "preferred_language": "hi"
+        },
+        "address": {
+          "line1": "LINE1_18",
+          "city": "Lucknow",
+          "pincode": "PIN_18"
+        },
+        "items": [
+          {
+            "sku": "SKU1438",
+            "name": "Cotton T-shirt",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300019",
+        "awb": "DLV1B43100018",
+        "brand": "Mamaearth",
+        "reason_code": "FUTURE_DELIVERY_REQUESTED",
+        "courier_remark": "Customer asked to come later",
+        "attempt_no": 1,
+        "attempted_at": "2026-12-16T12:39:24.703Z",
+        "payment_mode": "COD",
+        "cod_amount": 1099,
+        "customer": {
+          "name": "NAME_17",
+          "phone": "98XXXXXX19",
+          "preferred_language": null
+        },
+        "address": {
+          "line1": "LINE1_19",
+          "city": "Chennai",
+          "pincode": "PIN_19"
+        },
+        "items": [
+          {
+            "sku": "SKU8710",
+            "name": "Cotton T-shirt",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300020",
+        "awb": "DLV1B43100019",
+        "brand": "Snitch",
+        "reason_code": "FUTURE_DELIVERY_REQUESTED",
+        "courier_remark": "Customer asked to come later",
+        "attempt_no": 1,
+        "attempted_at": "2026-12-18T15:10:58.175Z",
+        "payment_mode": "COD",
+        "cod_amount": 199,
+        "customer": {
+          "name": "NAME_18",
+          "phone": "98XXXXXX20",
+          "preferred_language": "en"
+        },
+        "address": {
+          "line1": "LINE1_20",
+          "city": "Hyderabad",
+          "pincode": "PIN_20"
+        },
+        "items": [
+          {
+            "sku": "SKU2371",
+            "name": "Cotton T-shirt",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300021",
+        "awb": "DLV1B43100020",
+        "brand": "The Souled Store",
+        "reason_code": "CUSTOMER_REFUSED",
+        "courier_remark": "Refused at door",
+        "attempt_no": 2,
+        "attempted_at": "2026-12-16T08:05:57.172Z",
+        "payment_mode": "COD",
+        "cod_amount": 1649,
+        "customer": {
+          "name": "NAME_19",
+          "phone": "98XXXXXX21",
+          "preferred_language": "hi"
+        },
+        "address": {
+          "line1": "LINE1_21",
+          "city": "Mumbai",
+          "pincode": "PIN_21"
+        },
+        "items": [
+          {
+            "sku": "SKU1901",
+            "name": "Pillow",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300022",
+        "awb": "DLV1B43100021",
+        "brand": "Sugar Cosmetics",
+        "reason_code": "CUSTOMER_NOT_REACHABLE",
+        "courier_remark": "Phone switched off, no answer at door",
+        "attempt_no": 2,
+        "attempted_at": "2026-12-19T15:31:44.672Z",
+        "payment_mode": "COD",
+        "cod_amount": 999,
+        "customer": {
+          "name": "NAME_20",
+          "phone": "98XXXXXX22",
+          "preferred_language": "en"
+        },
+        "address": {
+          "line1": "LINE1_22",
+          "city": "Pune",
+          "pincode": "PIN_22"
+        },
+        "items": [
+          {
+            "sku": "SKU2850",
+            "name": "Face wash",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300023",
+        "awb": "DLV1B43100022",
+        "brand": "Bombay Shaving Co",
+        "reason_code": "ADDRESS_ISSUE",
+        "courier_remark": "Could not locate, landmark needed",
+        "attempt_no": 1,
+        "attempted_at": "2026-12-20T01:58:20.377Z",
+        "payment_mode": "COD",
+        "cod_amount": 799,
+        "customer": {
+          "name": "NAME_21",
+          "phone": "98XXXXXX23",
+          "preferred_language": null
+        },
+        "address": {
+          "line1": "LINE1_23",
+          "city": "Coimbatore",
+          "pincode": "PIN_23"
+        },
+        "items": [
+          {
+            "sku": "SKU1126",
+            "name": "Trimmer",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300024",
+        "awb": "DLV1B43100023",
+        "brand": "Sugar Cosmetics",
+        "reason_code": "CUSTOMER_NOT_REACHABLE",
+        "courier_remark": "Phone switched off, no answer at door",
+        "attempt_no": 2,
+        "attempted_at": "2026-12-19T00:45:36.880Z",
+        "payment_mode": "COD",
+        "cod_amount": 649,
+        "customer": {
+          "name": "NAME_22",
+          "phone": "98XXXXXX24",
+          "preferred_language": "en"
+        },
+        "address": {
+          "line1": "LINE1_24",
+          "city": "Hyderabad",
+          "pincode": "PIN_24"
+        },
+        "items": [
+          {
+            "sku": "SKU9478",
+            "name": "Pillow",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300025",
+        "awb": "DLV1B43100024",
+        "brand": "Sugar Cosmetics",
+        "reason_code": "FUTURE_DELIVERY_REQUESTED",
+        "courier_remark": "Customer asked to come later",
+        "attempt_no": 1,
+        "attempted_at": "2026-12-21T01:01:48.315Z",
+        "payment_mode": "COD",
+        "cod_amount": 799,
+        "customer": {
+          "name": "NAME_23",
+          "phone": "98XXXXXX25",
+          "preferred_language": "hi"
+        },
+        "address": {
+          "line1": "LINE1_25",
+          "city": "Mumbai",
+          "pincode": "PIN_25"
+        },
+        "items": [
+          {
+            "sku": "SKU4742",
+            "name": "Kurta",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300026",
+        "awb": "DLV1B43100025",
+        "brand": "Bombay Shaving Co",
+        "reason_code": "FUTURE_DELIVERY_REQUESTED",
+        "courier_remark": "Customer asked to come later",
+        "attempt_no": 2,
+        "attempted_at": "2026-12-20T18:21:50.248Z",
+        "payment_mode": "COD",
+        "cod_amount": 449,
+        "customer": {
+          "name": "NAME_24",
+          "phone": "98XXXXXX26",
+          "preferred_language": null
+        },
+        "address": {
+          "line1": "LINE1_26",
+          "city": "Delhi",
+          "pincode": "PIN_2"
+        },
+        "items": [
+          {
+            "sku": "SKU6574",
+            "name": "Cotton T-shirt",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300027",
+        "awb": "DLV1B43100026",
+        "brand": "Mamaearth",
+        "reason_code": "ADDRESS_ISSUE",
+        "courier_remark": "Address incomplete, house number missing",
+        "attempt_no": 1,
+        "attempted_at": "2026-12-18T20:27:31.666Z",
+        "payment_mode": "COD",
+        "cod_amount": 799,
+        "customer": {
+          "name": "NAME_13",
+          "phone": "98XXXXXX27",
+          "preferred_language": "en"
+        },
+        "address": {
+          "line1": "LINE1_27",
+          "city": "Bengaluru",
+          "pincode": "PIN_26"
+        },
+        "items": [
+          {
+            "sku": "SKU9210",
+            "name": "Wireless earbuds",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300028",
+        "awb": "DLV1B43100027",
+        "brand": "Bewakoof",
+        "reason_code": "ADDRESS_ISSUE",
+        "courier_remark": "Pincode mismatch",
+        "attempt_no": 1,
+        "attempted_at": "2026-12-17T02:29:00.643Z",
+        "payment_mode": "COD",
+        "cod_amount": 649,
+        "customer": {
+          "name": "NAME_11",
+          "phone": "98XXXXXX28",
+          "preferred_language": null
+        },
+        "address": {
+          "line1": "LINE1_28",
+          "city": "Mumbai",
+          "pincode": "PIN_27"
+        },
+        "items": [
+          {
+            "sku": "SKU8915",
+            "name": "Kurta",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300029",
+        "awb": "DLV1B43100028",
+        "brand": "Lenskart Lite",
+        "reason_code": "FUTURE_DELIVERY_REQUESTED",
+        "courier_remark": "Customer asked to come later",
+        "attempt_no": 2,
+        "attempted_at": "2026-12-19T16:15:57.513Z",
+        "payment_mode": "COD",
+        "cod_amount": 1099,
+        "customer": {
+          "name": "NAME_25",
+          "phone": "98XXXXXX29",
+          "preferred_language": null
+        },
+        "address": {
+          "line1": "LINE1_29",
+          "city": "Patna",
+          "pincode": "PIN_28"
+        },
+        "items": [
+          {
+            "sku": "SKU6170",
+            "name": "Trimmer",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300030",
+        "awb": "DLV1B43100029",
+        "brand": "boAt",
+        "reason_code": "COD_NOT_READY",
+        "courier_remark": "Customer did not have cash",
+        "attempt_no": 1,
+        "attempted_at": "2026-12-17T03:22:32.576Z",
+        "payment_mode": "COD",
+        "cod_amount": 199,
+        "customer": {
+          "name": "NAME_26",
+          "phone": "98XXXXXX30",
+          "preferred_language": null
+        },
+        "address": {
+          "line1": "LINE1_30",
+          "city": "Pune",
+          "pincode": "PIN_29"
+        },
+        "items": [
+          {
+            "sku": "SKU8122",
+            "name": "Trimmer",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300031",
+        "awb": "DLV1B43100030",
+        "brand": "boAt",
+        "reason_code": "COD_NOT_READY",
+        "courier_remark": "Customer did not have cash",
+        "attempt_no": 2,
+        "attempted_at": "2026-12-19T17:32:16.639Z",
+        "payment_mode": "COD",
+        "cod_amount": 799,
+        "customer": {
+          "name": "NAME_27",
+          "phone": "98XXXXXX31",
+          "preferred_language": "hi"
+        },
+        "address": {
+          "line1": "LINE1_31",
+          "city": "Jaipur",
+          "pincode": "PIN_6"
+        },
+        "items": [
+          {
+            "sku": "SKU8999",
+            "name": "Face wash",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300032",
+        "awb": "DLV1B43100031",
+        "brand": "Mamaearth",
+        "reason_code": "CUSTOMER_NOT_REACHABLE",
+        "courier_remark": "Phone switched off, no answer at door",
+        "attempt_no": 2,
+        "attempted_at": "2026-12-17T16:32:44.191Z",
+        "payment_mode": "COD",
+        "cod_amount": 949,
+        "customer": {
+          "name": "NAME_28",
+          "phone": "98XXXXXX32",
+          "preferred_language": "en"
+        },
+        "address": {
+          "line1": "LINE1_32",
+          "city": "Pune",
+          "pincode": "PIN_30"
+        },
+        "items": [
+          {
+            "sku": "SKU1771",
+            "name": "Face wash",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300033",
+        "awb": "DLV1B43100032",
+        "brand": "Bewakoof",
+        "reason_code": "CUSTOMER_NOT_REACHABLE",
+        "courier_remark": "Phone switched off, no answer at door",
+        "attempt_no": 1,
+        "attempted_at": "2026-12-20T02:58:24.433Z",
+        "payment_mode": "COD",
+        "cod_amount": 799,
+        "customer": {
+          "name": "NAME_29",
+          "phone": "98XXXXXX33",
+          "preferred_language": null
+        },
+        "address": {
+          "line1": "LINE1_33",
+          "city": "Patna",
+          "pincode": "PIN_31"
+        },
+        "items": [
+          {
+            "sku": "SKU5179",
+            "name": "Wireless earbuds",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300034",
+        "awb": "DLV1B43100033",
+        "brand": "Snitch",
+        "reason_code": "CUSTOMER_NOT_REACHABLE",
+        "courier_remark": "Phone switched off, no answer at door",
+        "attempt_no": 2,
+        "attempted_at": "2026-12-16T18:09:52.232Z",
+        "payment_mode": "COD",
+        "cod_amount": 399,
+        "customer": {
+          "name": "NAME_30",
+          "phone": "98XXXXXX34",
+          "preferred_language": null
+        },
+        "address": {
+          "line1": "LINE1_34",
+          "city": "Chennai",
+          "pincode": "PIN_32"
+        },
+        "items": [
+          {
+            "sku": "SKU5452",
+            "name": "Cotton T-shirt",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300035",
+        "awb": "DLV1B43100034",
+        "brand": "boAt",
+        "reason_code": "COD_NOT_READY",
+        "courier_remark": "Customer did not have cash",
+        "attempt_no": 2,
+        "attempted_at": "2026-12-17T20:38:22.040Z",
+        "payment_mode": "COD",
+        "cod_amount": 699,
+        "customer": {
+          "name": "NAME_31",
+          "phone": "98XXXXXX35",
+          "preferred_language": "en"
+        },
+        "address": {
+          "line1": "LINE1_35",
+          "city": "Pune",
+          "pincode": "PIN_33"
+        },
+        "items": [
+          {
+            "sku": "SKU5336",
+            "name": "Lipstick",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300036",
+        "awb": "DLV1B43100035",
+        "brand": "Mamaearth",
+        "reason_code": "FUTURE_DELIVERY_REQUESTED",
+        "courier_remark": "Customer asked to come later",
+        "attempt_no": 1,
+        "attempted_at": "2026-12-20T02:53:08.299Z",
+        "payment_mode": "COD",
+        "cod_amount": 949,
+        "customer": {
+          "name": "NAME_32",
+          "phone": "98XXXXXX36",
+          "preferred_language": "hi"
+        },
+        "address": {
+          "line1": "LINE1_36",
+          "city": "Delhi",
+          "pincode": "PIN_34"
+        },
+        "items": [
+          {
+            "sku": "SKU3108",
+            "name": "Pillow",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300037",
+        "awb": "DLV1B43100036",
+        "brand": "boAt",
+        "reason_code": "ADDRESS_ISSUE",
+        "courier_remark": "Address incomplete, house number missing",
+        "attempt_no": 2,
+        "attempted_at": "2026-12-19T03:59:50.017Z",
+        "payment_mode": "COD",
+        "cod_amount": 549,
+        "customer": {
+          "name": "NAME_33",
+          "phone": "98XXXXXX37",
+          "preferred_language": "hi"
+        },
+        "address": {
+          "line1": "LINE1_37",
+          "city": "Patna",
+          "pincode": "PIN_35"
+        },
+        "items": [
+          {
+            "sku": "SKU8372",
+            "name": "Trimmer",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300038",
+        "awb": "DLV1B43100037",
+        "brand": "Sugar Cosmetics",
+        "reason_code": "CUSTOMER_NOT_REACHABLE",
+        "courier_remark": "Phone switched off, no answer at door",
+        "attempt_no": 2,
+        "attempted_at": "2026-12-19T15:59:30.863Z",
+        "payment_mode": "COD",
+        "cod_amount": 249,
+        "customer": {
+          "name": "NAME_34",
+          "phone": "98XXXXXX38",
+          "preferred_language": null
+        },
+        "address": {
+          "line1": "LINE1_38",
+          "city": "Mumbai",
+          "pincode": "PIN_36"
+        },
+        "items": [
+          {
+            "sku": "SKU1730",
+            "name": "Cotton T-shirt",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300039",
+        "awb": "DLV1B43100038",
+        "brand": "Mamaearth",
+        "reason_code": "COD_NOT_READY",
+        "courier_remark": "Customer did not have cash",
+        "attempt_no": 1,
+        "attempted_at": "2026-12-18T09:24:37.392Z",
+        "payment_mode": "COD",
+        "cod_amount": 349,
+        "customer": {
+          "name": "NAME_35",
+          "phone": "98XXXXXX39",
+          "preferred_language": "hi"
+        },
+        "address": {
+          "line1": "LINE1_39",
+          "city": "Mumbai",
+          "pincode": "PIN_37"
+        },
+        "items": [
+          {
+            "sku": "SKU9996",
+            "name": "Kurta",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300040",
+        "awb": "DLV1B43100039",
+        "brand": "Sugar Cosmetics",
+        "reason_code": "ADDRESS_ISSUE",
+        "courier_remark": "Pincode mismatch",
+        "attempt_no": 1,
+        "attempted_at": "2026-12-20T10:26:35.609Z",
+        "payment_mode": "COD",
+        "cod_amount": 1349,
+        "customer": {
+          "name": "NAME_36",
+          "phone": "98XXXXXX40",
+          "preferred_language": null
+        },
+        "address": {
+          "line1": "LINE1_40",
+          "city": "Mumbai",
+          "pincode": "PIN_38"
+        },
+        "items": [
+          {
+            "sku": "SKU7891",
+            "name": "Trimmer",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300041",
+        "awb": "DLV1B43100040",
+        "brand": "Sugar Cosmetics",
+        "reason_code": "FUTURE_DELIVERY_REQUESTED",
+        "courier_remark": "Customer asked to come later",
+        "attempt_no": 1,
+        "attempted_at": "2026-12-16T17:04:24.640Z",
+        "payment_mode": "COD",
+        "cod_amount": 449,
+        "customer": {
+          "name": "NAME_37",
+          "phone": "98XXXXXX41",
+          "preferred_language": null
+        },
+        "address": {
+          "line1": "LINE1_41",
+          "city": "Bengaluru",
+          "pincode": "PIN_39"
+        },
+        "items": [
+          {
+            "sku": "SKU8929",
+            "name": "Kurta",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300042",
+        "awb": "DLV1B43100041",
+        "brand": "Mamaearth",
+        "reason_code": "CUSTOMER_NOT_REACHABLE",
+        "courier_remark": "Phone switched off, no answer at door",
+        "attempt_no": 1,
+        "attempted_at": "2026-12-16T09:20:09.812Z",
+        "payment_mode": "COD",
+        "cod_amount": 849,
+        "customer": {
+          "name": "NAME_38",
+          "phone": "98XXXXXX42",
+          "preferred_language": null
+        },
+        "address": {
+          "line1": "LINE1_42",
+          "city": "Mumbai",
+          "pincode": "PIN_40"
+        },
+        "items": [
+          {
+            "sku": "SKU6198",
+            "name": "Wireless earbuds",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300043",
+        "awb": "DLV1B43100042",
+        "brand": "boAt",
+        "reason_code": "CUSTOMER_NOT_REACHABLE",
+        "courier_remark": "Phone switched off, no answer at door",
+        "attempt_no": 1,
+        "attempted_at": "2026-12-20T21:05:19.715Z",
+        "payment_mode": "COD",
+        "cod_amount": 1149,
+        "customer": {
+          "name": "NAME_39",
+          "phone": "98XXXXXX43",
+          "preferred_language": "en"
+        },
+        "address": {
+          "line1": "LINE1_43",
+          "city": "Hyderabad",
+          "pincode": "PIN_41"
+        },
+        "items": [
+          {
+            "sku": "SKU2555",
+            "name": "Pillow",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300044",
+        "awb": "DLV1B43100043",
+        "brand": "Plum",
+        "reason_code": "FUTURE_DELIVERY_REQUESTED",
+        "courier_remark": "Customer asked to come later",
+        "attempt_no": 2,
+        "attempted_at": "2026-12-20T00:02:44.576Z",
+        "payment_mode": "COD",
+        "cod_amount": 699,
+        "customer": {
+          "name": "NAME_17",
+          "phone": "98XXXXXX44",
+          "preferred_language": "ta"
+        },
+        "address": {
+          "line1": "LINE1_44",
+          "city": "Coimbatore",
+          "pincode": "PIN_42"
+        },
+        "items": [
+          {
+            "sku": "SKU7705",
+            "name": "Pillow",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300045",
+        "awb": "DLV1B43100044",
+        "brand": "Bewakoof",
+        "reason_code": "CUSTOMER_NOT_REACHABLE",
+        "courier_remark": "Phone switched off, no answer at door",
+        "attempt_no": 1,
+        "attempted_at": "2026-12-16T15:46:11.903Z",
+        "payment_mode": "COD",
+        "cod_amount": 699,
+        "customer": {
+          "name": "NAME_40",
+          "phone": "98XXXXXX45",
+          "preferred_language": "ta"
+        },
+        "address": {
+          "line1": "LINE1_45",
+          "city": "Chennai",
+          "pincode": "PIN_43"
+        },
+        "items": [
+          {
+            "sku": "SKU7458",
+            "name": "Pillow",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300046",
+        "awb": "DLV1B43100045",
+        "brand": "The Souled Store",
+        "reason_code": "CUSTOMER_REFUSED",
+        "courier_remark": "Customer says not ordered",
+        "attempt_no": 1,
+        "attempted_at": "2026-12-17T12:23:31.882Z",
+        "payment_mode": "COD",
+        "cod_amount": 1299,
+        "customer": {
+          "name": "NAME_2",
+          "phone": "98XXXXXX46",
+          "preferred_language": "hi"
+        },
+        "address": {
+          "line1": "LINE1_46",
+          "city": "Patna",
+          "pincode": "PIN_44"
+        },
+        "items": [
+          {
+            "sku": "SKU4046",
+            "name": "Cotton T-shirt",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300047",
+        "awb": "DLV1B43100046",
+        "brand": "Wakefit",
+        "reason_code": "CUSTOMER_NOT_REACHABLE",
+        "courier_remark": "Phone switched off, no answer at door",
+        "attempt_no": 1,
+        "attempted_at": "2026-12-20T06:39:58.887Z",
+        "payment_mode": "COD",
+        "cod_amount": 1149,
+        "customer": {
+          "name": "NAME_41",
+          "phone": "98XXXXXX47",
+          "preferred_language": "hi"
+        },
+        "address": {
+          "line1": "LINE1_47",
+          "city": "Lucknow",
+          "pincode": "PIN_45"
+        },
+        "items": [
+          {
+            "sku": "SKU8584",
+            "name": "Face wash",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300048",
+        "awb": "DLV1B43100047",
+        "brand": "Wakefit",
+        "reason_code": "COD_NOT_READY",
+        "courier_remark": "Customer did not have cash",
+        "attempt_no": 2,
+        "attempted_at": "2026-12-17T08:03:11.539Z",
+        "payment_mode": "COD",
+        "cod_amount": 549,
+        "customer": {
+          "name": "NAME_42",
+          "phone": "98XXXXXX48",
+          "preferred_language": "hi"
+        },
+        "address": {
+          "line1": "LINE1_48",
+          "city": "Lucknow",
+          "pincode": "PIN_46"
+        },
+        "items": [
+          {
+            "sku": "SKU7759",
+            "name": "Pillow",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300049",
+        "awb": "DLV1B43100048",
+        "brand": "Mamaearth",
+        "reason_code": "CUSTOMER_NOT_REACHABLE",
+        "courier_remark": "Phone switched off, no answer at door",
+        "attempt_no": 2,
+        "attempted_at": "2026-12-17T18:46:38.046Z",
+        "payment_mode": "COD",
+        "cod_amount": 349,
+        "customer": {
+          "name": "NAME_43",
+          "phone": "98XXXXXX49",
+          "preferred_language": "en"
+        },
+        "address": {
+          "line1": "LINE1_49",
+          "city": "Bengaluru",
+          "pincode": "PIN_47"
+        },
+        "items": [
+          {
+            "sku": "SKU3428",
+            "name": "Cotton T-shirt",
+            "qty": 1
+          }
+        ]
+      },
+      {
+        "ndr_id": "NDR1B4300050",
+        "awb": "DLV1B43100049",
+        "brand": "boAt",
+        "reason_code": "CUSTOMER_REFUSED",
+        "courier_remark": "Refused at door",
+        "attempt_no": 2,
+        "attempted_at": "2026-12-18T04:38:36.216Z",
+        "payment_mode": "COD",
+        "cod_amount": 1499,
+        "customer": {
+          "name": "NAME_44",
+          "phone": "98XXXXXX50",
+          "preferred_language": "hi"
+        },
+        "address": {
+          "line1": "LINE1_50",
+          "city": "Patna",
+          "pincode": "PIN_48"
+        },
+        "items": [
+          {
+            "sku": "SKU3428",
+            "name": "Cotton T-shirt",
+            "qty": 1
+          }
+        ]
+      }
+    ],
+    "page": 1,
+    "per_page": 50,
+    "total": 2000,
+    "next_page": 2
+  }
+}

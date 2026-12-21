@@ -1,0 +1,43 @@
+{
+  "request": {
+    "method": "GET",
+    "path_template": "/v1/shipments/{awb}",
+    "path": "/v1/shipments/DLVSF1F28753",
+    "params": null,
+    "auth": "Bearer <redacted>",
+    "idempotency_key": null,
+    "body": null
+  },
+  "status": 200,
+  "error": null,
+  "elapsed_ms": 78,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "awb": "DLVSF1F28753",
+    "brand": "Wakefit",
+    "status": "RTO_CONFIRMED",
+    "payment_mode": "COD",
+    "cod_amount": 399,
+    "address": {
+      "line1": "LINE1_1",
+      "city": "Mumbai",
+      "pincode": "PIN_1"
+    },
+    "next_attempt": null,
+    "opted_out": false,
+    "timeline": [
+      {
+        "at": "2026-12-21T08:40:50.009Z",
+        "event": "DELIVERY_FAILED",
+        "detail": "CUSTOMER_REFUSED"
+      },
+      {
+        "at": "2026-12-21T08:41:37.656Z",
+        "event": "RTO_CONFIRMED",
+        "detail": "Customer refused delivery (B-02 probe)"
+      }
+    ]
+  }
+}

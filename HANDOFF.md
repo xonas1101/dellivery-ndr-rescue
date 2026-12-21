@@ -302,4 +302,15 @@ This section is newer than everything above it. Where they disagree, trust this 
 3. Show the user the revised plan, the top findings and D1 to D9.
 4. Start Phase 0 (B-02 probe, then B-03 alignment; backend-engineer; main checkout).
    - **Approved:** live sandbox writes, one per action, only on fresh NDRs created with `POST /v1/sandbox/ndr`, never on seeded shipments, within 30 requests/min.
-   - **Not yet approved:** the plan's D1(a) also asks for one replayed Idempotency-Key and one deliberate second, different re-attempt. Get the user's explicit yes on those two before running them.
+   - **Also approved (21 Dec):** one replayed Idempotency-Key and one deliberate second, different re-attempt, both on a probe-created NDR. Nothing beyond that (e.g. "same key, different body" or extra writes per action) without a new yes.
+
+### Decisions taken 21 Dec (user)
+- **R-00** reviewed plan v1: changes required, 17 findings (`docs/reviews/R-00.md`). The planner revises to v2.
+- **Autopilot for day 1:** the user approved running W1 + W2 (Phase 0 and the agent building blocks) without further go-aheads, then stop and report.
+- **D1(b)** live smoke runs: approved. **D1(e)** host polling: off by default behind `POLL_ENABLED`; the host doesn't need our `TMS_API_KEY` for the eval hooks. D1(c) demo and D1(d) webhook: still pending.
+- **D2** hosting: must be free. Lead's pick: Render free web service (Docker, one instance) + Neon free Postgres + an external keep-warm ping on `/health` every 5–10 min (Render free sleeps after ~15 min idle). Fallback: Oracle Cloud Always Free VM. The user creates the accounts and sets env vars.
+- **D4** settled: the lead commits and pushes (force pushes included) without asking.
+- **D7** confirmed: freeze 27 Dec 2026 20:00 IST.
+- **D9** option A: store the organisers' key on the conversation row; never returned or logged; uuid4 conversation ids.
+- **D10** (new): never reply before the write-back is finished or verified; each write gets a hard ~25 s deadline (attempt, retries, read-back); if still unconfirmed, an honest "not confirmed yet" reply + handoff, op resumable under the same key.
+- Still open: D3 (Gemini key), D5 (console auth, rec. Basic auth), D6 (voice, rec. cut), D8 (native-speaker review).

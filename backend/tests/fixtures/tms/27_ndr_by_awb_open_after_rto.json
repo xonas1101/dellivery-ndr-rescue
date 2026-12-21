@@ -1,0 +1,57 @@
+{
+  "request": {
+    "method": "GET",
+    "path_template": "/v1/ndr?awb={awb}&status=open",
+    "path": "/v1/ndr",
+    "params": {
+      "awb": "DLVSF1F28753",
+      "status": "open"
+    },
+    "auth": "Bearer <redacted>",
+    "idempotency_key": null,
+    "body": null
+  },
+  "status": 200,
+  "error": null,
+  "elapsed_ms": 63,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "data": [
+      {
+        "ndr_id": "NDRS181E4CDA",
+        "awb": "DLVSF1F28753",
+        "brand": "Wakefit",
+        "reason_code": "CUSTOMER_REFUSED",
+        "courier_remark": "Phone switched off, no answer at door",
+        "attempt_no": 2,
+        "attempted_at": "2026-12-21T08:40:50.009Z",
+        "payment_mode": "COD",
+        "cod_amount": 399,
+        "customer": {
+          "name": "NAME_48",
+          "phone": "98XXXXXX01",
+          "preferred_language": "en"
+        },
+        "address": {
+          "line1": "LINE1_1",
+          "city": "Mumbai",
+          "pincode": "PIN_1"
+        },
+        "items": [
+          {
+            "sku": "SKU8413",
+            "name": "Kurta",
+            "qty": 1
+          }
+        ],
+        "status": "closed"
+      }
+    ],
+    "page": 1,
+    "per_page": 1,
+    "total": 1,
+    "next_page": null
+  }
+}

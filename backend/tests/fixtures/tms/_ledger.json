@@ -1,0 +1,244 @@
+{
+  "requests": [
+    {
+      "n": 1,
+      "method": "GET",
+      "path_template": "/",
+      "status": 200,
+      "error": null,
+      "fixture": "01_docs.json"
+    },
+    {
+      "n": 2,
+      "method": "GET",
+      "path_template": "/v1/ndr",
+      "status": 401,
+      "error": null,
+      "fixture": "02_error_unauthenticated.json"
+    },
+    {
+      "n": 3,
+      "method": "GET",
+      "path_template": "/v1/ndr",
+      "status": 200,
+      "error": null,
+      "fixture": "03_ndr_open_page1.json"
+    },
+    {
+      "n": 4,
+      "method": "POST",
+      "path_template": "/v1/sandbox/ndr",
+      "status": 201,
+      "error": null,
+      "fixture": "04_sandbox_create_ndr1_hinglish.json"
+    },
+    {
+      "n": 5,
+      "method": "POST",
+      "path_template": "/v1/sandbox/ndr",
+      "status": 201,
+      "error": null,
+      "fixture": "05_sandbox_create_ndr2_hi.json"
+    },
+    {
+      "n": 6,
+      "method": "POST",
+      "path_template": "/v1/sandbox/ndr",
+      "status": 201,
+      "error": null,
+      "fixture": "06_sandbox_create_ndr3_ta.json"
+    },
+    {
+      "n": 7,
+      "method": "POST",
+      "path_template": "/v1/sandbox/ndr",
+      "status": 201,
+      "error": null,
+      "fixture": "07_sandbox_create_ndr4_en.json"
+    },
+    {
+      "n": 8,
+      "method": "GET",
+      "path_template": "/v1/ndr?awb={awb}&status=open",
+      "status": 200,
+      "error": null,
+      "fixture": "08_ndr_by_awb_open_before.json"
+    },
+    {
+      "n": 9,
+      "method": "GET",
+      "path_template": "/v1/ndr?awb={awb}",
+      "status": 200,
+      "error": null,
+      "fixture": "09_ndr_by_awb_nostatus_before.json"
+    },
+    {
+      "n": 10,
+      "method": "GET",
+      "path_template": "/v1/ndr",
+      "status": 200,
+      "error": null,
+      "fixture": "10_ndr_open_page41_after_create.json"
+    },
+    {
+      "n": 11,
+      "method": "GET",
+      "path_template": "/v1/shipments/{awb}",
+      "status": 200,
+      "error": null,
+      "fixture": "11_shipment_ndr1_before_writes.json"
+    },
+    {
+      "n": 12,
+      "method": "GET",
+      "path_template": "/v1/pincodes/{pincode}",
+      "status": 200,
+      "error": null,
+      "fixture": "12_pincode_400013.json"
+    },
+    {
+      "n": 13,
+      "method": "GET",
+      "path_template": "/v1/pincodes/{pincode}",
+      "status": 200,
+      "error": null,
+      "fixture": "13_pincode_744101.json"
+    },
+    {
+      "n": 14,
+      "method": "POST",
+      "path_template": "/v1/shipments/{awb}/reattempt",
+      "status": 200,
+      "error": null,
+      "fixture": "14_write_ndr1_reattempt.json"
+    },
+    {
+      "n": 15,
+      "method": "POST",
+      "path_template": "/v1/shipments/{awb}/reattempt",
+      "status": 200,
+      "error": null,
+      "fixture": "15_write_ndr1_reattempt_replay_same_key_same_body.json"
+    },
+    {
+      "n": 16,
+      "method": "GET",
+      "path_template": "/v1/shipments/{awb}",
+      "status": 200,
+      "error": null,
+      "fixture": "16_shipment_ndr1_after_reattempt.json"
+    },
+    {
+      "n": 17,
+      "method": "POST",
+      "path_template": "/v1/shipments/{awb}/reattempt",
+      "status": 200,
+      "error": null,
+      "fixture": "17_write_ndr1_second_different_reattempt.json"
+    },
+    {
+      "n": 18,
+      "method": "GET",
+      "path_template": "/v1/shipments/{awb}",
+      "status": 200,
+      "error": null,
+      "fixture": "18_shipment_ndr1_after_second_reattempt.json"
+    },
+    {
+      "n": 19,
+      "method": "GET",
+      "path_template": "/v1/ndr?awb={awb}&status=open",
+      "status": 200,
+      "error": null,
+      "fixture": "19_ndr_by_awb_open_after_reattempt.json"
+    },
+    {
+      "n": 20,
+      "method": "POST",
+      "path_template": "/v1/shipments/{awb}/address",
+      "status": 200,
+      "error": null,
+      "fixture": "20_write_ndr2_address.json"
+    },
+    {
+      "n": 21,
+      "method": "GET",
+      "path_template": "/v1/shipments/{awb}",
+      "status": 200,
+      "error": null,
+      "fixture": "21_shipment_ndr2_after_address.json"
+    },
+    {
+      "n": 22,
+      "method": "POST",
+      "path_template": "/v1/shipments/{awb}/payment-mode",
+      "status": 200,
+      "error": null,
+      "fixture": "22_write_ndr3_payment_mode.json"
+    },
+    {
+      "n": 23,
+      "method": "GET",
+      "path_template": "/v1/shipments/{awb}",
+      "status": 500,
+      "error": null,
+      "fixture": "23_shipment_ndr3_after_payment_mode.json"
+    },
+    {
+      "n": 24,
+      "method": "GET",
+      "path_template": "/v1/shipments/{awb}",
+      "status": 200,
+      "error": null,
+      "fixture": "24_shipment_ndr3_after_payment_mode_retry.json"
+    },
+    {
+      "n": 25,
+      "method": "POST",
+      "path_template": "/v1/shipments/{awb}/rto",
+      "status": 200,
+      "error": null,
+      "fixture": "25_write_ndr4_rto.json"
+    },
+    {
+      "n": 26,
+      "method": "GET",
+      "path_template": "/v1/shipments/{awb}",
+      "status": 200,
+      "error": null,
+      "fixture": "26_shipment_ndr4_after_rto.json"
+    },
+    {
+      "n": 27,
+      "method": "GET",
+      "path_template": "/v1/ndr?awb={awb}&status=open",
+      "status": 200,
+      "error": null,
+      "fixture": "27_ndr_by_awb_open_after_rto.json"
+    },
+    {
+      "n": 28,
+      "method": "GET",
+      "path_template": "/v1/shipments/{awb}",
+      "status": 404,
+      "error": null,
+      "fixture": "28_error_shipment_not_found.json"
+    },
+    {
+      "n": 29,
+      "method": "POST",
+      "path_template": "/v1/shipments/{awb}/opt-out",
+      "status": 200,
+      "error": null,
+      "fixture": "29_write_ndr3_opt_out.json"
+    },
+    {
+      "n": 30,
+      "method": "GET",
+      "path_template": "/v1/shipments/{awb}",
+      "status": 200,
+      "error": null,
+      "fixture": "30_shipment_ndr3_after_opt_out.json"
+    }
+  ]
+}

@@ -1,0 +1,49 @@
+{
+  "request": {
+    "method": "GET",
+    "path_template": "/v1/shipments/{awb}",
+    "path": "/v1/shipments/DLVS372E0245",
+    "params": null,
+    "auth": "Bearer <redacted>",
+    "idempotency_key": null,
+    "body": null
+  },
+  "status": 200,
+  "error": null,
+  "elapsed_ms": 47,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "awb": "DLVS372E0245",
+    "brand": "Wakefit",
+    "status": "NDR",
+    "payment_mode": "PREPAID_PENDING",
+    "cod_amount": 399,
+    "address": {
+      "line1": "LINE1_1",
+      "city": "Mumbai",
+      "pincode": "PIN_1"
+    },
+    "next_attempt": null,
+    "opted_out": true,
+    "timeline": [
+      {
+        "at": "2026-12-21T08:40:47.327Z",
+        "event": "DELIVERY_FAILED",
+        "detail": "COD_NOT_READY"
+      },
+      {
+        "at": "2026-12-21T08:41:29.687Z",
+        "event": "PAYMENT_LINK_SENT",
+        "detail": "https://pay.dellivery.example/DLVS372E0245"
+      },
+      {
+        "at": "2026-12-21T08:41:48.306Z",
+        "event": "CUSTOMER_OPTED_OUT",
+        "detail": ""
+      }
+    ],
+    "payment_link": "https://pay.dellivery.example/DLVS372E0245"
+  }
+}

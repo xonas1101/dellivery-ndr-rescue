@@ -1,0 +1,37 @@
+{
+  "request": {
+    "method": "POST",
+    "path_template": "/v1/shipments/{awb}/reattempt",
+    "path": "/v1/shipments/DLVSA3C87753/reattempt",
+    "params": null,
+    "auth": "Bearer <redacted>",
+    "idempotency_key": "a50d34ed-4004-4e1d-bad8-371e2134cc0e",
+    "body": {
+      "date": "2026-12-22",
+      "slot": "morning",
+      "note": "B-02 probe"
+    }
+  },
+  "status": 200,
+  "error": null,
+  "elapsed_ms": 47,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "awb": "DLVSA3C87753",
+    "status": "REATTEMPT_SCHEDULED",
+    "next_attempt": {
+      "date": "2026-12-22",
+      "slot": "morning"
+    },
+    "address": {
+      "line1": "LINE1_1",
+      "city": "Mumbai",
+      "pincode": "PIN_1"
+    },
+    "payment_mode": "COD",
+    "payment_link": null,
+    "opted_out": false
+  }
+}

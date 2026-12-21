@@ -1,0 +1,44 @@
+{
+  "request": {
+    "method": "GET",
+    "path_template": "/v1/shipments/{awb}",
+    "path": "/v1/shipments/DLVS3D5FDB46",
+    "params": null,
+    "auth": "Bearer <redacted>",
+    "idempotency_key": null,
+    "body": null
+  },
+  "status": 200,
+  "error": null,
+  "elapsed_ms": 46,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "awb": "DLVS3D5FDB46",
+    "brand": "Wakefit",
+    "status": "NDR",
+    "payment_mode": "COD",
+    "cod_amount": 399,
+    "address": {
+      "line1": "LINE1_51",
+      "landmark": "LANDMARK_1",
+      "city": "Mumbai",
+      "pincode": "PIN_1"
+    },
+    "next_attempt": null,
+    "opted_out": false,
+    "timeline": [
+      {
+        "at": "2026-12-21T08:40:44.697Z",
+        "event": "DELIVERY_FAILED",
+        "detail": "ADDRESS_ISSUE"
+      },
+      {
+        "at": "2026-12-21T08:41:24.373Z",
+        "event": "ADDRESS_UPDATED",
+        "detail": "LINE1_51, PIN_1"
+      }
+    ]
+  }
+}
