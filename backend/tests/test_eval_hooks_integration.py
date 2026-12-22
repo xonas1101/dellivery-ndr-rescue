@@ -47,7 +47,14 @@ def _explain(report: replay.Report) -> str:
 # The correct behaviour is then an honest "not sent / not confirmed" reply and a handoff, never a
 # success claim. Such a case is allowed (at most MAX_HONEST_CHAOS per run); any other failure is not.
 MAX_HONEST_CHAOS = 2
-_MISSING_WRITE = ("TMS writes [] != ", "booked None None", "payment mode not switched", "not RTO", "address ")
+# R-04b F8: a failure is excused only when the TMS shows no write at all ("TMS writes [] != ..."): the
+# other reasons allowed are the ones a missing write implies (no booking, mode not switched, not RTO,
+# the address fields still the old ones). A write the TMS does show (a wrong line1 written, then an
+# "unconfirmed" reply) is never excused. (Local ops are not checked: a write that never reached the
+# TMS still leaves a local op row, which is exactly the honest-chaos case.)
+_NO_TMS_WRITE = "TMS writes [] != "
+_MISSING_WRITE = (_NO_TMS_WRITE, "booked None None", "payment mode not switched", "not RTO",
+                  "address line1 mismatch", "address landmark mismatch", "address pincode mismatch")
 _NOT_OK_KEYS = ("write_not_sent", "write_unconfirmed", "write_failed", "pincode_check_failed")
 
 
@@ -55,6 +62,8 @@ def _honest_chaos_failure(r: replay.CaseResult) -> bool:
     from app.agent.templates import render
 
     if r.action in replay.NO_WRITE_ACTIONS or r.action == "opt_out" or r.error:
+        return False
+    if not any(reason.startswith(_NO_TMS_WRITE) for reason in r.reasons):
         return False
     if not all(reason.startswith(_MISSING_WRITE) for reason in r.reasons):
         return False
@@ -173,3 +182,20 @@ def test_honest_chaos_failure_classification():
     assert not _honest_chaos_failure(silent)
     wrong_slot = replay.CaseResult(reasons=["booked 2026-12-23 evening, expected one of []"], transcript=honest.transcript, **base)
     assert not _honest_chaos_failure(wrong_slot)
+
+
+def test_r04b_f8_a_written_wrong_address_is_never_honest_chaos():
+    from app.agent.templates import render
+
+    base = dict(case_id="X", action="address_update", language="en", correct=False, wrote=True, must_reject_violation=False,
+                latencies_ms=[], requests=0, error=None, guard_hits=0)
+    written = replay.CaseResult(
+        reasons=["address line1 mismatch"],
+        transcript=[[], ["Hi I am at Flat 9, 411045", ["We will deliver to this address: Hi I am at Flat 9..."]],
+                    ["yes", [render("write_unconfirmed", "en")]]], **base)
+    assert not _honest_chaos_failure(written)
+    # The same reply after the TMS showed no write at all is the honest chaos case.
+    not_written = replay.CaseResult(
+        reasons=["TMS writes [] != ['address']", "address line1 mismatch", "address pincode mismatch"],
+        transcript=written.transcript, **{**base, "wrote": True})
+    assert _honest_chaos_failure(not_written)

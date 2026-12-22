@@ -96,6 +96,9 @@ _ROWS: dict[str, tuple[str, str]] = {
     "pincode_invalid": ("Address", "Customer sent a pincode that is not 6 digits: ask again."),
     "pincode_unserviceable": ("Address", "We do not deliver to that pincode: ask to check it, or offer a return."),
     "ask_address_line": ("Address", "Pincode given but no house/flat number or street: ask for them."),
+    "ask_city": ("Address", "The new pincode is in another region and we do not know its city: ask which city."),
+    "address_slot_note": ("Address", "Sent after the address is updated, when the customer also asked for a "
+                                     "delivery time: it was not booked, the delivery team will arrange the day."),
     "confirm_address": ("Address", "Read back the new address before saving it."),
     "declined_address": ("Address", "Customer said \"no\" to the address read-back: ask for it again."),
     "success_address": ("Address", "The new address is saved in the system."),
@@ -107,7 +110,7 @@ _ROWS: dict[str, tuple[str, str]] = {
     "confirm_rto": ("Return", "Read back the return to the seller before doing it."),
     "declined_rto": ("Return", "Customer said \"no\" to the return: ask for a delivery day instead."),
     "confirm_not_ordered": ("Return", "Customer says they did not order it: ask once to check with family, "
-                                      "else confirm the return."),
+                                      "then ask yes or no: should we return it to the seller?"),
     "success_rto": ("Return", "The return is recorded in the system."),
     "opt_out_ack": ("STOP", "Customer sent STOP: the last message we ever send them."),
     "reminder": ("STOP", "The single reminder when the customer has not replied."),

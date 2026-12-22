@@ -22,7 +22,9 @@ reply text, so a discount or refund promise cannot be generated. Exported names:
       address). The caller must then not send it; send ``handoff`` instead.
 - ``YES_NO_KEYS``: the only keys that end in a yes/no question. All of them are confirm-backs
   (prefix ``confirm_``) ending in "Correct?" / "सही है?" / "Sahi hai?" / "சரியா?", matching the
-  gold customer's bare "Yes, correct". Every other question in a template is an open (wh-)
+  gold customer's bare "Yes, correct", except ``confirm_not_ordered``, which asks "Do you want us to
+  return this order ...? Please reply yes or no." (R-04b F1: an irreversible return needs an explicit
+  yes; the orchestrator does not accept a bare "ok" for it). Every other question in a template is an open (wh-)
   question, so a stray "yes" can only ever confirm a confirm-back.
 - ``greeting_key(reason_code)``: the greeting for an NDR, chosen from ``reason_code`` only (the
   sandbox ``courier_remark`` is always "Phone switched off..." and must not drive the flow).
@@ -348,6 +350,24 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "hinglish": "Please is address ka ghar ya flat number aur street, paas ke landmark ke saath bhejiye.",
         "ta": "இந்த முகவரியின் வீடு அல்லது ஃப்ளாட் எண், தெரு மற்றும் அருகிலுள்ள அடையாளத்தை அனுப்புங்கள்.",
     },
+    # R-04b F9: the new pincode is in another postal circle and its city is not known to us.
+    "ask_city": {
+        "en": "Which city is this address in?",
+        "hi": "यह पता किस शहर में है?",
+        "hinglish": "Yeh address kis shehar mein hai?",
+        "ta": "இந்த முகவரி எந்த நகரத்தில் உள்ளது?",
+    },
+    # R-04b F10: the address turn also named a delivery time; it was not booked, ops follow up.
+    "address_slot_note": {
+        "en": "The delivery time you asked for has not been booked yet. Our delivery team will contact "
+              "you to arrange the delivery day.",
+        "hi": "आपने जो डिलीवरी का समय बताया, वह अभी बुक नहीं हुआ है। हमारी डिलीवरी टीम डिलीवरी का दिन "
+              "तय करने के लिए आपसे संपर्क करेगी।",
+        "hinglish": "Aapne jo delivery time bataya, woh abhi book nahi hua hai. Hamari delivery team "
+                    "delivery ka din tay karne ke liye aapse sampark karegi.",
+        "ta": "நீங்கள் கேட்ட டெலிவரி நேரம் இன்னும் பதிவு செய்யப்படவில்லை. டெலிவரி தேதியை முடிவு செய்ய "
+              "எங்கள் டெலிவரி குழு உங்களைத் தொடர்பு கொள்ளும்.",
+    },
     # The TMS pincode check failed (a read error): nothing was written, ops follow up.
     "pincode_check_failed": {
         "en": "Sorry, we could not check this pincode right now, so your address has not been changed. "
@@ -432,22 +452,22 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "ta": "சரி, இதைத் திருப்பி அனுப்ப மாட்டோம். எப்போது டெலிவரி செய்யலாம்? {first_date} முதல் "
               "{last_date} வரை ஒரு நாள் (ஞாயிறு தவிர) மற்றும் நேரம் சொல்லுங்கள்: காலை, மதியம் அல்லது மாலை.",
     },
-    # "Not ordered": asked once. A statement first (check with family), then an unconditional
-    # return confirm-back, so "Yes, correct" (insisting) books the RTO and a "no" can only mean
-    # "do not return it". No "if nobody ordered it": a "no" to that would be ambiguous.
+    # "Not ordered": asked once. A statement first (check with family), then one plain yes/no question
+    # about the return (R-04b F1): only an explicit yes ("yes", "haan", "ஆம்", "return it") or the
+    # customer insisting books the RTO; "ok" / "theek hai" re-asks; "no" / "don't return it" declines.
+    # This is the one confirm-back that does not end in "Correct?" (it asks for "yes or no").
     # C-05a: a not_ordered intent received in this confirm state counts as confirm_yes.
     "confirm_not_ordered": {
         "en": "Sorry about this. Sometimes a family member orders from {brand}, so please check with "
-              "them once. Otherwise, we will return it to {brand} and it will not be delivered. "
-              + _CONFIRM["en"],
+              "them once. Do you want us to return this order to the seller, {brand}? Please reply yes or no.",
         "hi": "माफ़ कीजिए। कभी-कभी घर का कोई सदस्य {brand} से ऑर्डर कर देता है, कृपया एक बार उनसे "
-              "पूछ लीजिए। वरना हम इसे {brand} को वापस भेज देंगे और यह डिलीवर नहीं होगा। " + _CONFIRM["hi"],
+              "पूछ लीजिए। क्या हम यह ऑर्डर विक्रेता {brand} को वापस भेज दें? कृपया हाँ या नहीं में जवाब दें।",
         "hinglish": "Sorry. Kabhi kabhi ghar ka koi member {brand} se order kar deta hai, ek baar unse "
-                    "pooch lijiye. Nahi to hum ise {brand} ko wapas bhej denge aur yeh deliver nahi hoga. "
-                    + _CONFIRM["hinglish"],
+                    "pooch lijiye. Kya hum yeh order seller {brand} ko wapas bhej dein? Please haan ya nahi "
+                    "mein jawab dein.",
         "ta": "மன்னிக்கவும். சில நேரம் வீட்டில் வேறு ஒருவர் {brand}-இல் ஆர்டர் செய்திருக்கலாம், "
-              "ஒருமுறை அவர்களிடம் கேட்டுப் பாருங்கள். இல்லையென்றால், இதை {brand}-க்கு திருப்பி "
-              "அனுப்புவோம், டெலிவரி செய்யப்படாது. " + _CONFIRM["ta"],
+              "ஒருமுறை அவர்களிடம் கேட்டுப் பாருங்கள். இந்த ஆர்டரை விற்பனையாளர் {brand}-க்கு திருப்பி "
+              "அனுப்ப வேண்டுமா? ஆம் அல்லது இல்லை என்று பதில் சொல்லுங்கள்.",
     },
     # ------------------------------------------------------------ results (success only on ok)
     "success_reattempt": {

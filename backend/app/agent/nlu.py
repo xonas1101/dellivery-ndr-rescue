@@ -65,6 +65,16 @@ found, in this order):
                       for it; it is never consequential and never counts as unclear.
  12. unclear          nothing above.
 
+R-04b flags on `Understanding`: `keep_parcel` (the customer refuses the return: "don't return it",
+"I'll take it", "wapas mat bhejo"; such a turn is never not_ordered / refuse and adds a reschedule),
+`return_ask` ("return it"), `weak_yes` (a confirm_yes made only of ok-words, not consent to a return),
+`slot_aside` (a day / time named in an address turn) and `city` (expecting="city"). "I ordered it",
+"ordered it for me as a gift", "my son ordered it, he will collect it" are never not_ordered. A
+confirmation that ends in "?" ("correct?", "theek hai?") is unclear. Addresses are parsed from the
+customer's text with leading greetings / honorifics / preambles stripped ("hello sir my address is",
+"I am at", "मेरा पता है", "என் முகவரி"); greetings are neutralised only for intents and dates, so
+"Good Morning Lane" survives. `line1_suspect` flags a line1 the orchestrator must not confirm back.
+
 `expecting="address"` (the orchestrator asked for an address) parses a turn with no other intent
 leniently as an address ("near SBI ATM" -> landmark). It never overrides intents 1-10.
 `expecting="confirm"`: see 10 above.
@@ -145,7 +155,8 @@ def _lexicon(*words: str) -> re.Pattern:
 # Person-directed insults and profanity: always abuse (close politely, no write).
 _INSULT = _lexicon(
     # en
-    "idiot*", "go to hell", "damn you", "bastard*", "moron*", "fools", "you fool*", "fuck*", "f*ck",
+    "idiot*", "go to hell", "damn you", "bastard*", "moron*", "fool*", "you fool*", "bloody fool*",
+    "re:(?<![a-z])you\\s+bloody(?![a-z])", "re:(?<![a-z])bloody\\s+(?:idiot|fool|moron|bastard|loser)[a-z]*(?![a-z])", "fuck*", "f*ck",
     "re:(?<![a-z])f+\\s*off(?![a-z])", "re:(?<![a-z])f\\W*\\*+\\W*off(?![a-z])", "re:(?<![a-z])f\\*+k",
     "wtf", "screw you", "shut up", "get lost", "dumb*", "loser*",
     "cheater*", "cheats", "scoundrel*", "rascal*", "worst company",
@@ -160,7 +171,7 @@ _INSULT = _lexicon(
     "bevkoof", "bewkoof", "bhaad mein jao", "bhad mein jao", "bhaad me jao", "chup kar", "chup raho",
     "dimaag mat khao", "dimag mat khao", "dimaag kharab mat karo", "pareshan mat karo",
     "pareshaan mat karo", "faltu log", "chor ho", "chor hai", "chor log", "chor company",
-    "pagal ho", "paagal ho", "pagal hai kya", "teri maa",
+    "pagal ho", "paagal ho", "pagal hai kya", "teri maa", "murkh", "moorkh",
     # hi
     "साले", "साला", "कुत्ते", "कुत्ता", "re:(?<![ऀ-ॿ])हराम", "re:(?<![ऀ-ॿ])कमीन", "तेरी माँ", "तेरी मां", "बेवकूफ",
     "बेवकूफ़", "मूर्ख", "गधे", "गधा", "नालायक", "दिमाग मत खाओ", "दिमाग़ मत खाओ", "भाड़ में जाओ",
@@ -224,7 +235,7 @@ _NOT_ORDERED = _lexicon(
     "re:(?<![a-z])(?:nobody|no\\s*one|noone|none\\s+of\\s+us)\\s+(?:[a-z]+\\s+){0,4}ordered(?![a-z])",
     "re:(?<![a-z])(?:isn'?t|is\\s+not|ain'?t)\\s+(?:my|our)\\s+order(?![a-z])",
     # I-01: "Who ordered this? Not me", "someone else ordered it" (an order word is required).
-    "re:(?<![a-z])ordered(?![a-z])[^.!?\\n]{0,30}[.!?,]?\\s*(?:it'?s\\s+|it\\s+was\\s+|definitely\\s+)?not\\s+(?:me|us)(?![a-z])",
+    "re:(?<![a-z])(?<!\\bi\\s)(?<!\\bwe\\s)ordered(?![a-z])[^.!?\\n]{0,30}[.!?,]?\\s*(?:it'?s\\s+|it\\s+was\\s+|definitely\\s+)?not\\s+(?:me|us)(?![a-z])",
     "re:(?<![a-z])(?:someone|somebody|some\\s+one)\\s+else\\s+(?:must\\s+have\\s+|has\\s+|might\\s+have\\s+)?ordered(?![a-z])",
     "not ours", "isn't ours", "wrong parcel", "wrong package",
     "re:(?<![a-z])(?:didn'?t|did\\s+not|didnt|never|haven'?t|have\\s+not)\\s+(?:buy|bought|purchase|purchased)(?![a-z])",
@@ -262,6 +273,8 @@ _REFUSE = _lexicon(
     "take it back", "cancel*", "reject*", "refuse*", "return to seller", "return to the seller",
     "return to sender", "return the order", "return the parcel", "return this", "send it back to",
     "re:(?<![a-z])rto(?![a-z])",
+    # R-04b: "I want it returned" (the delivery word "want it" must not make it a re-attempt).
+    "re:(?<![a-z])(?:want|need)\\s+(?:it|this|that|the\\s+[a-z]+)\\s+(?:to\\s+be\\s+)?(?:returned|sent\\s+back|taken\\s+back)(?![a-z])",
     # hinglish
     # "mat bhejo" / "मत भेजो" are left out: "message mat bhejo" is a STOP for C-02's detector.
     "nahi chahiye", "nahin chahiye", "nhi chahiye", "nai chahiye", "nahi chaiye", "wapas le jao", "wapas le jaiye", "wapas bhej do", "vapas le jao", "nahi lena", "nahi leni",
@@ -302,6 +315,67 @@ _NEGATED_DELIVERY = _lexicon(
     "re:(?<![\u0900-\u097F])(?:मत|नहीं|ना)\\s+(?:\\S+\\s+)?(?:आना|आओ|आइए|आइये|भेजो|भेजना|भेजिए|भेजें|लाना)",
     "re:(?<![\u0B80-\u0BFF])(?:வர|அனுப்ப|கொண்டு\\s+வர)\\s*வேண்டா",
 )
+
+# R-04b F1: the customer refuses the RETURN, i.e. keeps the parcel ("don't return it", "I'll take it",
+# "wapas mat bhejo", "वापस मत भेजो", "திருப்பி அனுப்ப வேண்டாம்"). Such a turn is never a refusal or a
+# "yes" to a return question: while one is open it declines it.
+_NEGATED_RETURN = _lexicon(
+    # en
+    "re:(?<![a-z])(?:don'?t|do\\s+not|dont|never|pls\\s+don'?t|please\\s+don'?t|no\\s+need\\s+to|not\\s+to)\\s+"
+    "(?:want\\s+(?:to\\s+|you\\s+to\\s+)?)?(?:return|send\\s+(?:it\\s+|this\\s+|that\\s+|the\\s+[a-z]+\\s+)?back"
+    "|take\\s+(?:it\\s+|this\\s+)?back|rto)(?![a-z])",
+    "re:(?<![a-z])(?:don'?t|do\\s+not|dont)\\s+want\\s+(?:it|this|that|the\\s+[a-z]+)\\s+(?:to\\s+be\\s+)?"
+    "(?:returned|sent\\s+back|taken\\s+back)(?![a-z])",
+    "re:(?<![a-z])(?:no|not\\s+a)\\s+return(?![a-z])",
+    "re:(?<![a-z])(?:i'?ll|i\\s+will|i\\s+would|i'?d|we'?ll|we\\s+will|i\\s+can|i\\s+shall)\\s+(?:still\\s+)?"
+    "(?:take|keep|accept|receive|collect)\\s+(?:it|this|the\\s+(?:parcel|order|package|item))(?![a-z])",
+    "re:(?<![a-z])(?:i|we)\\s+(?:still\\s+)?(?:want|need)\\s+(?:it|this|the\\s+(?:parcel|order|package|item|delivery))"
+    "(?![a-z])(?!\\s+(?:to\\s+be\\s+)?(?:returned|sent\\s+back|back|taken\\s+back|cancell?ed|gone|picked\\s+up))",
+    "re:(?<![a-z])(?:i\\s+want\\s+to|let\\s+me|i'?d\\s+like\\s+to|i\\s+would\\s+like\\s+to)\\s+keep\\s+it(?![a-z])",
+    "re:^\\s*keep\\s+it(?![a-z])",
+    # hinglish
+    "re:(?<![a-z])(?:wapas|vapas|waapas|return)\\s+(?:mat|na|nahi|nahin|mt)\\s+(?:bhejo|bhejiye|bhejna|bhejen|bhejein"
+    "|karo|kariye|karna|kijiye|karein|le\\s+jao|le\\s+jaiye|lejao)(?![a-z])",
+    "re:(?<![a-z])(?:mat|na)\\s+(?:wapas|vapas)\\s+(?:bhejo|bhejna|karo|le\\s+jao)(?![a-z])",
+    "re:(?<![a-z])rakh\\s+(?:lunga|lungi|lenge|loonga|loongi|leta|leti)(?![a-z])",
+    "re:(?<![a-z])(?:main|mai|hum)\\s+(?:hi\\s+)?le\\s+(?:lunga|lungi|lenge|loonga|loongi)(?![a-z])",
+    "re:(?<![a-z])mujhe\\s+(?:yeh\\s+|ye\\s+|woh\\s+)?(?:chahiye|chaiye)(?![a-z])",
+    # hi
+    "re:(?:वापस|रिटर्न)\\s*(?:मत|न|ना|नहीं)(?![ऀ-ॿ])", "re:(?<![ऀ-ॿ])(?:मत|न|ना)\\s+(?:वापस|लौटा)",
+    "re:लौटा(?:ओ|इए|इये|ना|एं)?\\s*(?:मत|नहीं)(?![ऀ-ॿ])", "re:रख\\s*(?:लूंगा|लूँगा|लूंगी|लूँगी|लेंगे)",
+    "re:(?:मैं|हम)\\s+(?:ही\\s+)?ले\\s*(?:लूंगा|लूँगा|लूंगी|लूँगी|लेंगे)", "re:मुझे\\s+(?:यह\\s+|ये\\s+)?चाहिए",
+    # ta
+    "re:திருப்பி\\s*அனுப்ப\\s*(?:வேண்டாம்|வேணாம்|கூடாது)", "re:திருப்பி\\s*அனுப்பாத[஀-௿]*",
+    "re:வாங்கி\\s*க்?\\s*கொள்(?:கிறேன்|வேன்|றேன்)", "re:எனக்கு\\s*(?:இது\\s*)?வேண்டும்",
+)
+# A positive return request ("return it", "wapas bhej do", "திருப்பி அனுப்புங்கள்"): with a return
+# question open, an explicit yes-form for it (R-04b F1). Never counted when _NEGATED_RETURN matches.
+_RETURN_ASK = _lexicon(
+    "return it", "return this", "return the order", "return the parcel", "send it back", "take it back",
+    "re:(?<![a-z])(?:want|need)\\s+(?:it|this|that)\\s+(?:to\\s+be\\s+)?(?:returned|sent\\s+back)(?![a-z])",
+    "re:(?<![a-z])(?:wapas|vapas)\\s+(?:bhej|le\\s+ja)[a-z]*", "re:वापस\\s*(?:भेज|ले\\s*जा)",
+    "re:திருப்பி\\s*அனுப்பு(?:ங்க|ங்கள்|ம்)",
+)
+# R-04b F1: "I ordered it", "my son ordered it, he will collect it", "someone ordered it for me as a
+# gift": the parcel IS wanted, so the turn is never "not ordered" (a delivery or reschedule matter).
+_SELF_ORDERED = _lexicon(
+    "re:(?<![a-z])(?:i|we)\\s+(?:have\\s+|had\\s+|did\\s+|already\\s+|actually\\s+|myself\\s+)?ordered(?![a-z])",
+    "re:(?<![a-z])(?:i|we)\\s+did\\s+order(?![a-z])",
+    "re:(?<![a-z])ordered\\s+(?:it\\s+|this\\s+|that\\s+)?for\\s+(?:me|us)(?![a-z])",
+    "re:(?<![a-z])(?:as\\s+a|it'?s\\s+a|is\\s+a)\\s+gift(?![a-z])",
+    "re:(?<![a-z])maine\\s+(?:hi\\s+)?order\\s+(?:kiya|kia|kari|ki)(?![a-z])",
+    "re:मैंने\\s+(?:ही\\s+)?(?:ऑर्डर|आर्डर)\\s+(?:किया|की)(?!\\s*(?:नहीं|नही))",
+)
+_FAMILY_ORDERED = re.compile(
+    r"(?<![a-z])(?:my|our)\s+(?:wife|husband|son|daughter|brother|sister|mother|father|mom|mum|dad|family|friend|"
+    r"roommate|flatmate|kid|child|parents?|uncle|aunt|cousin|neighbou?r)\s+(?:has\s+|had\s+|must\s+have\s+|"
+    r"might\s+have\s+|may\s+have\s+)?ordered(?![a-z])"
+    r"|(?<![a-z])(?:beta|beti|bete|biwi|wife|pati|husband|bhai|behen|mummy|papa)\s+ne\s+(?:order|mangaya|mangwaya)"
+    r"|(?:बेटे|बेटी|पत्नी|पति|भाई|बहन|मम्मी|पापा)\s+ने\s+(?:ऑर्डर|मंगवाया|मंगाया)")
+_WILL_COLLECT = re.compile(
+    r"(?<![a-z])(?:will|'ll|can|is\s+going\s+to)\s+(?:collect|take|receive|accept|pick)(?![a-z])"
+    r"|(?<![a-z])(?:collect|receive|deliver)(?![a-z])"
+    r"|(?<![a-z])(?:le\s+lega|le\s+legi|lega|legi|le\s+lenge|rakh\s+lega)(?![a-z])|ले\s*(?:लेगा|लेगी|लेंगे)")
 
 _PREPAID_STRONG = _lexicon(
     "upi", "prepaid", "pre-paid", "pre paid", "gpay", "g pay", "google pay", "phonepe", "phone pe",
@@ -470,6 +544,39 @@ def _phrase_kinds(lowered: str) -> list[str]:
     return kinds
 
 
+# R-04b F1: acknowledgements, not an explicit yes. Never enough to consent to an irreversible return.
+_OK_ONLY = frozenset(_phrases("""
+ok|okay|okey|okk|k|kk|okie|okies|fine|alright|all right|cool|great|perfect|very good|all good|is good|
+see you|see you then|see you there|see ya|works|that works|works fine|works for me|
+theek hai|thik hai|theek|thik|theek h|thik h|theek he|thik he|thik hai ji|accha|acha|achha|chalega|
+ठीक है|ठीक|ठीक हे|ओके|चलेगा|சரி|சரிங்க|ஓகே|ஓக்கே|sari|seri
+"""))
+
+
+def _yes_phrases(lowered: str) -> list[tuple[str, ...]]:
+    """The yes phrases of a message, in order (same tokenising as _phrase_kinds). A thumbs-up or a
+    check mark is an explicit yes here; the OK hand is an "ok"."""
+    text = _EMOJI_YES.sub(lambda m: " ok " if m.group() == "\U0001F44C" else " yes ", lowered)
+    tokens = [next((word for pattern, word in _STRETCHED if pattern.match(token)), token)
+              for token in _TOKEN.findall(text)]
+    found, i = [], 0
+    while i < len(tokens):
+        for phrase, kind in _CONFIRM_TABLE:
+            if tuple(tokens[i:i + len(phrase)]) == phrase:
+                if kind == "yes":
+                    found.append(phrase)
+                i += len(phrase)
+                break
+        else:
+            i += 1
+    return found
+
+
+def _weak_yes(lowered: str) -> bool:
+    phrases = _yes_phrases(lowered)
+    return bool(phrases) and all(p in _OK_ONLY for p in phrases)
+
+
 def _leading_yes(kinds: list[str]) -> bool:
     """The first word that is not a filler is a yes ("Yes, but...", "bhai haan ...")."""
     return next((k for k in kinds if k != "filler"), None) == "yes"
@@ -540,6 +647,54 @@ _LEADING_GREETING = re.compile(
     r"^\s*(?:hi+|hello|helo|hey|namaste|namaskar|vanakkam|नमस्ते|नमस्कार|வணக்கம்)"
     r"(?:\s+(?:there|sir|madam|mam|ji|jee|bhaiya|bhai|team))?\s*[,.!]+\s*|^\s*(?:sir|madam|ji|bhaiya)\s*[,.!]+\s*",
     re.I)
+
+# R-04b F2/F3: everything a customer puts before the address itself. Stripped repeatedly from the
+# START of the address text and of each part, never from the middle ("Flat 4, Good Morning Lane" keeps
+# its street name). A greeting or honorific is dropped only when punctuation, another greeting /
+# honorific or a preamble follows it ("Good Day Apartments" stays; "hello sir my address is" goes).
+_W_END = r"(?![a-z0-9'\u0900-\u097F\u0B80-\u0BFF])"
+_LEAD_GREETING = (r"(?:hi+|hello+|helo|hey|namaste|namaskar|vanakkam|suprabhat|shubh\s+prabhat"
+                  r"|good\s+(?:morning|mrng|mornin|afternoon|evening|evng|night|nite|day)"
+                  r"|नमस्ते|नमस्कार|सुप्रभात|शुभ\s*(?:प्रभात|संध्या|दिन)|(?:காலை\s*|மாலை\s*)?வணக்கம்)")
+_LEAD_HONORIFIC = (r"(?:sir\s*ji|sir|madam|mam|ma'?am|ji|jee|bhaiya|bhaiyya|bhai|boss|team|there|dear"
+                   r"|सर|जी|भैया|भाई|சார்|மேடம்)")
+_LEAD_PREAMBLE = (
+    r"(?:(?:the\s+)?(?:address|pata)\s+(?:is\s+|hai\s+)?(?:wrong|incorrect|galat|not\s+correct)(?:\s+hai)?"
+    r"|(?:the\s+)?address\s+(?:you\s+have|on\s+file|you\s+have\s+got|in\s+your\s+system)\s+(?:is\s+)?"
+    r"(?:wrong|incorrect|old|not\s+correct)"
+    r"|(?:the\s+)?(?:correct|right|new|actual)\s+(?:one|address)\s*(?:is)?"
+    r"|my\s+(?:new\s+|correct\s+|full\s+|actual\s+|right\s+|complete\s+)?(?:address|addr)\s*(?:is)?"
+    r"|(?:the\s+)?(?:full\s+|complete\s+)?address\s*(?:is)?"
+    r"|(?:i\s+am|i'?m|i\s+stay|i\s+live|we\s+are|we'?re|we\s+stay|we\s+live)\s+(?:at|in)"
+    r"|(?:please\s+|pls\s+|plz\s+|kindly\s+)?(?:deliver|send|bring)\s+(?:it\s+|the\s+(?:parcel|order|package)\s+)?(?:to|at)"
+    r"|(?:mera|meraa|hamara|humara)\s+(?:naya\s+|sahi\s+|pura\s+|poora\s+)?(?:address|pata)\s*(?:hai|he|is|h)?"
+    r"|(?:naya|sahi|pura|poora)\s+(?:address|pata)\s*(?:hai|he|is|h)?"
+    r"|(?:मेरा|हमारा|नया|सही)\s+(?:नया\s+|सही\s+|पूरा\s+)?पता\s*(?:है)?|पता\s*(?:है)?"
+    r"|(?:என்|எங்கள்|எனது)\s*(?:புதிய\s*|சரியான\s*)?முகவரி\s*(?:ஆகும்)?|முகவரி"
+    r"|it\s+is|it'?s|its|this\s+is|here\s+is|here\s+it\s+is|actually|sorry|so|and|also|please|pls|plz|kindly"
+    r"|(?:yes|yeah|ok|okay|haan|han)(?=\s*[,.!]))")
+_LEAD_SEP = r"\s*[:,.!;\-]*\s*"
+_LEAD_PUNCT = r"\s*[:,.!;]+\s*"  # not "-": "Hi-Tech City" keeps its name
+_LEAD_STRIP = re.compile(
+    rf"^\s*(?:{_LEAD_GREETING}{_W_END}(?:{_LEAD_PUNCT}|\s*$|\s+(?=(?:{_LEAD_HONORIFIC}|{_LEAD_GREETING}|{_LEAD_PREAMBLE}){_W_END}))"
+    rf"|{_LEAD_HONORIFIC}{_W_END}(?:{_LEAD_PUNCT}|\s+(?=(?:{_LEAD_HONORIFIC}|{_LEAD_GREETING}|{_LEAD_PREAMBLE}){_W_END}))"
+    rf"|{_LEAD_PREAMBLE}{_W_END}{_LEAD_SEP})",
+    re.I)
+
+
+def _strip_lead(text: str) -> str:
+    """Drop leading greetings, honorifics, fillers and address preambles (see _LEAD_STRIP)."""
+    for _ in range(12):
+        trimmed = _LEAD_STRIP.sub("", text, count=1)
+        if trimmed == text:
+            break
+        text = trimmed
+    return text
+
+
+# Parts that are a contact instruction, not an address ("and call me on <phone>").
+_CONTACT_PART = re.compile(r"^(?:and\s+|also\s+|please\s+)*(?:call|phone|ring|contact|whatsapp|message|msg)"
+                           r"(?:\s+(?:me|us|him|her))?(?:\s+(?:on|at))?(?:\s+(?:this|my)\s+(?:number|no))?\s*$", re.I)
 _LANDMARK_PREFIX = re.compile(
     r"^(?:landmark|near(?:by)?|nr\.?|close\s+to|next\s+to|beside)(?![a-z])\s*(?:is\b)?\s*[:\-]?\s*(.+)$", re.I)
 _LANDMARK_KEEP_PREFIX = re.compile(r"^(?:opp(?:osite)?\.?|behind|in\s+front\s+of)\s+.+$", re.I)
@@ -644,9 +799,27 @@ def _schedule_only(part: str, now: datetime | None) -> bool:
     return bool(found.dates or found.slots)
 
 
-def _parse_address(text: str, lenient: bool, now: datetime | None = None) -> AddressInfo:
-    """Address fields from one turn. `text` is NFC, original case, phones removed. With `now`, a
-    part that only names a day or time is left out of the address (C-05b)."""
+def _drop_abuse(part: str) -> str:
+    """R-04b F5 backstop: insult and complaint words are never part of an address. A part without a
+    digit that holds one is dropped whole ("stupid courier"); otherwise the words (and a "you" right
+    before them) are cut out ("Flat 9 Lake View you idiots" -> "Flat 9 Lake View")."""
+    lowered = part.lower()
+    spans = [(m.start(), m.end()) for rx in (_INSULT, _COMPLAINT) for m in rx.finditer(lowered) if m.group().strip()]
+    if not spans:
+        return part
+    if not re.search(r"\d", part):
+        return ""
+    for s, e in sorted(spans, reverse=True):
+        m = re.search(r"(?:(?<![a-z])(?:you|u|ur|your|tum|aap)\s+)?$", lowered[:s])
+        s = m.start() if m else s
+        part, lowered = part[:s] + " " + part[e:], lowered[:s] + " " + lowered[e:]
+    return _clean_part(" ".join(part.split()))
+
+
+def _parse_address_parts(text: str, lenient: bool, now: datetime | None = None) -> tuple[AddressInfo, list[str]]:
+    """Address fields from one turn, plus the parts left out because they only name a day or time
+    (R-04b F10: "Flat 9 Lake View 411045 deliver tomorrow morning"). `text` is NFC, original case
+    (never greeting-neutralised: "Good Morning Lane" is a street), phones removed."""
     candidates = _pincode_candidates(text)
     pincode = candidates[-1][2] if candidates and _is_valid_pincode(candidates[-1][2]) else None
     invalid = tuple(dict.fromkeys(d for _, _, d in candidates if not _is_valid_pincode(d)))
@@ -655,22 +828,23 @@ def _parse_address(text: str, lenient: bool, now: datetime | None = None) -> Add
     for start, end, _ in reversed(candidates):
         stripped = stripped[:start] + "," + stripped[end:]
     stripped = _ABBREVIATION_DOT.sub(r"\1", stripped)
-    body = stripped[_address_start(stripped):]
-    while (trimmed := _LEADING_GREETING.sub("", body, count=1)) != body:
-        body = trimmed
-    body = _LEADING_FILLER.sub("", body, count=1)
+    body = _strip_lead(stripped[_address_start(stripped):])
 
     raw_parts = []
     for raw in _PART_SPLIT.split(body):
-        part = _clean_part(raw)
+        part = _clean_part(_strip_lead(_clean_part(raw)))
         if m := _LANDMARK_INFIX.match(part):  # "Shivaji Colony landmark SBI ATM"
             raw_parts += [_clean_part(m.group(1)), _clean_part(m.group(2))]
         else:
             raw_parts.append(part)
 
-    line_parts, landmark = [], None
+    line_parts, landmark, schedule = [], None, []
     for part in raw_parts:
-        if not part or _PART_FILLER.match(part) or _schedule_only(part, now):
+        part = _drop_abuse(part)
+        if not part or _PART_FILLER.match(part) or _CONTACT_PART.match(part):
+            continue
+        if _schedule_only(part, now):
+            schedule.append(part)
             continue
         if _ADDRESS_PROBLEM.search(part) and not re.search(r"\d", part):
             continue  # "Address galat hai" describes the address; it is not part of it
@@ -686,7 +860,96 @@ def _parse_address(text: str, lenient: bool, now: datetime | None = None) -> Add
     lowered = " ".join(line_parts).lower()
     has_substance = bool(re.search(r"\d", lowered)) or bool(_ADDRESS_UNIT.search(lowered))
     line1 = ", ".join(line_parts) if line_parts and (has_substance or lenient) else None
-    return AddressInfo(line1=line1, landmark=landmark, pincode=pincode, invalid_pincodes=invalid)
+    return AddressInfo(line1=line1, landmark=landmark, pincode=pincode, invalid_pincodes=invalid), schedule
+
+
+def _parse_address(text: str, lenient: bool, now: datetime | None = None) -> AddressInfo:
+    """Address fields from one turn (see _parse_address_parts)."""
+    return _parse_address_parts(text, lenient, now)[0]
+
+
+# R-04b F2: a line1 that cannot be an address line. The orchestrator asks for the line again instead
+# of confirming it back: it starts with a yes/no or a conjunction ("yes but the flat is 9B"), holds an
+# insult or complaint, is a fragment correcting one part ("the flat is 9B"), or is only filler.
+_LINE1_BAD_START = re.compile(
+    r"^\s*(?:yes|yeah|yep|yup|ya|ok|okay|haan|han|haa|ha|ji|no|nope|nah|nahi|nahin|but|par|lekin|magar|and|aur|"
+    r"correct|right|sahi|theek|thik|wait|sorry|हाँ|हां|नहीं|लेकिन|मगर|पर|और|ஆம்|ஆமா|ஆமாம்|இல்லை|ஆனால்|சரி)"
+    r"(?![a-z0-9'\u0900-\u097F\u0B80-\u0BFF])", re.I)
+_LINE1_FRAGMENT = re.compile(
+    r"^\s*(?:the\s+|my\s+)?(?:flat|house|door|plot|building|apartment|street|lane|road|floor|block|pincode|pin|landmark"
+    r"|area|colony|society)\s+(?:no\.?\s+|number\s+|name\s+)?(?:is|was|should\s+be|hai|will\s+be)(?![a-z])", re.I)
+_LINE1_FILLER_WORDS = frozenset(
+    "i am at im i'm stay live my address is the please deliver to send it hello hi hey sir madam ji bhaiya "
+    "here this that correct new full actually mera pata hai a an in on of".split())
+
+
+def line1_suspect(line1: str | None) -> bool:
+    """True when `line1` must not be confirmed back (see _LINE1_BAD_START, _LINE1_FRAGMENT)."""
+    if not line1:
+        return False
+    lowered = _nfc(line1).lower()
+    if _LINE1_BAD_START.match(lowered) or _LINE1_FRAGMENT.match(lowered):
+        return True
+    if _INSULT.search(lowered) or _COMPLAINT.search(lowered):
+        return True
+    words = re.findall(r"[a-z0-9']+|[\u0900-\u097F]+|[\u0B80-\u0BFF]+", lowered)
+    return not re.search(r"\d", lowered) and bool(words) and all(w in _LINE1_FILLER_WORDS for w in words)
+
+
+# R-04b F9: the city of a pincode, from its 3-digit sorting district, for the major cities only. Used
+# when the new pincode is in another postal circle than the shipment's (whose city the TMS would
+# otherwise keep). Unknown prefixes are asked about ("Which city is this address in?").
+_PIN_CITY = {
+    "110": "Delhi", "400": "Mumbai", "411": "Pune", "560": "Bengaluru", "600": "Chennai", "500": "Hyderabad",
+    "700": "Kolkata", "380": "Ahmedabad", "302": "Jaipur", "226": "Lucknow", "208": "Kanpur", "122": "Gurugram",
+    "641": "Coimbatore", "800": "Patna", "682": "Kochi", "695": "Thiruvananthapuram", "440": "Nagpur",
+    "452": "Indore", "462": "Bhopal", "395": "Surat", "390": "Vadodara", "160": "Chandigarh", "141": "Ludhiana",
+    "143": "Amritsar", "248": "Dehradun", "751": "Bhubaneswar", "781": "Guwahati", "834": "Ranchi",
+    "530": "Visakhapatnam", "520": "Vijayawada", "625": "Madurai", "620": "Tiruchirappalli", "570": "Mysuru",
+    "575": "Mangaluru", "211": "Prayagraj", "221": "Varanasi", "282": "Agra", "250": "Meerut", "492": "Raipur",
+    "180": "Jammu", "190": "Srinagar", "313": "Udaipur", "342": "Jodhpur", "360": "Rajkot", "422": "Nashik",
+}
+_CITY_ALIASES = {"bangalore": "Bengaluru", "bombay": "Mumbai", "madras": "Chennai", "calcutta": "Kolkata",
+                 "gurgaon": "Gurugram", "new delhi": "Delhi", "cochin": "Kochi", "mysore": "Mysuru",
+                 "trivandrum": "Thiruvananthapuram", "allahabad": "Prayagraj", "banaras": "Varanasi"}
+_CITY_NAMES = re.compile(
+    r"(?<![a-z])(" + "|".join(sorted({re.escape(c.lower()) for c in _PIN_CITY.values()} | set(map(re.escape, _CITY_ALIASES)),
+                                     key=len, reverse=True)) + r")(?![a-z])")
+
+
+def city_for_pincode(pincode: str | None) -> str | None:
+    """The major city of a 6-digit pincode's sorting district, or None when not in the table."""
+    return _PIN_CITY.get(pincode[:3]) if pincode and len(pincode) == 6 else None
+
+
+def city_in_text(text: str | None) -> str | None:
+    """A major city named in an address line ("12 Park Street, Kolkata"), canonical spelling."""
+    m = _CITY_NAMES.search((text or "").lower())
+    if not m:
+        return None
+    name = m.group(1)
+    return _CITY_ALIASES.get(name) or next(c for c in _PIN_CITY.values() if c.lower() == name)
+
+
+# R-04b F9: a city name given after "Which city is this address in?".
+_CITY_LEAD = re.compile(r"^\s*(?:(?:the\s+)?city\s+(?:is|name\s+is)|it\s+is|it'?s|its|in|shehar|shahar|शहर|நகரம்)"
+                        r"(?![a-z\u0900-\u097F\u0B80-\u0BFF])\s*[:,\-]?\s*", re.I)
+_CITY_TAIL = re.compile(r"\s*(?:city|shehar|hai|है|शहर|நகரம்|நகர்)?\s*[.!]*\s*$", re.I)
+_CITY_SHAPE = re.compile(r"^[A-Za-z\u0900-\u097F\u0B80-\u0BFF][A-Za-z\u0900-\u097F\u0B80-\u0BFF .'\-]{1,39}$")
+
+
+def city_from(text: str) -> str | None:
+    """A plausible city name from a short reply ("Kolkata", "city is Pune", "कोलकाता"), else None.
+    Letters only, at most 4 words, no insult, not a yes/no."""
+    raw = _strip_lead(_nfc((text or "")[:80]).strip())
+    raw = _CITY_TAIL.sub("", _CITY_LEAD.sub("", raw)).strip(" ,.-")
+    if not raw or not _CITY_SHAPE.match(raw) or len(raw.split()) > 4:
+        return None
+    lowered = raw.lower()
+    if (_INSULT.search(lowered) or _COMPLAINT.search(lowered) or _bare_confirmation(lowered) is not None
+            or _LINE1_BAD_START.match(lowered) or _ADDRESS_UNIT.search(lowered) or _OPENER.search(lowered)):
+        return None
+    return " ".join(raw.split())
 
 
 def _has_address_signal(text: str, lowered: str) -> bool:
@@ -725,6 +988,16 @@ class Understanding:
     address: AddressInfo | None  # set when the turn had an address signal (or expecting="address")
     leading_yes: bool = False  # the first non-filler word is a yes ("Yes, but ...", "haan, kal")
     address_note: bool = False  # a floor / unit note read as part of a re-attempt request, not an address
+    # R-04b F1: the customer refuses the return / keeps the parcel ("don't return it", "I'll take it").
+    keep_parcel: bool = False
+    # R-04b F1: a positive return request ("return it", "wapas bhej do"), never with keep_parcel.
+    return_ask: bool = False
+    # R-04b F1: confirm_yes made only of ok-words ("ok", "theek hai", "சரி"): not consent to a return.
+    weak_yes: bool = False
+    # R-04b F10: a day / time given in an address turn ("... 411045 deliver tomorrow morning").
+    slot_aside: SlotRequest | None = None
+    # R-04b F9: the city named after "Which city is this address in?" (expecting="city").
+    city: str | None = None
 
 
 # ---------------------------------------------------------------- negation scope for dates
@@ -890,6 +1163,9 @@ def _expect_confirm(lowered: str, slot: SlotRequest | None, pending, now: dateti
     return slot.date in (None, p_date) and slot.slot in (None, p_slot)
 
 
+_QUESTION_START = re.compile(r"^\s*(?:is\s+(?:that|it|this)|are\s+you\s+sure|kya|क्या)(?![a-z])")
+
+
 def understand(
     text: str,
     now: datetime,
@@ -909,24 +1185,32 @@ def understand(
     "COD_NOT_READY" lets "online kar dunga" count as prepaid. `stop_detector`: C-02's STOP
     detector (`safety.guard.is_stop`); without it STOP is never reported. Its exceptions propagate.
     """
-    original = _nfc((text or "")[:MAX_CHARS]).replace("’", "'")  # curly apostrophe
-    lang = detect_language(original, lang_context)
-    original = _neutral_greetings(original)
+    raw = _nfc((text or "")[:MAX_CHARS]).replace("’", "'")  # curly apostrophe
+    lang = detect_language(raw, lang_context)
+    # R-04b F3: greetings are neutralised only in the copy used for intents and dates ("Good morning"
+    # is not a slot). Addresses are parsed from the customer's own text: "Good Morning Lane" is a street.
+    original = _neutral_greetings(raw)
     lowered = original.lower()
-    no_phone = _PHONE.sub(" , ", original)
+    no_phone = _PHONE.sub(" , ", raw)
     no_phone_lower = no_phone.lower()
 
     found: list[str] = []
-    if stop_detector is not None and stop_detector(original):
+    if stop_detector is not None and stop_detector(raw):
         found.append(STOP)
     if _DISCOUNT.search(lowered):
         found.append(DISCOUNT)
-    if _NOT_ORDERED.search(lowered):
+    # R-04b F1: "don't return it" / "I'll take it" keeps the parcel; "I ordered it", "ordered it for me
+    # as a gift", "my son ordered it, he will collect it" say it was ordered. Neither is "not ordered".
+    keep_parcel = bool(_NEGATED_RETURN.search(lowered))
+    return_ask = bool(_RETURN_ASK.search(lowered)) and not keep_parcel
+    self_ordered = bool(_SELF_ORDERED.search(lowered)) or (
+        bool(_FAMILY_ORDERED.search(lowered)) and bool(_WILL_COLLECT.search(lowered)))
+    if _NOT_ORDERED.search(lowered) and not keep_parcel and not self_ordered:
         found.append(NOT_ORDERED)
 
-    address = None
+    address, schedule_parts = None, []
     if _has_address_signal(no_phone, no_phone_lower):
-        address = _parse_address(no_phone, lenient=False, now=now)
+        address, schedule_parts = _parse_address_parts(no_phone, lenient=False, now=now)
     delivery_verb = bool(_WANT_DELIVERY.search(lowered)) and not _NEGATED_DELIVERY.search(lowered)
     address_note = False
     if address is not None and _weak_address(no_phone, no_phone_lower):
@@ -941,6 +1225,11 @@ def understand(
         slot, undated = trial, trial_undated
     else:
         slot, undated = (None, lowered) if is_address_turn else _slot_request(lowered, now)
+    slot_aside = None
+    if is_address_turn and schedule_parts:
+        aside = _slot_request(_neutral_greetings(", ".join(schedule_parts)).lower(), now)[0]
+        if not aside.ambiguous and (aside.date is not None or aside.slot is not None):
+            slot_aside = aside
     strong_slot = slot is not None and slot.slot is not None
     off_topic_marker = bool(_OFF_TOPIC.search(lowered))
     strong_reschedule = strong_slot or (slot is not None and slot.date is not None and delivery_verb)
@@ -949,13 +1238,16 @@ def understand(
         found.append(ADDRESS)
     if _prepaid(lowered, reason_code):
         found.append(PREPAID)
-    refuse_words = bool(_REFUSE.search(_CHARGE_REFUSAL.sub(" ", undated)))
+    refuse_words = bool(_REFUSE.search(_CHARGE_REFUSAL.sub(" ", undated))) and not keep_parcel
     has_date_or_slot = slot is not None and (slot.date is not None or slot.slot is not None)
     if ADDRESS not in found:
         if has_date_or_slot and not (off_topic_marker and not strong_reschedule):
             found.append(RESCHEDULE)
         elif not has_date_or_slot and delivery_verb and not refuse_words and not off_topic_marker:
             found.append(RESCHEDULE)
+        elif (keep_parcel or (self_ordered and _WILL_COLLECT.search(lowered))) and PREPAID not in found \
+                and not off_topic_marker:
+            found.append(RESCHEDULE)  # the parcel is wanted: a delivery day is what is missing
     if refuse_words and not has_date_or_slot:
         found.append(REFUSE)
     if off_topic_marker and RESCHEDULE not in found:
@@ -973,14 +1265,19 @@ def understand(
     if injection:
         found = [i for i in found if i not in CONSEQUENTIAL and i != OFF_TOPIC] + [OFF_TOPIC]
         address = None
+        keep_parcel = return_ask = False
 
+    # R-04b F6: "is that correct?", "correct?", "ok?", "theek hai?" ask; they never confirm.
+    question = bool(re.search(r"\?\s*$", original.strip()) or _QUESTION_START.match(lowered))
     leading_yes = _leading_yes(_phrase_kinds(lowered))
-    if (expecting == "confirm" and not injection and set(found) <= {RESCHEDULE}
-            and _expect_confirm(confirm_text, slot, pending, now)):
+    if (expecting == "confirm" and not injection and not question and set(found) <= {RESCHEDULE}
+            and not keep_parcel and _expect_confirm(confirm_text, slot, pending, now)):
         found = [CONFIRM_YES]
     if not found:
         bare = _bare_confirmation(confirm_text)
-        if bare == "yes":
+        if bare is not None and question:
+            pass  # unclear: the open confirm-back is asked again
+        elif bare == "yes":
             found.append(CONFIRM_YES)
         elif bare == "no":
             found.append(CONFIRM_NO)
@@ -990,6 +1287,11 @@ def understand(
             if not lenient.is_empty:
                 address, slot = lenient, None
                 found.append(ADDRESS)
+    city = None
+    if expecting == "city" and not injection and set(found) <= {OPENER, ADDRESS} and not (address and address.mentions_pincode):
+        city = city_from(raw)
+        if city:
+            found, address, slot = [ADDRESS], AddressInfo(), None
     if not found and _OPENER.search(lowered):
         found.append(OPENER)
 
@@ -1002,4 +1304,9 @@ def understand(
         address=address if ADDRESS in found else None,
         leading_yes=leading_yes,
         address_note=address_note and RESCHEDULE in found,
+        keep_parcel=keep_parcel,
+        return_ask=return_ask,
+        weak_yes=bool(found) and found[0] == CONFIRM_YES and _weak_yes(confirm_text),
+        slot_aside=slot_aside if ADDRESS in found else None,
+        city=city,
     )

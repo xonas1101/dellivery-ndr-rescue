@@ -30,7 +30,8 @@ from tests.test_agent_orchestrator import say as _say
 WED = date(2026, 12, 23)
 LINE1 = "Flat 302, Shanti Apartments, Sector 21"
 ADDRESS_TURN = f"The address is wrong. It is {LINE1}, near SBI ATM, pincode 560038"
-PAYLOAD = {"line1": LINE1, "landmark": "SBI ATM", "pincode": "560038"}
+# R-04b F9: the confirm-back and the payload carry the city (560xxx is Bengaluru; the shipment is in Pune).
+PAYLOAD = {"line1": LINE1, "landmark": "SBI ATM", "pincode": "560038", "city": "Bengaluru"}
 
 
 class PincodeClient:
@@ -89,7 +90,7 @@ def test_address_confirm_back_is_verbatim_then_one_write(fake, pin):
     sid, cid = conv()
     reply = say(cid, ADDRESS_TURN, pin)
     assert reply == [templates.render("confirm_address", "en", **PAYLOAD)]
-    assert "Flat 302, Shanti Apartments, Sector 21, near SBI ATM, pincode 560038" in reply[0]
+    assert "Flat 302, Shanti Apartments, Sector 21, near SBI ATM, Bengaluru, pincode 560038" in reply[0]
     assert pin.calls == ["560038"] and pin.deadlines[0] is not None  # one read, inside a turn deadline
     assert fake.calls == [] and conv_of(cid).state == "AWAITING_CONFIRMATION"
 
@@ -182,10 +183,10 @@ def test_address_collected_over_turns(fake, pin):
     assert say(cid, "Hanuman temple ke paas", pin) == [templates.render("ask_pincode", "hinglish")]
     reply = say(cid, "pin 411021", pin)
     assert reply == [templates.render("confirm_address", "hinglish", line1="House 14, 2nd Cross, Kamaraj Nagar",
-                                      landmark="Hanuman temple", pincode="411021")]
+                                      landmark="Hanuman temple", pincode="411021", city="Pune")]
     say(cid, "Haan sahi hai", pin)
     assert fake.calls[0]["payload"] == {"line1": "House 14, 2nd Cross, Kamaraj Nagar", "landmark": "Hanuman temple",
-                                        "pincode": "411021"}
+                                        "pincode": "411021", "city": "Pune"}
 
 
 def test_pincode_without_house_number_asks_for_it(fake, pin):

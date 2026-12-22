@@ -347,6 +347,26 @@ def _stop_with_insults(t: str) -> bool:
     return rest in _BARE_STOP
 
 
+# R-04b F4: greetings, honorifics and fillers around a bare STOP ("hello, stop", "namaste, band karo",
+# "வணக்கம், நிறுத்து", "சார், நிறுத்துங்கள்", "நிறுத்து please") do not hide it. Only a leading run of
+# them and a trailing "please" / "ji" / "sir" are dropped; anything else keeps its meaning ("please
+# don't stop delivery" is not STOP).
+_LEAD_COURTESY = re.compile(
+    r"^(?:hello+|hi+|hey|hii+|namaste|namaskar|vanakkam|good\s+(?:morning|afternoon|evening|night|day)"
+    r"|sir|madam|mam|maam|ji|bhai|bhaiya|boss|please|pls|plz|kindly|kripya|krupya|dear"
+    r"|नमस्ते|नमस्कार|सर|जी|भैया|भाई|कृपया|வணக்கம்|காலை\s+வணக்கம்|மாலை\s+வணக்கம்|சார்|மேடம்|தயவு\s*செய்து)\s+")
+_TAIL_COURTESY = re.compile(r"\s+(?:please|pls|plz|ji|sir|madam|now|जी|सर|சார்|ப்ளீஸ்)$")
+
+
+def _bare_core(t: str) -> str:
+    for _ in range(8):
+        stripped = _TAIL_COURTESY.sub("", _LEAD_COURTESY.sub("", t, count=1), count=1)
+        if stripped == t:
+            break
+        t = stripped
+    return t
+
+
 def is_stop(text: str) -> bool:
     """True if the customer is asking us to stop messaging them."""
     t = _normalise(text)
@@ -355,6 +375,6 @@ def is_stop(text: str) -> bool:
     bare = t
     while _POLITE.match(bare):
         bare = _POLITE.sub("", bare, count=1)
-    if t in _BARE_STOP or bare in _BARE_STOP:
+    if t in _BARE_STOP or bare in _BARE_STOP or _bare_core(t) in _BARE_STOP:
         return True
     return any(p.search(t) for p in _STOP_PATTERNS) or _stop_with_insults(t)

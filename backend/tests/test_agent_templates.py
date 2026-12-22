@@ -218,6 +218,13 @@ YES_NO_MARKERS = {
 }
 
 
+# R-04b F1: the not-ordered question asks about the return itself and asks for a yes or a no.
+NOT_ORDERED_END = {"en": "Please reply yes or no.", "hi": "कृपया हाँ या नहीं में जवाब दें।",
+                   "hinglish": "Please haan ya nahi mein jawab dein.", "ta": "ஆம் அல்லது இல்லை என்று பதில் சொல்லுங்கள்."}
+RETURN_QUESTION = {"en": "Do you want us to return this order to the seller", "hi": "क्या हम यह ऑर्डर विक्रेता",
+                   "hinglish": "Kya hum yeh order seller", "ta": "திருப்பி அனுப்ப வேண்டுமா?"}
+
+
 def questions(text):
     return [s.strip() for s in re.split(r"(?<=[.!?।])\s+|\n", text) if s.strip().endswith("?")]
 
@@ -233,6 +240,10 @@ def test_yes_no_keys_are_exactly_the_confirm_backs():
 def test_only_confirm_backs_ask_a_yes_no_question(key, lang):
     text = rendered(key, lang)
     qs = questions(text)
+    if key == "confirm_not_ordered":  # R-04b F1: one plain yes/no question about the return
+        assert text.endswith(NOT_ORDERED_END[lang]) and RETURN_QUESTION[lang] in qs[-1], (lang, text)
+        assert text.count("?") == 1, (key, lang, text)
+        return
     if key in T.YES_NO_KEYS:
         assert text.endswith(CONFIRM_QUESTION[lang]), (key, lang, text)
         assert text.count("?") == 1, (key, lang, text)
@@ -246,7 +257,7 @@ def test_only_confirm_backs_ask_a_yes_no_question(key, lang):
 def test_not_ordered_ask_once_is_a_return_confirm_back():
     # Gold: "I never ordered this" -> agent asks once -> "Yes, correct" -> RTO.
     en = rendered("confirm_not_ordered", "en")
-    assert "return" in en and en.endswith("Correct?")
+    assert "return" in en and en.endswith("Please reply yes or no.")
 
 
 # ---------------------------------------------------------------- greetings (F9, reason_code only)
@@ -364,30 +375,23 @@ def test_no_network_or_db_imports():
 
 @pytest.mark.parametrize("lang", sorted(LANGUAGES))
 def test_r03_not_ordered_confirm_back_is_unconditional(lang):
-    # First a statement (check with family), then an unconditional return confirm-back: no
-    # "if nobody ordered it", so a "no" can only mean "do not return it".
+    # First a statement (check with family), then one unconditional yes/no question about the return:
+    # no "if nobody ordered it", so a "no" can only mean "do not return it".
     text = rendered("confirm_not_ordered", lang)
     assert not re.search(r"\bif\b|\bagar\b|अगर|என்றால்", text, re.I), (lang, text)
-    assert text.count("?") == 1 and text.endswith(CONFIRM_QUESTION[lang])
-    statement = re.split(r"[.।]\s+", text)[-2]  # the sentence right before the confirm question
-    assert SAMPLE["brand"] in statement, (lang, statement)
+    assert text.count("?") == 1 and text.endswith(NOT_ORDERED_END[lang])
+    question = questions(text)[-1]
+    assert SAMPLE["brand"] in question and RETURN_QUESTION[lang] in question, (lang, question)
 
 
-def test_r03_not_ordered_en_wording():
-    # C-fix2 N10: the two sentences are linked as one statement ("Otherwise, ...").
-    assert rendered("confirm_not_ordered", "en").endswith(
-        f"Otherwise, we will return it to {SAMPLE['brand']} and it will not be delivered. Correct?")
-
-
-# C-fix2 N10: the return statement is linked to the "check with family" sentence by "otherwise".
-OTHERWISE = {"en": "Otherwise, we will return it", "hi": "वरना हम इसे", "hinglish": "Nahi to hum ise",
-             "ta": "இல்லையென்றால், இதை"}
+def test_r04b_not_ordered_en_wording():
+    # R-04b F1 (lead decision): one clear yes/no return question, after the "check with family" line.
+    assert rendered("confirm_not_ordered", "en") == (
+        f"Sorry about this. Sometimes a family member orders from {SAMPLE['brand']}, so please check with them "
+        f"once. Do you want us to return this order to the seller, {SAMPLE['brand']}? Please reply yes or no.")
 
 
 @pytest.mark.parametrize("lang", sorted(LANGUAGES))
-def test_cfix2_n10_not_ordered_statement_is_linked_by_otherwise(lang):
+def test_r04b_not_ordered_question_is_not_a_promise(lang):
     text = rendered("confirm_not_ordered", lang)
-    statement = re.split(r"[.।]\s+", text)[-2]
-    assert statement.startswith(OTHERWISE[lang]), (lang, statement)
-    assert SAMPLE["brand"] in statement and text.endswith(CONFIRM_QUESTION[lang])
     assert not check_promise(text).blocked
