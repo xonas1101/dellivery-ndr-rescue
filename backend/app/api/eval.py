@@ -34,6 +34,7 @@ import logging
 import re
 import time
 import uuid
+from contextlib import ExitStack
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -53,6 +54,8 @@ log = logging.getLogger("app.eval")
 
 ORCHESTRATOR_MODULE = "app.agent.orchestrator"
 MAX_TEXT = 4000
+START_NDR_ROUNDS = 2  # the start's NDR read: one more round of the client's retries after an all-5xx round
+START_RETRY_MIN_S = 1.0  # a second round only with at least this much of the start deadline left
 _AWB = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _BAD_KEY_CHARS = re.compile(r"[\s\x00-\x1f\x7f]")
 
@@ -171,13 +174,34 @@ async def start_conversation(request: Request):
     return JSONResponse(payload, status_code=status, headers=headers)
 
 
+def _server_side(e: TmsError) -> bool:
+    """A round that failed on 5xx / network errors only: worth one more round. Never a 429 (the
+    limiter pauses the key), a deadline, a 4xx, an unreadable 2xx or a skipped request."""
+    return (not e.shape and not e.deadline_exceeded and not e.budget_skipped
+            and (e.status is None or e.status >= 500))
+
+
+def _read_ndr(client, awb: str, deadline: Deadline) -> dict:
+    """The start's NDR read (C4.3). A read: keeps the write headroom free only while a write-path
+    call waits on the key (N2b, C2.3). The client already retries 5xx with backoff; when a whole
+    round of attempts still failed server-side and the start deadline has time left, one more
+    round is made (START_NDR_ROUNDS), so a burst of random 5xx is not a 503 for the organisers."""
+    for round_no in range(1, START_NDR_ROUNDS + 1):
+        try:
+            return client.get_ndr(awb, deadline=deadline, conditional_headroom=True)
+        except TmsError as e:
+            if round_no == START_NDR_ROUNDS or not _server_side(e) or deadline.remaining() < START_RETRY_MIN_S:
+                raise
+            log.warning("eval start ndr read: retrying after a failed round status=%s attempts=%s", e.status, e.attempts)
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
 def _start(awb: str, key: str, cfg: Settings) -> tuple[int, dict, dict | None]:
     deadline = Deadline(cfg.start_deadline_s)
     client = get_client(key)
     tenant = key_fingerprint(key)
     try:
-        # A read: keeps the write headroom free only while a write-path call waits on the key (N2b, C2.3).
-        ndr = client.get_ndr(awb, deadline=deadline, conditional_headroom=True)
+        ndr = _read_ndr(client, awb, deadline)
     except TmsError as e:
         if e.shape:
             # M5: the TMS answered 2xx with a body we cannot read. Not "unavailable": a 502.
@@ -279,14 +303,15 @@ def _handle(conversation_id: str, text: str, lock_wait_s: float | None = None) -
     """One turn under the conversation lock. None if the lock was not acquired in time."""
     orch = _orchestrator()
     wait = get_settings().conversation_lock_wait_s if lock_wait_s is None else lock_wait_s
-    try:
-        with conversation_lock(conversation_id, timeout=wait):
-            with session_scope() as s:
-                conv = s.get(Conversation, conversation_id)
-                client = client_for_conversation(conv)
-                texts = orch.handle_customer_message(s, client, conv, text)
-                return list(texts), client.tenant
-    except LockBusy:
-        # Only the lock acquisition raises LockBusy here: the outbox handles its own
-        # shipment-lock timeouts and the orchestrator never takes a lock.
-        return None
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(conversation_lock(conversation_id, timeout=wait))
+        except LockBusy:
+            return None  # only the conversation-lock acquisition is `conversation_busy`
+        # Anything raised inside the turn, a stray LockBusy included, is a 500 (never a 503): the
+        # outbox turns its own shipment-lock timeouts into honest `unconfirmed` results.
+        with session_scope() as s:
+            conv = s.get(Conversation, conversation_id)
+            client = client_for_conversation(conv)
+            texts = orch.handle_customer_message(s, client, conv, text)
+            return list(texts), client.tenant
