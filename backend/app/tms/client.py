@@ -20,6 +20,11 @@
   the per-key window, so writes and the write path's own reads (pre-check, read-back) always
   find a slot. Optional reads (polling, the start route's best-effort shipment read) are
   non-blocking (`wait=False`) and keep TMS_OPTIONAL_HEADROOM slots free.
+- Conditional headroom (R-04 N2b, CONTRACTS v1.3.1): a call made with
+  `conditional_headroom=True` (the eval start's `get_ndr`) keeps its headroom only while a
+  write-path call (headroom 0) is waiting on the key's limiter; otherwise it may use the whole window.
+- Shared 429 pause (R-04 N2a): a 429 pauses the key's limiter until its Retry-After (capped at
+  RATE_LIMIT_PAUSE_MAX_S), so every thread using the key stops sending, not only the one that got it.
 - Pincode serviceability answers are cached per client (per key) for PINCODE_CACHE_TTL_S.
 """
 from __future__ import annotations
@@ -45,6 +50,8 @@ for _name in ("httpx", "httpcore"):
     logging.getLogger(_name).setLevel(logging.WARNING)
 
 RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
+# Longest pause a single 429 imposes on the key's shared limiter (R-04 N2a).
+RATE_LIMIT_PAUSE_MAX_S = 60.0
 
 
 class TmsError(Exception):
@@ -116,7 +123,11 @@ def _deadline_error(message: str, *, attempts: int = 0, uncertain: bool = False,
 
 
 class RateLimiter:
-    """Never more than `max_calls` in any `per_s` window."""
+    """Never more than `max_calls` in any `per_s` window.
+
+    - `pause(seconds)`: after a 429, no slot is given to anyone until the pause ends (N2a).
+    - `write_waiters`: callers with headroom 0 (writes and the write path's reads) currently
+      waiting for a slot. A `conditional` acquire keeps its headroom only while it is > 0 (N2b)."""
 
     def __init__(self, max_calls: int, per_s: float = 60.0, clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep):
         self.max_calls = max_calls
@@ -125,15 +136,28 @@ class RateLimiter:
         self.sleep = sleep
         self.calls: deque[float] = deque()
         self.lock = threading.Lock()
+        self.paused_until = 0.0  # limiter clock; no slot before this (a 429's Retry-After)
+        self.write_waiters = 0
+
+    def pause(self, seconds: float) -> None:
+        """Give no slot to anyone for `seconds` (capped at RATE_LIMIT_PAUSE_MAX_S). A pause never shortens one in force."""
+        seconds = max(0.0, min(float(seconds), RATE_LIMIT_PAUSE_MAX_S))
+        with self.lock:
+            self.paused_until = max(self.paused_until, self.clock() + seconds)
 
     def _limit(self, headroom: int) -> int:
         # A headroom never blocks a caller outright: at least one slot stays usable.
         return self.max_calls - max(0, min(int(headroom), self.max_calls - 1))
 
-    def _admit(self, headroom: int) -> float:
+    def _admit(self, headroom: int, conditional: bool = False) -> float:
         """Take a slot if one is free outside `headroom` (returns 0), else the seconds until one is.
+        `conditional`: the headroom applies only while a write-path caller is waiting.
         Caller holds self.lock."""
         now = self.clock()
+        if now < self.paused_until:
+            return self.paused_until - now
+        if conditional and self.write_waiters == 0:
+            headroom = 0
         while self.calls and now - self.calls[0] >= self.per_s:
             self.calls.popleft()
         limit = self._limit(headroom)
@@ -142,22 +166,32 @@ class RateLimiter:
             return 0.0
         return self.per_s - (now - self.calls[len(self.calls) - limit]) + 0.01
 
-    def acquire(self, timeout: float | None = None, headroom: int = 0) -> float:
+    def acquire(self, timeout: float | None = None, headroom: int = 0, *, conditional: bool = False) -> float:
         """Blocks until a call is allowed while keeping `headroom` slots of the window free.
         Returns seconds waited.
 
         With `timeout`, a slot that will not free up within it raises
-        TmsError(deadline_exceeded=True) at once, without waiting and without a request."""
+        TmsError(deadline_exceeded=True) at once, without waiting and without a request.
+        A caller with headroom 0 counts in `write_waiters` while it sleeps (N2b)."""
         waited = 0.0
-        while True:
-            with self.lock:
-                wait = self._admit(headroom)
-                if wait == 0.0:
-                    return waited
-            if timeout is not None and waited + wait > timeout:
-                raise _deadline_error("rate-limit wait exceeds deadline")
-            self.sleep(wait)
-            waited += wait
+        counted = False
+        try:
+            while True:
+                with self.lock:
+                    wait = self._admit(headroom, conditional)
+                    if wait == 0.0:
+                        return waited
+                    if timeout is not None and waited + wait > timeout:
+                        raise _deadline_error("rate-limit wait exceeds deadline")
+                    if headroom == 0 and not conditional and not counted:
+                        self.write_waiters += 1
+                        counted = True
+                self.sleep(wait)
+                waited += wait
+        finally:
+            if counted:
+                with self.lock:
+                    self.write_waiters -= 1
 
     def try_acquire(self, headroom: int = 0) -> bool:
         """Non-blocking: take a slot only if `headroom` slots stay free afterwards."""
@@ -238,6 +272,7 @@ class TmsClient:
         wait: bool = True,
         max_retries: int | None = None,
         between_attempts: Callable[[int], None] | None = None,
+        conditional_headroom: bool = False,
     ) -> TmsResponse:
         """One logical call, with retries, inside `deadline` (default: TMS_READ_DEADLINE_S).
 
@@ -248,6 +283,10 @@ class TmsClient:
         - `headroom`: limiter slots this call must leave free (None: TMS_WRITE_HEADROOM, the
           read default; writes pass 0). With `wait=False` a call that finds no such slot raises
           TmsError(budget_skipped=True) at once and sends nothing.
+        - `conditional_headroom`: keep `headroom` only while a write-path call waits on this
+          key's limiter, else use the whole window (R-04 N2b; the eval start's `get_ndr`).
+        - A 429 pauses the key's shared limiter for its Retry-After (capped at
+          RATE_LIMIT_PAUSE_MAX_S); the retry then waits for the pause through the limiter (N2a).
         - `between_attempts(attempts)`: called after an attempt whose outcome is unknown (network
           error, 408, 5xx) and before the next one. It may raise to end the call (the outbox
           uses it to read the shipment back before re-sending a write)."""
@@ -289,7 +328,7 @@ class TmsClient:
                                    uncertain=uncertain, budget_skipped=True)
             else:
                 try:
-                    self.limiter.acquire(timeout=avail, headroom=headroom)
+                    self.limiter.acquire(timeout=avail, headroom=headroom, conditional=conditional_headroom)
                 except TmsError as e:
                     if not e.deadline_exceeded:
                         raise
@@ -331,8 +370,13 @@ class TmsClient:
                     self.stats["rate_limited"] += 1
                     retry_after = _retry_after(resp)
                     log.warning("tms %s %s 429 retry_after=%.1fs", method, route, retry_after)
+                    # N2a: the whole key waits, not only this thread. The next attempt waits for
+                    # the pause in the limiter (which stops at the deadline, sending nothing).
+                    self.limiter.pause(retry_after)
                     if attempt < retries:
-                        wait_or_stop(retry_after)
+                        if retry_after >= deadline.remaining() - reserve_s:
+                            raise out_of_time()
+                        self.stats["retries"] += 1
                     continue
                 uncertain = True
                 log.warning("tms %s %s -> %d attempt=%d", method, route, resp.status_code, attempt)
@@ -380,10 +424,13 @@ class TmsClient:
         body = self.request("GET", adapter.shipment_path(awb), deadline=deadline, headroom=headroom, wait=wait, max_retries=max_retries)
         return _parsed(adapter.check_shipment, body, awb)
 
-    def get_ndr(self, awb: str, deadline: Deadline | None = None, *, headroom: int | None = None) -> dict:
-        """The NDR for one AWB in a single request (`?awb=`). The item carries `status` open|closed."""
+    def get_ndr(self, awb: str, deadline: Deadline | None = None, *, headroom: int | None = None,
+                conditional_headroom: bool = False) -> dict:
+        """The NDR for one AWB in a single request (`?awb=`). The item carries `status` open|closed.
+        `conditional_headroom=True`: the headroom applies only while a write-path call waits (N2b)."""
         path, params = adapter.ndr_by_awb(awb)
-        item = _parsed(adapter.parse_ndr_by_awb, self.request("GET", path, params=params, deadline=deadline, headroom=headroom), awb)
+        body = self.request("GET", path, params=params, deadline=deadline, headroom=headroom, conditional_headroom=conditional_headroom)
+        item = _parsed(adapter.parse_ndr_by_awb, body, awb)
         if item is None:
             raise TmsError("NDR not found", status=404, retryable=False, attempts=1)
         return item

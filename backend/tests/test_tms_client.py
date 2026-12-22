@@ -1,11 +1,13 @@
 """Unit tests for retry, rate limiting, pagination, auth and logging, using a scripted transport."""
 import io
 import logging
+import threading
+import time
 
 import httpx
 import pytest
 
-from app.tms.client import RateLimiter, TmsClient, TmsError
+from app.tms.client import Deadline, RateLimiter, TmsClient, TmsError
 
 SHIP = {"awb": "AWB1", "status": "NDR", "next_attempt": None, "opted_out": False, "timeline": []}
 NDR_ITEM = {"ndr_id": "N1", "awb": "AWB1", "attempt_no": 1, "attempted_at": "2026-12-21T08:40:42.054Z", "status": "open"}
@@ -78,11 +80,143 @@ def test_get_ndr_missing_raises_404_without_more_requests():
     assert e.value.status == 404 and e.value.code == "NOT_FOUND" and len(seen) == 1
 
 
+class _Clock:
+    """Fake monotonic clock; `sleep` advances it and records the wait."""
+
+    def __init__(self):
+        self.t = 1000.0
+        self.slept = []
+
+    def __call__(self):
+        return self.t
+
+    def sleep(self, s):
+        self.slept.append(s)
+        self.t += s
+
+
 def test_429_honours_retry_after():
+    """R-04 N2a: the 429 pauses the key's limiter for Retry-After; the retry waits for it there."""
     c, seen, sleeps = make_client([err(429, "RATE_LIMITED", headers={"Retry-After": "7"}), httpx.Response(200, json=SHIP)])
+    clock = _Clock()
+    c.limiter = RateLimiter(10000, clock=clock, sleep=clock.sleep)
     c.get_shipment("AWB1")
-    assert sleeps == [7.0]
-    assert c.stats["rate_limited"] == 1
+    assert sum(sleeps) + sum(clock.slept) == pytest.approx(7.0, abs=0.05)
+    assert len(seen) == 2 and c.stats["rate_limited"] == 1 and c.stats["retries"] == 1
+
+
+def test_429_pause_blocks_other_users_of_the_key():
+    """R-04 N2a: after one caller's 429, another thread on the same key's limiter waits for the
+    Retry-After (or, non-blocking, is skipped) instead of hitting the TMS again."""
+    clock = _Clock()
+    lim = RateLimiter(10000, clock=clock, sleep=clock.sleep)
+    c, seen, _ = make_client([err(429, "RATE_LIMITED", headers={"Retry-After": "30"})], max_retries=0)
+    c.limiter = lim
+    with pytest.raises(TmsError) as e:
+        c.get_shipment("AWB1")
+    assert e.value.status == 429 and len(seen) == 1
+    assert lim.paused_until == pytest.approx(clock.t + 30)
+    # A second client (another thread/caller) on the same limiter: no slot during the pause.
+    other, seen2, _ = make_client([httpx.Response(200, json=SHIP)])
+    other.limiter = lim
+    assert lim.try_acquire() is False
+    with pytest.raises(TmsError) as e2:
+        other.get_shipment("AWB1", deadline=Deadline(5, clock=clock))  # pause (30 s) > deadline: nothing sent
+    assert e2.value.deadline_exceeded and seen2 == []
+    with pytest.raises(TmsError) as e3:
+        other.get_shipment("AWB1", wait=False, headroom=0)
+    assert e3.value.budget_skipped and seen2 == []
+    # A caller that can wait waits out the pause through the limiter, then sends.
+    t0 = clock.t
+    assert other.get_shipment("AWB1", deadline=Deadline(60, clock=clock))["awb"] == "AWB1"
+    assert clock.t - t0 == pytest.approx(30, abs=0.05) and len(seen2) == 1
+
+
+def test_429_pause_is_capped_and_never_shortened():
+    clock = _Clock()
+    lim = RateLimiter(10, clock=clock, sleep=clock.sleep)
+    lim.pause(65)
+    assert lim.paused_until == pytest.approx(clock.t + 60)  # RATE_LIMIT_PAUSE_MAX_S
+    lim.pause(5)
+    assert lim.paused_until == pytest.approx(clock.t + 60)
+
+
+def test_429_pause_blocks_a_real_concurrent_thread():
+    """The pause holds back a thread that is already waiting in acquire()."""
+    lim = RateLimiter(10000)
+    lim.pause(0.4)
+    got = {}
+
+    def worker():
+        t0 = time.monotonic()
+        lim.acquire(timeout=5)
+        got["waited"] = time.monotonic() - t0
+
+    th = threading.Thread(target=worker)
+    th.start()
+    th.join(5)
+    assert got["waited"] >= 0.35
+
+
+def test_conditional_headroom_uses_the_full_window_without_waiting_writes():
+    """R-04 N2b: a conditional read (the start's get_ndr) may take every slot while no
+    write-path call is waiting; a plain read keeps the headroom."""
+    clock = _Clock()
+    lim = RateLimiter(10, clock=clock, sleep=clock.sleep)
+    for _ in range(10):
+        assert lim.acquire(timeout=0, headroom=8, conditional=True) == 0.0
+    clock.t += 61
+    for _ in range(2):
+        lim.acquire(timeout=0, headroom=8)
+    with pytest.raises(TmsError):
+        lim.acquire(timeout=0, headroom=8)  # unconditional: the 8 slots stay free
+    assert lim.acquire(timeout=0, headroom=8, conditional=True) == 0.0
+
+
+def test_conditional_headroom_applies_while_a_write_waits():
+    lim = RateLimiter(10)
+    for _ in range(2):
+        lim.acquire(timeout=0)
+    lim.write_waiters = 1  # a write-path call is queued on the key
+    with pytest.raises(TmsError):
+        lim.acquire(timeout=0, headroom=8, conditional=True)
+    lim.write_waiters = 0
+    assert lim.acquire(timeout=0, headroom=8, conditional=True) == 0.0
+
+
+def test_write_waiters_counts_headroom_zero_callers_while_they_sleep():
+    """Only headroom-0 (write-path) callers that actually wait are counted, and only while waiting."""
+    clock = _Clock()
+    seen = []
+
+    def sleep(s):
+        seen.append(lim.write_waiters)
+        clock.sleep(s)
+
+    lim = RateLimiter(1, clock=clock, sleep=sleep)
+    lim.acquire(timeout=0)
+    lim.acquire(timeout=120)  # headroom 0: waits one window
+    assert seen == [1] and lim.write_waiters == 0
+    seen.clear()
+    lim.acquire(timeout=120, headroom=8, conditional=True)  # conditional read: not a write waiter
+    assert seen == [0] and lim.write_waiters == 0
+    with pytest.raises(TmsError):
+        lim.acquire(timeout=0.001)  # gives up without waiting: never counted
+    assert lim.write_waiters == 0
+
+
+def test_get_ndr_passes_conditional_headroom():
+    c, seen, _ = make_client([httpx.Response(200, json={"data": [NDR_ITEM], "page": 1, "per_page": 1, "total": 1, "next_page": None})])
+    calls = []
+    real = c.limiter.acquire
+
+    def spy(timeout=None, headroom=0, *, conditional=False):
+        calls.append((headroom, conditional))
+        return real(timeout=timeout, headroom=headroom, conditional=conditional)
+
+    c.limiter.acquire = spy
+    c.get_ndr("AWB1", conditional_headroom=True)
+    assert calls == [(8, True)]
 
 
 def test_4xx_is_not_retried_and_error_body_is_parsed():

@@ -11,7 +11,8 @@
   so the flag off is a 404 for any body (C4.2 option b). Handlers parse the body themselves;
   a malformed one is 422 {"detail": "invalid_request"} and the input is never echoed.
 - Each tms_api_key is its own tenant: `get_client(key)` gives it its own client and limiter.
-- Start: the NDR read keeps the write headroom free; the best-effort shipment read is made
+- Start: the NDR read keeps the write headroom free while writes are queued on the key (else
+  it may use the whole window, v1.3.1); the best-effort shipment read is made
   only when the key's rate budget allows (C2.3, C4.3). When it is skipped or fails, the
   orchestrator is told the TMS state is unknown (`tms_state_unknown=True`, C1.1).
 - The message route holds the per-conversation lock for the whole turn (bounded wait,
@@ -175,7 +176,8 @@ def _start(awb: str, key: str, cfg: Settings) -> tuple[int, dict, dict | None]:
     client = get_client(key)
     tenant = key_fingerprint(key)
     try:
-        ndr = client.get_ndr(awb, deadline=deadline)  # a read: keeps the write headroom free (C2.3)
+        # A read: keeps the write headroom free only while a write-path call waits on the key (N2b, C2.3).
+        ndr = client.get_ndr(awb, deadline=deadline, conditional_headroom=True)
     except TmsError as e:
         if e.shape:
             # M5: the TMS answered 2xx with a body we cannot read. Not "unavailable": a 502.

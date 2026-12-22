@@ -48,6 +48,11 @@
 9. An existing non-final op for the same key is re-sent under that key as one
    more execution (R-01 N1). The orchestrator never re-confirms within a
    conversation (C1.3 rule 14), so only the retry job does this, via resume().
+   R-04 N1 (v1.3.1): an execution whose result is `failed`/`unconfirmed` with `landed="no"`
+   (nothing reached the TMS) gets no `next_retry_at` and its last_error is prefixed NOT_SENT;
+   the retry job never selects it. Only the customer's own "yes" (execute() again, same key)
+   re-sends it, and `cancel_unsent` marks it `rejected` when the customer declines, proposes
+   something else, STOPs or is closed for abuse. `opt_out` is exempt (H3).
 10. Nothing escapes execute()/resume() (H2): an unexpected exception is logged with
     an error id, its type and frame summaries, the session is rolled back and the
     result is `unconfirmed` with `landed="unknown"`; the op stays resumable.
@@ -92,6 +97,11 @@ READBACK_MAX_RETRIES = 2
 # Conversation outcomes the retry job may replace after an `ok` resume (C3.6).
 RECONCILABLE_OUTCOMES = (None, "handoff", "no_reply")
 ACTION_OUTCOME = {"reattempt": "reattempt", "address": "address_update", "prepaid": "prepaid", "rto": "rto", "opt_out": "opt_out"}
+# R-04 N1: last_error prefix of an op whose last result was `landed="no"`. The retry job never
+# selects it; only the customer's own "yes" (execute() again, same key) re-sends it.
+NOT_SENT = "not_sent: "
+# Shipment-lock wait for cancel_unsent (it runs inside a customer turn).
+CANCEL_LOCK_TIMEOUT_S = 2.0
 
 
 @dataclass
@@ -490,11 +500,38 @@ def _unconfirmed(session: Session, shipment: Shipment, op: WritebackOp, action: 
                    {**(extra or {}), "deadline_s": deadline.seconds, "reason": reason, "op_id": op.id})
 
 
+def is_unsent(op: WritebackOp) -> bool:
+    """R-04 N1: the op's last result was `landed="no"` (nothing reached the TMS)."""
+    return (op.last_error or "").startswith(NOT_SENT)
+
+
+def _not_unsent():
+    """SQL filter: ops not marked `landed="no"` (a NULL last_error is not marked)."""
+    return or_(WritebackOp.last_error.is_(None), ~WritebackOp.last_error.startswith(NOT_SENT))  # type: ignore[union-attr]
+
+
+def _mark_unsent(op: WritebackOp, unsent: bool, error: str | None) -> None:
+    """Set or clear the NOT_SENT marker on last_error after a failed/unconfirmed execution."""
+    current = op.last_error or ""
+    if unsent:
+        if not current.startswith(NOT_SENT):
+            op.last_error = NOT_SENT + (current or error or "nothing reached the TMS")
+    elif current.startswith(NOT_SENT):
+        op.last_error = current[len(NOT_SENT):] or None
+
+
 def _finish(session: Session, shipment: Shipment, op: WritebackOp, action: str, payload: dict, key: str, result: WritebackResult,
             conversation_id: str | None, code: str | None = None, extra: dict | None = None) -> WritebackResult:
     op.updated_at = _now()
-    # The retry job picks up `failed` and `unconfirmed` executions after a backoff (C3.4).
-    op.next_retry_at = _retry_at(op) if result.status in ("failed", "unconfirmed") else None
+    # The retry job picks up `failed` and `unconfirmed` executions after a backoff (C3.4),
+    # except one that never reached the TMS (R-04 N1): only the customer's own "yes" (execute
+    # again under the same key) re-sends it. Opt-out is the exception: it is the customer's STOP,
+    # has no slot to double-book, and must reach the TMS (H3).
+    retryable = result.status in ("failed", "unconfirmed")
+    unsent = retryable and result.landed == "no" and action != "opt_out"
+    if retryable:
+        _mark_unsent(op, unsent, result.error)
+    op.next_retry_at = _retry_at(op) if retryable and not unsent else None
     detail = {"action": action, "payload": payload, "idempotency_key": key, "attempts": op.attempts, "error": result.error, **(extra or {})}
     if result.replayed:
         detail["replayed"] = True
@@ -671,6 +708,48 @@ def give_up(session: Session, op: WritebackOp, reason: str, *, landed: str = "un
     return WritebackResult("failed", op.id, error=f"gave up: {reason}", landed=landed)
 
 
+def cancel_unsent(session: Session, shipment: Shipment, *, reason: str) -> int | bool:
+    """R-04 N1: mark every op for the shipment's current NDR whose last result was
+    `landed="no"` (never reached the TMS) and which is still `pending`/`failed` as `rejected`
+    (`next_retry_at` null, `last_error` = reason, a `writeback_cancelled` event), so nothing the
+    customer did not confirm is booked later. Ops that may have been sent (`landed="unknown"`)
+    and `opt_out` ops are left alone (lead decision: they stay retryable).
+
+    Commits the caller's session first, then takes the shipment lock for at most
+    CANCEL_LOCK_TIMEOUT_S. Returns the number of ops cancelled, or **False** when the lock was
+    busy (nothing changed; check with `is False`, since 0 == False)."""
+    session.commit()  # no SQLite write transaction is held while waiting for the lock
+    try:
+        with shipment_lock(shipment.tenant, shipment.awb, timeout=CANCEL_LOCK_TIMEOUT_S):
+            ops = session.exec(select(WritebackOp).where(
+                WritebackOp.shipment_id == shipment.id,
+                WritebackOp.ndr_id == shipment.ndr_id,
+                WritebackOp.status.in_(["pending", "failed"]),  # type: ignore[attr-defined]
+                WritebackOp.action != "opt_out",
+            ).execution_options(populate_existing=True)).all()
+            n = 0
+            for op in ops:
+                if not is_unsent(op):
+                    continue
+                op.status = "rejected"
+                op.next_retry_at = None
+                op.last_error = reason
+                op.updated_at = _now()
+                session.add(op)
+                add_event(session, op.shipment_id, "writeback_cancelled", {
+                    "action": op.action, "idempotency_key": op.idempotency_key, "op_id": op.id,
+                    "reason": reason, "landed": "no",
+                }, op.conversation_id)
+                n += 1
+            session.commit()
+            if n:
+                log.info("writeback cancelled unsent ops=%d reason=%s", n, reason)
+            return n
+    except LockBusy:
+        log.warning("writeback cancel_unsent shipment lock busy reason=%s", reason)
+        return False
+
+
 # ---------------------------------------------------------------- retry job (B-05, C2.4, C3.4)
 
 def _strikes(session: Session, op: WritebackOp) -> int:
@@ -697,12 +776,13 @@ def _default_client(op: WritebackOp, conv: Conversation | None) -> TmsClient | N
 def due_ops(session: Session, now: datetime, limit: int, op_ids: list[int] | None = None) -> list[WritebackOp]:
     """C3.4 selection: `failed`/`pending` with next_retry_at <= now, plus `pending` with no
     schedule whose last update is older than 2 x WRITE_DEADLINE_S (the process died mid-write).
-    Ops in flight have a fresh updated_at and are skipped."""
+    Ops in flight have a fresh updated_at and are skipped. Never an op whose last result was
+    `landed="no"` (R-04 N1: only the customer's own "yes" re-sends it)."""
     stale = now - timedelta(seconds=2 * get_settings().write_deadline_s)
     q = select(WritebackOp).where(or_(
         and_(WritebackOp.status.in_(["failed", "pending"]), WritebackOp.next_retry_at.is_not(None), WritebackOp.next_retry_at <= now),  # type: ignore[attr-defined, union-attr]
         and_(WritebackOp.status == "pending", WritebackOp.next_retry_at.is_(None), WritebackOp.updated_at < stale),  # type: ignore[attr-defined, union-attr]
-    ))
+    ), _not_unsent())
     if op_ids is not None:
         q = q.where(WritebackOp.id.in_(op_ids))  # type: ignore[union-attr]
     q = q.order_by(WritebackOp.id).limit(limit).execution_options(populate_existing=True)
@@ -748,6 +828,10 @@ def retry_failed(session: Session, *, now: datetime | None = None,
 
 
 def _retry_one(session: Session, op: WritebackOp, now: datetime, client_for, cfg) -> str:
+    if is_unsent(op):
+        # R-04 N1: never auto-retry a write that never reached the TMS (due_ops excludes it too).
+        log.info("retry skip op=%s action=%s reason=not_sent", op.id, op.action)
+        return "skipped"
     shipment = session.get(Shipment, op.shipment_id)
     if shipment is None:
         log.warning("retry skip op=%s reason=no_shipment", op.id)
@@ -777,27 +861,73 @@ def _retry_one(session: Session, op: WritebackOp, now: datetime, client_for, cfg
     return "failed"
 
 
+def _retry_success_hook() -> Callable | None:
+    """`app.agent.orchestrator.apply_retry_success` if it exists (R-04 N3), else None.
+    Lazy import: the outbox stays importable without the agent package."""
+    try:
+        from app.agent import orchestrator
+    except ModuleNotFoundError as e:
+        if e.name not in ("app.agent", "app.agent.orchestrator"):
+            raise
+        return None
+    fn = getattr(orchestrator, "apply_retry_success", None)
+    return fn if callable(fn) else None
+
+
 def update_conversation(session: Session, conversation_id: str, op_id: int, now: datetime) -> str:
     """C3.6: after an `ok` resume, set the conversation's outcome if it is null, `handoff` or
     `no_reply`. Taken only after resume() returned (shipment lock released), under
-    conversation_lock(timeout=0). Returns "updated", "unchanged" or "busy"; sends nothing."""
+    conversation_lock(timeout=0). Returns "updated", "unchanged" or "busy"; sends nothing.
+
+    R-04 N3: then, still under the lock, `app.agent.orchestrator.apply_retry_success(session,
+    conv, op)` is called when it exists, so the conversation knows the write was booked. It
+    must send nothing; it flushes and this function commits. If it raises, its changes are
+    rolled back (the outcome set above is already committed) and the error is logged.
+    "updated" means the outcome was set here or the hook returned True."""
     try:
         with conversation_lock(conversation_id, timeout=0):
             conv = session.exec(select(Conversation).where(Conversation.id == conversation_id).execution_options(populate_existing=True)).first()
             op = _fresh_op_by_id(session, op_id)
-            if conv is None or op is None or op.status not in DONE or conv.outcome not in RECONCILABLE_OUTCOMES:
+            if conv is None or op is None or op.status not in DONE:
                 return "unchanged"
-            payload = json.loads(op.payload_json or "{}")
-            conv.outcome = ACTION_OUTCOME.get(op.action, conv.outcome)
-            conv.outcome_json = json.dumps({"op_id": op.id} if op.action == "opt_out" else {"action": op.action, "op_id": op.id, "payload": payload}, ensure_ascii=False)
-            if conv.resolved_at is None:
-                conv.resolved_at = now
-            session.add(conv)
-            session.commit()
-            log.info("retry resolved conversation=%s op=%s action=%s", conversation_id, op.id, op.action)
-            return "updated"
+            changed = False
+            if conv.outcome in RECONCILABLE_OUTCOMES:
+                payload = json.loads(op.payload_json or "{}")
+                conv.outcome = ACTION_OUTCOME.get(op.action, conv.outcome)
+                conv.outcome_json = json.dumps({"op_id": op.id} if op.action == "opt_out" else {"action": op.action, "op_id": op.id, "payload": payload}, ensure_ascii=False)
+                if conv.resolved_at is None:
+                    conv.resolved_at = now
+                session.add(conv)
+                session.commit()
+                changed = True
+                log.info("retry resolved conversation=%s op=%s action=%s", conversation_id, op.id, op.action)
+            if _apply_hook(session, conversation_id, op_id):
+                changed = True
+            return "updated" if changed else "unchanged"
     except LockBusy:
         return "busy"
+
+
+def _apply_hook(session: Session, conversation_id: str, op_id: int) -> bool:
+    """Call apply_retry_success (if present) on fresh rows and commit. Never raises."""
+    try:
+        hook = _retry_success_hook()
+        if hook is None:
+            return False
+        conv = session.exec(select(Conversation).where(Conversation.id == conversation_id).execution_options(populate_existing=True)).first()
+        op = _fresh_op_by_id(session, op_id)
+        if conv is None or op is None:
+            return False
+        applied = bool(hook(session, conv, op))
+        session.commit()
+        return applied
+    except Exception as e:  # noqa: BLE001  the booking stands; only the conversation update failed
+        try:
+            session.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        log.error("retry hook error conversation=%s op=%s error_id=%s %s", conversation_id, op_id, new_error_id(), describe(e))
+        return False
 
 
 def reconcile_conversations(session: Session, now: datetime, *, op_ids: list[int] | None = None, window_h: float = 24.0) -> int:

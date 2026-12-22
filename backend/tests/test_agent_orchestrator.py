@@ -185,7 +185,9 @@ def test_reattempt_confirm_back_then_write(fake):
                                "kwargs": {"conversation_id": cid}, "awb": fake.calls[0]["awb"]}]
     c = conv_of(cid)
     assert c.state == "RESOLVED" and c.outcome == "reattempt" and c.resolved_at is not None
-    assert json.loads(c.outcome_json) == {"action": "reattempt", "op_id": 1, "payload": {"date": "2026-12-23", "slot": "afternoon"}}
+    with session_scope() as s:
+        op_id = s.exec(select(WritebackOp.id).where(WritebackOp.shipment_id == sid)).one()  # not a fixed id: test order
+    assert json.loads(c.outcome_json) == {"action": "reattempt", "op_id": op_id, "payload": {"date": "2026-12-23", "slot": "afternoon"}}
 
 
 def test_confirm_back_committed_before_the_write(fake):

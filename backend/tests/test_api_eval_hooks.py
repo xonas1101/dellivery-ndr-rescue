@@ -452,3 +452,24 @@ def test_hook_latency_under_chaos(live_mock, monkeypatch, capsys):
         print(f"\nAC11 latency (deadline {deadline}s): n={len(lat)} p50={p50:.2f}s p95={p95:.2f}s max={mx:.2f}s outcomes={outcomes}")
     assert p95 <= deadline and mx <= deadline + 1.0
     assert setup.get("/v1/_debug/stats", params={"api_key": key}).json()["double_booked_awbs"] == []
+
+
+# ------------------------------------------------------------------ R-04 N2b: conditional start headroom
+
+def test_start_ndr_read_may_use_the_whole_window_when_no_write_waits(mock_tms, monkeypatch):
+    """With the read share of the window used up, a start still reads its NDR when no write is
+    queued on the key (headroom 0), and keeps the write headroom while one is (503, nothing sent)."""
+    srv, http = mock_tms
+    scale_settings(monkeypatch, start_deadline_s=1.0)
+    lim = RateLimiter(10)
+    api = make_hooks(monkeypatch, lambda k: TmsClient(k, http=http, limiter=lim, sleep=lambda s: None))
+    key = _tenant_key(http)
+    awb = new_sandbox_awb(http, key)
+    for _ in range(10 - get_settings().tms_write_headroom):
+        lim.acquire(timeout=0)  # reads have used their share; only the write headroom is left
+    lim.write_waiters = 1  # a write-path call is queued on this key
+    r = _start(api, awb, key)
+    assert (r.status_code, r.json()) == (503, {"detail": "tms_unavailable"})
+    lim.write_waiters = 0
+    r = _start(api, awb, key)
+    assert r.status_code == 200 and r.json()["conversation_id"]

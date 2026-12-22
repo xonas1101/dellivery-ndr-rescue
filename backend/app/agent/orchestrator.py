@@ -27,6 +27,13 @@ Rules this module relies on:
 - A write that never reached the TMS (`unconfirmed`, `landed="no"`) is not terminal the first
   time: the same confirm-back is offered again (`confirm_retry_reattempt`) and a "yes" re-runs
   `outbox.execute` with the same payload, hence the same Idempotency-Key (lead decision, C-fix4).
+  The offer is made at most once per pending payload: `pending["retries"]` survives every re-ask
+  of the same payload (R-04 N4).
+- A never-sent op must not be booked behind the customer's back (R-04 N1): when the customer
+  declines a confirm-back, when a different slot is proposed instead, on STOP and on the abuse
+  close, `outbox.cancel_unsent` marks the NDR's never-sent ops `rejected` first (committed before,
+  rule 8). If that cannot be confirmed, a decline goes to ops instead of "nothing has changed".
+- `apply_retry_success` is the retry job's hook when a resumed write succeeds (R-04 N3).
 """
 from __future__ import annotations
 
@@ -56,7 +63,7 @@ from app.writeback import outbox
 
 log = logging.getLogger("agent")
 
-__all__ = ["start_conversation", "handle_customer_message", "tick"]
+__all__ = ["start_conversation", "handle_customer_message", "tick", "apply_retry_success"]
 
 # C3.2 states
 OPENED = "OPENED"
@@ -201,6 +208,30 @@ def _has_ops(session: Session, shipment: Shipment) -> bool:
     return session.exec(
         select(WritebackOp.id).where(WritebackOp.shipment_id == shipment.id, WritebackOp.ndr_id == shipment.ndr_id)
     ).first() is not None
+
+
+def _cancel_unsent(session: Session, conv: Conversation, shipment: Shipment, reason: str) -> bool:
+    """R-04 N1: mark the NDR's never-sent ops `rejected` so the retry job never books them later.
+    Commits first (rule 8). True when nothing unsent can remain (including when the outbox has no
+    `cancel_unsent`); False when the outbox could not confirm it (False or an exception)."""
+    cancel = getattr(outbox, "cancel_unsent", None)
+    if cancel is None:
+        return True
+    session.commit()
+    try:
+        n = cancel(session, shipment, reason=reason)
+    except Exception as e:  # noqa: BLE001  never let a cancel crash the turn
+        _safe_rollback(session)
+        log.error("cancel_unsent raised conversation=%s reason=%s type=%s", conv.id, reason, type(e).__name__)
+        n = False
+    if n is False:
+        log.warning("cancel_unsent not confirmed conversation=%s reason=%s", conv.id, reason)
+        _event(session, conv, "unsent_cancel_unconfirmed", {"reason": reason})
+        return False
+    if n:
+        _event(session, conv, "unsent_cancelled", {"reason": reason, "count": int(n)})
+        log.info("unsent ops cancelled conversation=%s reason=%s count=%d", conv.id, reason, int(n))
+    return True
 
 
 def _taken_over(conv: Conversation) -> bool:
@@ -478,6 +509,7 @@ def _stop(session: Session, client: TmsClient, conv: Conversation, shipment: Shi
     _save_ctx(conv, ctx)
     session.add(conv)
     session.commit()  # the opt-out is durable before the TMS call (rule 8)
+    _cancel_unsent(session, conv, shipment, "opt_out")  # nothing unsent may be booked after STOP (N1)
 
     result = _execute(session, client, conv, shipment, "opt_out", {})
     conv.outcome_json = json.dumps({"op_id": result.op_id})
@@ -496,8 +528,10 @@ def _stop(session: Session, client: TmsClient, conv: Conversation, shipment: Shi
 
 
 def _abuse_close(session: Session, conv: Conversation, ctx: dict, turn: _Turn, lang: str | None, now: datetime) -> None:
-    """Polite terminal close with the support contact; no delivery-outcome write (C4.5)."""
+    """Polite terminal close with the support contact; no delivery-outcome write (C4.5). Never-sent
+    ops are cancelled (N1): a closed conversation books nothing later."""
     ctx.pop("pending", None)
+    _cancel_unsent(session, conv, turn.shipment, "abuse")
     turn.send("abuse_close", lang, ops_contact=get_settings().ops_contact)
     if conv.outcome in SOFT_OUTCOMES:
         _resolve(conv, "closed", {}, CLOSED, now)
@@ -537,8 +571,13 @@ def _repeat_booking(session: Session, conv: Conversation, turn: _Turn, lang: str
 def _resolved_turn(session: Session, conv: Conversation, ctx: dict, turn: _Turn, lang: str | None,
                    u: Understanding, now: datetime) -> None:
     booked = _booking(ctx.get("booked") or {})
+    announce = ctx.pop("announce_booking", None)
     if u.intent == DISCOUNT:
         turn.send("no_promise", lang)
+        return
+    if announce and booked and u.intent not in RESUME_INTENTS:
+        # N3: the retry job booked it while the customer waited: confirm it, never offer it again.
+        _repeat_booking(session, conv, turn, lang, booked)
         return
     if u.intent == RESCHEDULE and booked:
         want_date = (u.slot.date if u.slot else None) or booked[0]
@@ -576,7 +615,12 @@ def _active_turn(session: Session, client: TmsClient, conv: Conversation, shipme
     if u.intent == CONFIRM_YES and pending:
         _confirmed(session, client, conv, shipment, ctx, turn, lang, pending, now)
     elif u.intent == CONFIRM_NO and pending:
-        turn.send("declined", lang)
+        # "Nothing has been changed" must be true: cancel any never-sent op first (N1).
+        if _cancel_unsent(session, conv, shipment, "declined"):
+            turn.send("declined", lang)
+        else:
+            _handoff(session, conv, "cancel_unconfirmed")
+            turn.send("handoff", lang)
     elif u.intent == UNCLEAR and pending and u.leading_yes:
         # "yes, but ..." with nothing usable: ask the same confirm-back again (re-validated). No write.
         _repropose(session, conv, ctx, turn, lang, pending, now)
@@ -645,7 +689,7 @@ def _reschedule(session: Session, conv: Conversation, ctx: dict, turn: _Turn, la
     s = req.slot if req and req.slot else base.get("slot")
     if d is not None and s is not None:
         ctx.pop("partial", None)
-        _propose(session, conv, ctx, turn, lang, d, s, now)
+        _propose(session, conv, ctx, turn, lang, d, s, now, prev=pending)
         return
     ctx["partial"] = {"date": d.isoformat() if d else None, "slot": s}
     span = _first_last_dates(now)
@@ -661,7 +705,7 @@ def _reschedule(session: Session, conv: Conversation, ctx: dict, turn: _Turn, la
                 _handoff(session, conv, "other")
                 turn.send("handoff", lang)
                 return
-            _confirm_back(session, conv, ctx, turn, lang, alt, templates.alt_confirm_key(result), now)
+            _confirm_back(session, conv, ctx, turn, lang, alt, templates.alt_confirm_key(result), now, prev=pending)
             return
         turn.send("ask_slot_time", lang, date=d)
     elif s is not None:
@@ -704,12 +748,14 @@ def _opt(option: tuple[date, str] | None) -> dict | None:
 
 
 def _propose(session: Session, conv: Conversation, ctx: dict, turn: _Turn, lang: str | None,
-             d: date, s: str, now: datetime) -> None:
-    """Check (d, s) at `now`; confirm it back, or the nearest valid option, with an explicit date."""
+             d: date, s: str, now: datetime, *, prev: dict | None = None) -> None:
+    """Check (d, s) at `now`; confirm it back, or the nearest valid option, with an explicit date.
+    `prev` is the confirm-back this one replaces (its retry count carries over if the payload is the
+    same; a different payload cancels its never-sent ops first)."""
     result = slots.check(d, s, now)
     if result == "ok":
         _event(session, conv, "slot_checked", {"date": d.isoformat(), "slot": s, "result": result, "alternative": None})
-        _confirm_back(session, conv, ctx, turn, lang, (d, s), "confirm_reattempt", now)
+        _confirm_back(session, conv, ctx, turn, lang, (d, s), "confirm_reattempt", now, prev=prev)
         return
     alt = slots.nearest_valid(d, s, now) if result != "bad_slot" else None
     _event(session, conv, "slot_checked", {"date": d.isoformat(), "slot": s, "result": result, "alternative": _opt(alt)})
@@ -717,7 +763,7 @@ def _propose(session: Session, conv: Conversation, ctx: dict, turn: _Turn, lang:
         _handoff(session, conv, "other")
         turn.send("handoff", lang)
         return
-    _confirm_back(session, conv, ctx, turn, lang, alt, templates.alt_confirm_key(result), now)
+    _confirm_back(session, conv, ctx, turn, lang, alt, templates.alt_confirm_key(result), now, prev=prev)
 
 
 def _repropose(session: Session, conv: Conversation, ctx: dict, turn: _Turn, lang: str | None,
@@ -726,12 +772,25 @@ def _repropose(session: Session, conv: Conversation, ctx: dict, turn: _Turn, lan
     if booked is None:
         turn.send("clarify", lang)
         return
-    _propose(session, conv, ctx, turn, lang, booked[0], booked[1], now)
+    _propose(session, conv, ctx, turn, lang, booked[0], booked[1], now, prev=pending)
 
 
 def _confirm_back(session: Session, conv: Conversation, ctx: dict, turn: _Turn, lang: str | None,
-                  option: tuple[date, str], key: str, now: datetime, *, retries: int = 0) -> None:
+                  option: tuple[date, str], key: str, now: datetime, *, retries: int | None = None,
+                  prev: dict | None = None) -> None:
+    """Ask the customer to confirm `option`. N4: `retries` (the not-sent offers already made for
+    this payload) defaults to `prev`'s count when `prev` has the same payload, else 0. N1: when
+    `prev` had a different payload, its never-sent ops are cancelled before the new question; if
+    that cannot be confirmed, the conversation goes to ops instead (no second booking in flight)."""
     d, s = option
+    payload = {"date": d.isoformat(), "slot": s}
+    same = bool(prev) and prev.get("action") == "reattempt" and prev.get("payload") == payload
+    if retries is None:
+        retries = int(prev.get("retries") or 0) if same else 0
+    if prev and not same and not _cancel_unsent(session, conv, turn.shipment, "superseded"):
+        _handoff(session, conv, "cancel_unconfirmed")
+        turn.send("handoff", lang)
+        return
     fields: dict = {"date": d, "slot": s}
     if key == "confirm_alt_too_far":
         span = _first_last_dates(now)
@@ -739,7 +798,6 @@ def _confirm_back(session: Session, conv: Conversation, ctx: dict, turn: _Turn, 
     msg = turn.send(key, lang, **fields)
     if msg is None or conv.state == HANDOFF:  # opted out, or the guard replaced the text
         return
-    payload = {"date": d.isoformat(), "slot": s}
     ctx["pending"] = {"action": "reattempt", "payload": payload}
     if retries:
         ctx["pending"]["retries"] = retries
@@ -763,7 +821,7 @@ def _confirmed(session: Session, client: TmsClient, conv: Conversation, shipment
     # Re-validate at confirm time (C1.3 rule 4): a "yes" after the cut-off books nothing.
     result = slots.check(d, s, now)
     if result != "ok":
-        _propose(session, conv, ctx, turn, lang, d, s, now)
+        _propose(session, conv, ctx, turn, lang, d, s, now, prev=pending)
         return
     payload = {"date": d.isoformat(), "slot": s}
     res = _execute(session, client, conv, shipment, "reattempt", payload)
@@ -821,6 +879,66 @@ def _safe_rollback(session: Session) -> None:
         session.rollback()
     except Exception as e:  # noqa: BLE001
         log.error("rollback after a write error failed type=%s", type(e).__name__)
+
+
+# ================================================================ retry job hook
+
+# Write action -> conversation outcome (C3.2). Same mapping as the outbox's ACTION_OUTCOME.
+_ACTION_OUTCOME = {"reattempt": "reattempt", "address": "address_update", "prepaid": "prepaid", "rto": "rto",
+                   "opt_out": "opt_out"}
+
+
+def apply_retry_success(session: Session, conv: Conversation, op: WritebackOp, *, now: datetime | None = None) -> bool:
+    """R-04 N3: the retry job resumed `op` and it succeeded. Record it on the conversation so the
+    next customer turn confirms the booking instead of offering it again. Sends no message.
+
+    - The outcome is set when the conversation's outcome is soft (null / handoff / no_reply), or
+      already names this op; a different action outcome is never overwritten (event only).
+    - A re-attempt sets `ctx["booked"]` the way `_confirmed` does.
+    - Not CLOSED: the open confirm-back, the partial slot and any soft handoff are cleared, and the
+      conversation becomes RESOLVED (COLLECTING, HANDOFF, AWAITING_CONFIRMATION, OPENED).
+    - CLOSED (STOP / abuse): the state is never touched; only the outcome detail is recorded.
+
+    Flushes; the caller (the retry job, under the conversation lock) commits. Returns True when the
+    outcome was recorded."""
+    now = _now(now)
+    if op.status not in OK_STATUSES or op.conversation_id not in (None, conv.id):
+        return False
+    payload = _op_payload(op) or {}
+    outcome = _ACTION_OUTCOME.get(op.action)
+    if outcome is None:
+        return False
+    try:
+        prev_op = json.loads(conv.outcome_json or "{}").get("op_id")
+    except (TypeError, ValueError, AttributeError):
+        prev_op = None
+    ctx = _ctx(conv, session)
+    detail = {"op_id": op.id} if op.action == "opt_out" else {"action": op.action, "op_id": op.id, "payload": payload}
+    takes = conv.outcome in SOFT_OUTCOMES or prev_op == op.id or (
+        conv.state == CLOSED and (conv.outcome == "closed" or (conv.outcome == outcome and prev_op is None)))
+    _event(session, conv, "retry_applied", {"action": op.action, "op_id": op.id, "recorded": takes})
+    if not takes:
+        log.warning("retry success not recorded conversation=%s op=%s outcome=%s", conv.id, op.id, conv.outcome)
+        return False
+    booked = _booking(payload) if op.action == "reattempt" else None
+    if booked:
+        ctx["booked"] = {"date": booked[0].isoformat(), "slot": booked[1]}
+        ctx.pop("partial", None)
+        if conv.state != CLOSED:
+            ctx["announce_booking"] = True  # the next turn confirms it (no message from here)
+    if conv.state == CLOSED:
+        conv.outcome = outcome
+        conv.outcome_json = json.dumps(detail, ensure_ascii=False)
+    else:
+        ctx.pop("pending", None)
+        ctx.pop("soft_handoff", None)
+        ctx.pop("expecting", None)
+        _resolve(conv, outcome, detail, RESOLVED, now)
+    _save_ctx(conv, ctx)
+    session.add(conv)
+    session.flush()
+    log.info("retry success applied conversation=%s op=%s action=%s state=%s", conv.id, op.id, op.action, conv.state)
+    return True
 
 
 # ================================================================ tick

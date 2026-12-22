@@ -129,7 +129,7 @@ def test_in_flight_ops_are_skipped_and_stale_pending_is_resumed(mock_tms):
     assert _writes(http, key) == {"rto": 1}
 
 
-def test_d10_pending_op_is_resumed_with_the_same_key_and_books_once(mock_tms, monkeypatch):
+def test_d10_pending_unsent_op_is_resent_only_by_the_customer_and_books_once(mock_tms, monkeypatch):
     srv, http, key, client = _setup(mock_tms, max_retries=3)  # a Retry-After wait then hits the deadline
     scale_settings(monkeypatch, write_deadline_s=1.0, readback_reserve_s=0.3, tms_write_attempt_timeout_s=0.3)
     with session_scope() as s:
@@ -139,13 +139,19 @@ def test_d10_pending_op_is_resumed_with_the_same_key_and_books_once(mock_tms, mo
         assert first.status == "unconfirmed" and _op(s, first.op_id).status == "pending"
         key_before = _op(s, first.op_id).idempotency_key
         monkeypatch.setattr(srv, "FORCE_429_RETRY_AFTER", 0)
+        client.limiter.paused_until = 0.0  # the Retry-After has passed (the 429 paused the key, N2a)
         # While it is pending, a different slot is still blocked.
         assert outbox.execute(s, client, sh, "reattempt", D2).status == "duplicate_blocked"
+        # The pre-check read was the call that got the 429: nothing reached the TMS (landed="no"),
+        # so the retry job never sends it (R-04 N1) ...
+        assert first.landed == "no"
         _due(s, first.op_id)
-        stats = outbox.retry_failed(s, client_for=lambda o, x: client, op_ids=[first.op_id])
+        assert outbox.retry_failed(s, client_for=lambda o, x: client, op_ids=[first.op_id])["selected"] == 0
+        # ... and the customer's own "yes" re-sends it under the same key.
+        again = outbox.execute(s, client, sh, "reattempt", D1)
         op = _op(s, first.op_id)
         keys = {o.idempotency_key for o in s.exec(select(WritebackOp).where(WritebackOp.shipment_id == sh.id)).all()}
-    assert stats["ok"] == 1 and op.status == "succeeded" and keys == {key_before}
+    assert again.op_id == first.op_id and op.status == "succeeded" and keys == {key_before}
     assert _bookings(http, key, sh.awb) == 1
 
 
@@ -236,13 +242,13 @@ def test_busy_shipment_is_skipped_without_change(mock_tms, monkeypatch):
 
 def test_ok_resume_sets_the_conversation_outcome_and_reconciles_when_busy(mock_tms, monkeypatch):
     srv, http, key, client = _setup(mock_tms)
+    monkeypatch.setattr(outbox, "_retry_success_hook", lambda: None)  # without the orchestrator hook (N3)
     with session_scope() as s:
         sh = _shipment(s, client)
         cid = _conversation(s, sh, key=key, outcome="handoff")
-        monkeypatch.setattr(srv, "CHAOS_500_RATE", 1.0)
+        monkeypatch.setattr(srv, "FAIL_NEXT_WRITES", 1)  # the write 500s after a clean pre-check
         first = outbox.execute(s, client, sh, "reattempt", D1, conversation_id=cid)
-        monkeypatch.setattr(srv, "CHAOS_500_RATE", 0.0)
-        assert first.status == "failed"
+        assert first.status == "failed" and first.landed == "unknown"
         _due(s, first.op_id)
         with locks.conversation_lock(cid):  # an organiser message is being handled right now
             stats = outbox.retry_failed(s, client_for=lambda o, x: client, op_ids=[first.op_id])
@@ -415,7 +421,9 @@ def test_no_slot_for_the_write_undoes_the_dispatch_mark(mock_tms):
         res = outbox.execute(s, client, sh, "prepaid", {}, deadline=Deadline(1.0))
         op = s.get(WritebackOp, res.op_id)
     assert res.status == "unconfirmed" and res.landed == "no"
-    assert (op.status, op.attempts, op.executions) == ("pending", 0, 0) and op.next_retry_at is not None
+    # R-04 N1: nothing was sent, so the retry job never picks it up; only the customer's "yes" re-sends.
+    assert (op.status, op.attempts, op.executions) == ("pending", 0, 0) and op.next_retry_at is None
+    assert outbox.is_unsent(op)
     assert "prepaid" not in _writes(http, key)
 
 
@@ -496,3 +504,241 @@ def test_resume_never_raises(mock_tms, monkeypatch):
         monkeypatch.setattr(outbox, "_dispatch", raiser)
         res = outbox.resume(s, client, op)
     assert res.status == "unconfirmed" and res.landed == "unknown"
+
+
+# ------------------------------------------------------------------ R-04 N1: never auto-retry what never reached the TMS
+
+def _unsent_reattempt(s, srv, client, sh, monkeypatch, payload=D1, cid=None):
+    """A re-attempt whose pre-check read fails: nothing reaches the TMS (`failed`, landed="no")."""
+    monkeypatch.setattr(srv, "CHAOS_500_RATE", 1.0)
+    res = outbox.execute(s, client, sh, "reattempt", payload, conversation_id=cid)
+    monkeypatch.setattr(srv, "CHAOS_500_RATE", 0.0)
+    assert res.status == "failed" and res.landed == "no", res
+    return res
+
+
+def test_n1_landed_no_gets_no_retry_time_and_the_retry_job_skips_it(mock_tms, monkeypatch):
+    srv, http, key, client = _setup(mock_tms)
+    with session_scope() as s:
+        sh = _shipment(s, client)
+        res = _unsent_reattempt(s, srv, client, sh, monkeypatch)
+        op = _op(s, res.op_id)
+        assert op.next_retry_at is None and outbox.is_unsent(op) and op.status == "failed"
+        # Due by every other rule (old update, even a forced retry time): still never selected.
+        _due(s, op.id, updated_at=_now() - timedelta(hours=1))
+        stats = outbox.retry_failed(s, client_for=lambda o, x: client, op_ids=[op.id])
+        assert stats["selected"] == 0 and stats["ok"] == 0
+        assert outbox.due_ops(s, _now() + timedelta(hours=1), 100, [op.id]) == []
+        # _retry_one itself refuses it too (defence in depth).
+        assert outbox._retry_one(s, _op(s, op.id), _now(), lambda o, x: client, outbox.get_settings()) == "skipped"
+    assert _bookings(http, key, sh.awb) == 0
+
+
+def test_n1_pending_unsent_op_is_not_picked_up_as_stale(mock_tms):
+    """The stale-pending rule (process died mid-write) never selects a not-sent op."""
+    srv, http, key, _ = _setup(mock_tms)
+    lim = RateLimiter(3)
+    client = TmsClient(key, http=http, limiter=lim, max_retries=0, sleep=lambda s: None)
+    with session_scope() as s:
+        sh = _shipment(s, TmsClient(key, http=http, limiter=RateLimiter(10**6)), "COD_NOT_READY")
+        for _ in range(3):
+            lim.acquire()
+        res = outbox.execute(s, client, sh, "prepaid", {}, deadline=Deadline(1.0))
+        assert res.status == "unconfirmed" and res.landed == "no"
+        op = _op(s, res.op_id)
+        op.updated_at = _now() - timedelta(hours=1)
+        s.add(op)
+        s.commit()
+        assert (op.status, op.next_retry_at) == ("pending", None)
+        assert outbox.retry_failed(s, client_for=lambda o, x: client, op_ids=[op.id])["selected"] == 0
+    assert "prepaid" not in _writes(http, key)
+
+
+def test_n1_customers_yes_resends_under_the_same_key_and_books_once(mock_tms, monkeypatch):
+    srv, http, key, client = _setup(mock_tms)
+    with session_scope() as s:
+        sh = _shipment(s, client)
+        first = _unsent_reattempt(s, srv, client, sh, monkeypatch)
+        again = outbox.execute(s, client, sh, "reattempt", D1)  # the customer's own "yes"
+        assert again.ok and again.op_id == first.op_id
+    assert _bookings(http, key, sh.awb) == 1
+
+
+def test_n1_a_later_maybe_sent_result_clears_the_mark(mock_tms, monkeypatch):
+    srv, http, key, client = _setup(mock_tms)
+    with session_scope() as s:
+        sh = _shipment(s, client)
+        first = _unsent_reattempt(s, srv, client, sh, monkeypatch)
+        monkeypatch.setattr(srv, "FAIL_NEXT_WRITES", 1)  # this time the write is sent and 500s
+        second = outbox.execute(s, client, sh, "reattempt", D1)
+        op = _op(s, first.op_id)
+    assert second.status == "failed" and second.landed == "unknown"
+    assert not outbox.is_unsent(op) and op.next_retry_at is not None
+
+
+def test_n1_opt_out_not_sent_stays_retryable(mock_tms):
+    """H3 exception: the STOP must reach the TMS, so a not-sent opt_out keeps its retry time."""
+    srv, http, key, _ = _setup(mock_tms)
+    lim = RateLimiter(3)
+    client = TmsClient(key, http=http, limiter=lim, max_retries=0, sleep=lambda s: None)
+    with session_scope() as s:
+        sh = _shipment(s, TmsClient(key, http=http, limiter=RateLimiter(10**6)), "CUSTOMER_REFUSED")
+        for _ in range(3):
+            lim.acquire()
+        res = outbox.execute(s, client, sh, "opt_out", {}, deadline=Deadline(1.0))
+        op = _op(s, res.op_id)
+    assert res.status == "unconfirmed" and res.landed == "no"
+    assert op.next_retry_at is not None and not outbox.is_unsent(op)
+
+
+# ------------------------------------------------------------------ R-04 N1: cancel_unsent
+
+def test_cancel_unsent_marks_only_never_sent_ops(mock_tms, monkeypatch):
+    srv, http, key, client = _setup(mock_tms)
+    with session_scope() as s:
+        sh = _shipment(s, client, "COD_NOT_READY")
+        cid = _conversation(s, sh, key=key, outcome=None)
+        unsent = _unsent_reattempt(s, srv, client, sh, monkeypatch, cid=cid)
+        monkeypatch.setattr(srv, "CHAOS_500_RATE", 1.0)  # prepaid: write and read-back 500 -> maybe sent
+        maybe = outbox.execute(s, client, sh, "prepaid", {}, conversation_id=cid)
+        monkeypatch.setattr(srv, "CHAOS_500_RATE", 0.0)
+        assert maybe.status == "failed" and maybe.landed == "unknown"
+        # An unsent op of an earlier NDR on the same shipment is not touched either.
+        old = WritebackOp(shipment_id=sh.id, ndr_id="OLD-NDR", action="rto", payload_json="{}",
+                          idempotency_key=f"ndr-old-{uuid.uuid4().hex}", status="failed", last_error=outbox.NOT_SENT + "x")
+        s.add(old)
+        s.commit()
+        n = outbox.cancel_unsent(s, sh, reason="declined")
+        a, b, c = _op(s, unsent.op_id), _op(s, maybe.op_id), _op(s, old.id)
+        ev = _events(s, sh.id, "writeback_cancelled")
+        again = outbox.cancel_unsent(s, sh, reason="declined")
+    assert n == 1 and again == 0 and again is not False
+    assert (a.status, a.next_retry_at, a.last_error) == ("rejected", None, "declined")
+    assert b.status == "failed" and b.next_retry_at is not None  # possibly sent: stays retryable
+    assert c.status == "failed"
+    assert len(ev) == 1 and ev[0] == {"action": "reattempt", "idempotency_key": a.idempotency_key, "op_id": a.id,
+                                      "reason": "declined", "landed": "no"}
+
+
+def test_cancel_unsent_then_a_different_slot_is_not_blocked(mock_tms, monkeypatch):
+    srv, http, key, client = _setup(mock_tms)
+    with session_scope() as s:
+        sh = _shipment(s, client)
+        _unsent_reattempt(s, srv, client, sh, monkeypatch)
+        assert outbox.execute(s, client, sh, "reattempt", D2).status == "duplicate_blocked"  # F1b while it is failed
+        assert outbox.cancel_unsent(s, sh, reason="new_proposal") == 1
+        res = outbox.execute(s, client, sh, "reattempt", D2)
+    assert res.ok
+    assert _bookings(http, key, sh.awb) == 1
+
+
+def test_cancel_unsent_returns_false_when_the_shipment_lock_is_busy(mock_tms, monkeypatch):
+    srv, http, key, client = _setup(mock_tms)
+    monkeypatch.setattr(outbox, "CANCEL_LOCK_TIMEOUT_S", 0.1)
+    with session_scope() as s:
+        sh = _shipment(s, client)
+        res = _unsent_reattempt(s, srv, client, sh, monkeypatch)
+        held, release = threading.Event(), threading.Event()
+
+        def holder():
+            with locks.shipment_lock(sh.tenant, sh.awb):
+                held.set()
+                release.wait(5)
+
+        t = threading.Thread(target=holder)
+        t.start()
+        held.wait(5)
+        try:
+            out = outbox.cancel_unsent(s, sh, reason="opt_out")
+        finally:
+            release.set()
+            t.join(5)
+        op = _op(s, res.op_id)
+    assert out is False and op.status == "failed" and outbox.is_unsent(op)
+
+
+# ------------------------------------------------------------------ R-04 N3: apply_retry_success hook
+
+def _resumable_reattempt(s, srv, client, sh, cid, monkeypatch):
+    monkeypatch.setattr(srv, "FAIL_NEXT_WRITES", 1)
+    first = outbox.execute(s, client, sh, "reattempt", D1, conversation_id=cid)
+    assert first.status == "failed" and first.landed == "unknown"
+    _due(s, first.op_id)
+    return first
+
+
+def test_n3_retry_success_calls_the_orchestrator_hook(mock_tms, monkeypatch):
+    srv, http, key, client = _setup(mock_tms)
+    calls = []
+
+    def hook(session, conv, op):
+        calls.append((conv.id, op.id, op.status, locks._CONVERSATIONS.get(conv.id).locked()))
+        conv.state = "RESOLVED"
+        session.add(conv)
+        return True
+
+    monkeypatch.setattr(outbox, "_retry_success_hook", lambda: hook)
+    with session_scope() as s:
+        sh = _shipment(s, client)
+        cid = _conversation(s, sh, key=key, outcome="handoff")
+        first = _resumable_reattempt(s, srv, client, sh, cid, monkeypatch)
+        stats = outbox.retry_failed(s, client_for=lambda o, x: client, op_ids=[first.op_id])
+        conv = s.exec(select(Conversation).where(Conversation.id == cid).execution_options(populate_existing=True)).one()
+    assert stats["ok"] == 1
+    assert calls == [(cid, first.op_id, "succeeded", True)]  # under the conversation lock
+    assert conv.state == "RESOLVED" and conv.outcome == "reattempt"  # the hook's change is committed
+
+
+def test_n3_hook_is_called_even_when_the_outcome_is_kept(mock_tms, monkeypatch):
+    srv, http, key, client = _setup(mock_tms)
+    calls = []
+    monkeypatch.setattr(outbox, "_retry_success_hook", lambda: (lambda s_, c, o: calls.append(o.id) or False))
+    with session_scope() as s:
+        sh = _shipment(s, client)
+        cid = _conversation(s, sh, key=key, outcome="opt_out")
+        first = _resumable_reattempt(s, srv, client, sh, cid, monkeypatch)
+        outbox.retry_failed(s, client_for=lambda o, x: client, op_ids=[first.op_id])
+        conv = s.get(Conversation, cid)
+    assert calls == [first.op_id] and conv.outcome == "opt_out"
+
+
+def test_n3_without_the_hook_update_conversation_only_sets_the_outcome(mock_tms, monkeypatch):
+    srv, http, key, client = _setup(mock_tms)
+    monkeypatch.setattr(outbox, "_retry_success_hook", lambda: None)
+    with session_scope() as s:
+        sh = _shipment(s, client)
+        cid = _conversation(s, sh, key=key, outcome="handoff")
+        first = _resumable_reattempt(s, srv, client, sh, cid, monkeypatch)
+        stats = outbox.retry_failed(s, client_for=lambda o, x: client, op_ids=[first.op_id])
+        conv = s.exec(select(Conversation).where(Conversation.id == cid).execution_options(populate_existing=True)).one()
+    assert stats["ok"] == 1 and conv.outcome == "reattempt" and conv.state == "HANDOFF"
+
+
+def test_n3_hook_lookup_is_lazy_and_tolerates_a_missing_function(monkeypatch):
+    import types
+
+    fake = types.ModuleType("app.agent.orchestrator")
+    monkeypatch.setitem(__import__("sys").modules, "app.agent.orchestrator", fake)
+    import app.agent as agent_pkg
+    monkeypatch.setattr(agent_pkg, "orchestrator", fake, raising=False)
+    assert outbox._retry_success_hook() is None
+    fake.apply_retry_success = lambda s, c, o: True
+    assert outbox._retry_success_hook() is fake.apply_retry_success
+
+
+def test_n3_a_failing_hook_keeps_the_outcome_and_never_raises(mock_tms, monkeypatch):
+    srv, http, key, client = _setup(mock_tms)
+
+    def hook(session, conv, op):
+        conv.state = "BROKEN"
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(outbox, "_retry_success_hook", lambda: hook)
+    with session_scope() as s:
+        sh = _shipment(s, client)
+        cid = _conversation(s, sh, key=key, outcome="handoff")
+        first = _resumable_reattempt(s, srv, client, sh, cid, monkeypatch)
+        stats = outbox.retry_failed(s, client_for=lambda o, x: client, op_ids=[first.op_id])
+        conv = s.exec(select(Conversation).where(Conversation.id == cid).execution_options(populate_existing=True)).one()
+    assert stats["ok"] == 1 and stats["errors"] == 0
+    assert conv.outcome == "reattempt" and conv.state == "HANDOFF"

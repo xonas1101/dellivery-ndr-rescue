@@ -533,7 +533,9 @@ def test_config_and_auth_errors_are_failed_never_rejected(status, body, caplog):
         sh = _local_shipment(s, client.tenant, f"SEQ-CFG-{status}")
         res = outbox.execute(s, client, sh, "rto", {"reason": "r"})
         op = s.get(WritebackOp, res.op_id)
-    assert res.status == "failed" and op.last_error.startswith("config/auth:")
+    # Refused before acting (landed="no"): never auto-retried (R-04 N1), marked NOT_SENT.
+    assert res.status == "failed" and res.landed == "no" and op.last_error.startswith(outbox.NOT_SENT + "config/auth:")
+    assert op.next_retry_at is None
     assert any("config/auth" in r.getMessage() for r in caplog.records)
 
 
@@ -627,10 +629,9 @@ def test_retry_job_never_retargets_a_superseded_ndr(mock_tms, monkeypatch):
     srv, http, key, client = _setup(mock_tms, max_retries=0)
     with session_scope() as s:
         sh = _new_shipment(s, client)
-        monkeypatch.setattr(srv, "CHAOS_500_RATE", 1.0)
+        monkeypatch.setattr(srv, "FAIL_NEXT_WRITES", 1)  # the write itself 500s: may have landed (retryable)
         first = outbox.execute(s, client, sh, "reattempt", D1)
-        monkeypatch.setattr(srv, "CHAOS_500_RATE", 0.0)
-        assert first.status == "failed"
+        assert first.status == "failed" and first.landed == "unknown"
         http.post(f"/v1/_debug/shipments/{sh.awb}/delivery_failed", params={"api_key": key})
         sh, is_new = upsert_ndr(s, client.tenant, client.get_ndr(sh.awb))
         s.commit()
@@ -651,11 +652,10 @@ def test_retry_job_isolates_each_op(mock_tms, monkeypatch):
     with session_scope() as s:
         a = _new_shipment(s, client)
         b = _new_shipment(s, client)
-        monkeypatch.setattr(srv, "CHAOS_500_RATE", 1.0)
+        monkeypatch.setattr(srv, "FAIL_NEXT_WRITES", 2)  # both writes 500 after a clean pre-check
         ra = outbox.execute(s, client, a, "reattempt", D1)
         rb = outbox.execute(s, client, b, "reattempt", D1)
-        assert ra.status == rb.status == "failed"
-        monkeypatch.setattr(srv, "CHAOS_500_RATE", 0.0)
+        assert ra.status == rb.status == "failed" and ra.landed == rb.landed == "unknown"
         _make_due(s, ra.op_id)
         _make_due(s, rb.op_id)
 
