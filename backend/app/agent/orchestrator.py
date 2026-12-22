@@ -70,7 +70,8 @@ from app.agent import slots, templates
 from app.agent.lang import LANGUAGES, UNDETERMINED, detect_language, normalize_language
 from app.agent.nlu import (
     ABUSE, ADDRESS, CONFIRM_NO, CONFIRM_YES, DISCOUNT, NOT_ORDERED, OFF_TOPIC, OPENER, PREPAID, REFUSE,
-    RESCHEDULE, UNCLEAR, AddressInfo, Understanding, city_for_pincode, city_in_text, line1_suspect, understand,
+    RESCHEDULE, UNCLEAR, AddressInfo, Understanding, city_for_pincode, city_in_text, drop_city_tail, line1_suspect,
+    place_from_line1, understand,
 )
 from app.config import get_settings
 from app.models import Conversation, Message, OptOut, Shipment, WritebackOp, utcnow
@@ -106,6 +107,9 @@ RESUME_INTENTS = frozenset({RESCHEDULE, ADDRESS, PREPAID, REFUSE, NOT_ORDERED})
 HAND_BACK = "hand_back"
 # A write that never reached the TMS is offered again this many times before the handoff.
 MAX_NOT_SENT_RETRIES = 1
+# C-fix6 N1: an address line refused (suspect, or a "yes but ..." fragment) this many times goes to ops
+# (handoff reason `address_unclear`) instead of asking for the line yet again.
+MAX_LINE_REFUSALS = 2
 
 # C3.4: RTO reasons are constant codes chosen here, never customer text.
 RTO_NOT_ORDERED = "CUSTOMER_NOT_ORDERED"
@@ -668,6 +672,12 @@ def _resolved_turn(session: Session, conv: Conversation, ctx: dict, turn: _Turn,
         _handoff(session, conv, "slot_change_after_booking")
         turn.send("slot_change_handoff", lang)
         return
+    if (conv.outcome == "rto" and u.intent in (REFUSE, NOT_ORDERED) and not u.keep_parcel
+            and not ({RESCHEDULE, ADDRESS, PREPAID} & set(u.intents))):
+        # C-fix6 N3: the return is already done and the customer says it again ("yes, don't deliver"):
+        # repeat the outcome (only while its op is still ok), never a handoff or a second write.
+        _announce_outcome(session, conv, turn, lang, "rto")
+        return
     if u.intent in (RESCHEDULE, ADDRESS, PREPAID, REFUSE, NOT_ORDERED):
         # Any change after a successful write needs a human; never a second write from here.
         _handoff(session, conv, "slot_change_after_booking" if booked else "other")
@@ -690,7 +700,10 @@ def _active_turn(session: Session, client: TmsClient, conv: Conversation, shipme
     expecting_address = expecting_prev == "address"
     rto_unclear = int(ctx.pop("rto_unclear", 0) or 0)  # R-04b F7: set again only by an unclear turn
     conv.state = COLLECTING  # OPENED means no customer turn yet (C3.2); a confirm-back sets it again
-    if u.intent not in (UNCLEAR, OPENER):
+    # C-fix6 N2: a bare "yes" / "haan" to "Which city?" or to an address question answers nothing:
+    # it counts as unclear (MAX_UNCLEAR still hands off), it never resets the count.
+    yes_to_open_question = u.intent == CONFIRM_YES and not pending and expecting_prev in ("city", "address")
+    if u.intent not in (UNCLEAR, OPENER) and not yes_to_open_question:
         ctx["unclear"] = 0
     slot_in_turn = (RESCHEDULE in u.intents and u.slot is not None
                     and (u.slot.date is not None or u.slot.slot is not None))
@@ -709,10 +722,21 @@ def _active_turn(session: Session, client: TmsClient, conv: Conversation, shipme
         # R-04b F1: a return cannot be undone, so it needs an explicit yes ("yes", "haan", "ஆம்",
         # "return it"): a bare "ok" / "theek hai" / "சரி" is unclear and the question is asked again.
         weak_rto_yes = confirm_yes and u.weak_yes
-        confirm_yes = (confirm_yes and not u.weak_yes) or (u.intent == REFUSE and u.return_ask and not u.keep_parcel)
+        # C-fix6 N3: an explicit leading yes plus a refusal ("yes, cancel it", "Yes. Do not deliver it.",
+        # "haan wapas kar do, mujhe nahi chahiye") is the yes the return question asked for, unless the
+        # turn also keeps the parcel ("yes, don't cancel") or asks for a delivery day / another action.
+        yes_refusal = (u.intent in (REFUSE, NOT_ORDERED) and u.strong_leading_yes and not u.keep_parcel
+                       and not ({RESCHEDULE, ADDRESS, PREPAID, DISCOUNT, OFF_TOPIC} & set(u.intents)))
+        confirm_yes = ((confirm_yes and not u.weak_yes) or (u.intent == REFUSE and u.return_ask and not u.keep_parcel)
+                       or yes_refusal)
 
     if pending and (confirm_yes or insists_rto or again_prepaid):
         _confirmed(session, client, conv, shipment, ctx, turn, lang, pending, now)
+        booked = _booking(ctx.get("booked") or {}) if pending_action == "reattempt" else None
+        if u.followup_question and booked is not None and conv.state == RESOLVED:
+            # C-fix6 N4: "Yes correct, what time will he come?": booked, then a fixed honest line (no
+            # exact time, no call promise). Only after the write succeeded.
+            turn.send("visit_time_info", lang, date=booked[0], slot=booked[1])
     elif pending_action == "rto" and u.keep_parcel and u.intent not in (DISCOUNT, OFF_TOPIC):
         # R-04b F1/F7: "don't return it", "I'll take it", "wapas mat bhejo" while the return question
         # is open: it is declined (never an RTO). A delivery slot in the same turn is proposed directly.
@@ -752,6 +776,11 @@ def _active_turn(session: Session, client: TmsClient, conv: Conversation, shipme
         _rto_turn(session, conv, ctx, turn, lang, pending, RTO_NOT_ORDERED)
     elif u.intent == CONFIRM_YES:
         # A bare "yes" with no open confirm-back is never acted on: offer what is missing.
+        if yes_to_open_question:
+            ctx["unclear"] = int(ctx.get("unclear", 0)) + 1
+            if ctx["unclear"] >= MAX_UNCLEAR:
+                _unclear_handoff(session, conv, shipment, ctx, turn, lang)
+                return
         _ask_missing(conv, ctx, turn, lang, now, expecting_address, expecting_city=expecting_prev == "city")
     elif u.intent == OPENER:
         # "Hi, who is this?" / "mera parcel kab aayega?": the NDR reason and its ask (R-04 F1).
@@ -768,11 +797,7 @@ def _unclear(session: Session, conv: Conversation, shipment: Shipment, ctx: dict
     """An unclear turn: a clarifying question, the open confirm-back again, or ops after MAX_UNCLEAR."""
     ctx["unclear"] = int(ctx.get("unclear", 0)) + 1
     if ctx["unclear"] >= MAX_UNCLEAR:
-        soft = not _has_ops(session, shipment) and not _taken_over(conv)
-        _handoff(session, conv, "unclear", soft=soft)
-        if soft:
-            ctx["soft_handoff"] = True
-        turn.send("handoff", lang)
+        _unclear_handoff(session, conv, shipment, ctx, turn, lang)
     elif pending and pending.get("action") == "rto" and rto_unclear:
         # R-04b F7: a second unclear answer to the return question ("hmm let me check with my wife",
         # "ok I'll ask her"): the question is dropped, nothing is written, and we ask for a delivery
@@ -796,6 +821,16 @@ def _unclear(session: Session, conv: Conversation, shipment: Shipment, ctx: dict
         if expecting_prev == "address":
             ctx["expecting"] = "address"  # keep reading the next turn leniently as an address
         turn.send("clarify", lang)
+
+
+def _unclear_handoff(session: Session, conv: Conversation, shipment: Shipment, ctx: dict, turn: _Turn,
+                     lang: str | None) -> None:
+    """The MAX_UNCLEAR handoff: soft while no op exists and no human has taken over (R-04 F1)."""
+    soft = not _has_ops(session, shipment) and not _taken_over(conv)
+    _handoff(session, conv, "unclear", soft=soft)
+    if soft:
+        ctx["soft_handoff"] = True
+    turn.send("handoff", lang)
 
 
 def _opener(conv: Conversation, turn: _Turn, lang: str | None, now: datetime) -> None:
@@ -966,6 +1001,12 @@ def _ask_confirm(session: Session, conv: Conversation, ctx: dict, turn: _Turn, l
     same = bool(prev) and prev.get("action") == action and prev.get("payload") == payload
     if retries is None:
         retries = int(prev.get("retries") or 0) if same else 0
+    # C-fix6 N3: the same confirm-back asked again (a re-ask, not the one-time not-sent retry) counts
+    # toward MAX_UNCLEAR: the third identical re-ask goes to ops instead, so no loop is possible.
+    asks = int(prev.get("asks") or 0) + 1 if same and key not in _RETRY_KEY.values() else 0
+    if asks >= MAX_UNCLEAR:
+        _unclear_handoff(session, conv, turn.shipment, ctx, turn, lang)
+        return
     unsent = ctx.get("unsent")
     stale_unsent = isinstance(unsent, dict) and (unsent.get("action"), unsent.get("payload")) != (action, payload)
     if (prev and not same) or stale_unsent:
@@ -980,6 +1021,8 @@ def _ask_confirm(session: Session, conv: Conversation, ctx: dict, turn: _Turn, l
     ctx["pending"] = {"action": action, "payload": payload}
     if retries:
         ctx["pending"]["retries"] = retries
+    if asks:
+        ctx["pending"]["asks"] = asks
     conv.state = AWAITING_CONFIRMATION
     _event(session, conv, "confirm_back", {"action": action, "payload": payload, "message_id": msg.id})
 
@@ -1047,15 +1090,13 @@ def _address_turn(session: Session, client: TmsClient, conv: Conversation, shipm
         # R-04b F2: "yes but the flat is 9B" / "haan par ..." while the address confirm-back is open is a
         # correction of one part, never a new line1: ask for the full address line again. No write.
         ctx["address"]["line1"] = _one_line(pending["payload"].get("line1"))
-        ctx["expecting"] = "address"
-        turn.send("ask_address_line", lang)
+        _refuse_line(session, conv, ctx, turn, lang)
         return
     if line1 and line1_suspect(line1):
         # R-04b F2: a line1 that starts with a yes/no, holds an insult, or is only filler / a fragment is
         # never confirmed back (or written): ask for the address line again.
         ctx["address"]["line1"] = None
-        ctx["expecting"] = "address"
-        turn.send("ask_address_line", lang)
+        _refuse_line(session, conv, ctx, turn, lang)
         return
 
     if info.invalid_pincodes and not info.pincode:
@@ -1078,6 +1119,9 @@ def _address_turn(session: Session, client: TmsClient, conv: Conversation, shipm
     payload = {"line1": line1, "pincode": pin}
     if landmark:
         payload["landmark"] = landmark
+    pending_city = pending["payload"].get("city") if pending_address else None
+    if pending_city:
+        payload["line1"] = drop_city_tail(line1, pending_city)
     if pending_address and u.leading_yes and {k: v for k, v in pending["payload"].items() if k != "city"} == payload:
         # "Yes, <the same address>": the confirmation itself (the pincode was checked last turn).
         _confirmed(session, client, conv, shipment, ctx, turn, lang, pending, now)
@@ -1101,6 +1145,8 @@ def _address_turn(session: Session, client: TmsClient, conv: Conversation, shipm
         turn.send("ask_city", lang)
         return
     payload["city"] = city
+    # C-fix6 N5: a last line part naming the same city is not repeated ("Kolkata, Kolkata").
+    payload["line1"] = drop_city_tail(line1, city)
     ctx["address"]["city"], ctx["address"]["city_circle"] = city, pin[:2]
     _ask_confirm(session, conv, ctx, turn, lang, "address", payload, "confirm_address",
                  fields=dict(payload), prev=pending)
@@ -1124,7 +1170,21 @@ def _address_city(shipment: Shipment, pin: str, line1: str, stored: dict) -> str
     given = stored.get("city")
     if isinstance(given, str) and given.strip() and stored.get("city_circle") in (None, pin[:2]):
         return _one_line(given)
-    return city_in_text(line1)
+    # C-fix6 N2: a major city named in the line, else the place named at its end ("..., Noida").
+    return city_in_text(line1) or place_from_line1(line1)
+
+
+def _refuse_line(session: Session, conv: Conversation, ctx: dict, turn: _Turn, lang: str | None) -> None:
+    """Ask for the address line again; after MAX_LINE_REFUSALS refusals, ops take over (C-fix6 N1:
+    never a loop)."""
+    ctx["line_refusals"] = int(ctx.get("line_refusals", 0) or 0) + 1
+    if ctx["line_refusals"] >= MAX_LINE_REFUSALS:
+        ctx.pop("expecting", None)
+        _handoff(session, conv, "address_unclear")
+        turn.send("handoff", lang)
+        return
+    ctx["expecting"] = "address"
+    turn.send("ask_address_line", lang)
 
 
 def _check_pincode(session: Session, client: TmsClient, conv: Conversation, pincode: str) -> str | None:

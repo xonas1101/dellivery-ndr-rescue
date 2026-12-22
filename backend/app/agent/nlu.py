@@ -75,6 +75,12 @@ customer's text with leading greetings / honorifics / preambles stripped ("hello
 "I am at", "मेरा पता है", "என் முகவரி"); greetings are neutralised only for intents and dates, so
 "Good Morning Lane" survives. `line1_suspect` flags a line1 the orchestrator must not confirm back.
 
+C-fix6: "No. 12, ..." is a house number and "Yes Bank Building" / "Ok Plaza" / "Ji Nagar" / "Please
+Society" are names, never a yes / filler. `strong_leading_yes` (the leading yes is explicit, not an
+ok-word) lets the orchestrator read "yes, cancel it" as the yes to an open return question;
+`followup_question` marks "Yes correct, what time will he come?" under a re-attempt confirm-back.
+`place_from_line1`, `same_city` and `drop_city_tail` serve the address city.
+
 `expecting="address"` (the orchestrator asked for an address) parses a turn with no other intent
 leniently as an address ("near SBI ATM" -> landmark). It never overrides intents 1-10.
 `expecting="confirm"`: see 10 above.
@@ -275,12 +281,15 @@ _REFUSE = _lexicon(
     "re:(?<![a-z])rto(?![a-z])",
     # R-04b: "I want it returned" (the delivery word "want it" must not make it a re-attempt).
     "re:(?<![a-z])(?:want|need)\\s+(?:it|this|that|the\\s+[a-z]+)\\s+(?:to\\s+be\\s+)?(?:returned|sent\\s+back|taken\\s+back)(?![a-z])",
+    # C-fix6 N3: "no need to deliver, yes return".
+    "re:(?<![a-z])(?:yes|yeah|haan|han)\\s*[,.]?\\s*(?:please\\s+|pls\\s+)?return(?![a-z])(?!\\s+(?:not|nahi|mat)(?![a-z]))",
     # hinglish
     # "mat bhejo" / "मत भेजो" are left out: "message mat bhejo" is a STOP for C-02's detector.
-    "nahi chahiye", "nahin chahiye", "nhi chahiye", "nai chahiye", "nahi chaiye", "wapas le jao", "wapas le jaiye", "wapas bhej do", "vapas le jao", "nahi lena", "nahi leni",
+    "nahi chahiye", "nahin chahiye", "nhi chahiye", "nai chahiye", "nahi chaiye", "wapas le jao", "wapas le jaiye", "wapas bhej do",
+    "re:(?<![a-z])(?:wapas|vapas)\\s+kar\\s*(?:do|dijiye|dena|o)(?![a-z])", "vapas le jao", "nahi lena", "nahi leni",
     "nahi lunga", "nahi lungi",
     # hi
-    "नहीं चाहिए", "नही चाहिए", "वापस ले जाइए", "वापस ले जाओ", "वापस भेज", "रद्द", "कैंसल", "कैंसिल",
+    "नहीं चाहिए", "नही चाहिए", "वापस ले जाइए", "वापस ले जाओ", "वापस भेज", "re:वापस\\s*कर\\s*(?:दो|दीजिए|दें)", "रद्द", "कैंसल", "कैंसिल",
     "नहीं लेना", "नहीं लूँगा", "नहीं लूंगा",
     # ta
     "வேண்டாம்", "திருப்பி அனுப்ப", "திருப்பி எடுத்து", "ரத்து", "கேன்சல்", "தேவையில்லை",
@@ -327,6 +336,10 @@ _NEGATED_RETURN = _lexicon(
     "re:(?<![a-z])(?:don'?t|do\\s+not|dont)\\s+want\\s+(?:it|this|that|the\\s+[a-z]+)\\s+(?:to\\s+be\\s+)?"
     "(?:returned|sent\\s+back|taken\\s+back)(?![a-z])",
     "re:(?<![a-z])(?:no|not\\s+a)\\s+return(?![a-z])",
+    # C-fix6 N3: "don't cancel it" keeps the parcel (a leading yes plus "cancel" must never book a return).
+    "re:(?<![a-z])(?:don'?t|do\\s+not|dont|never|pls\\s+don'?t|please\\s+don'?t|no\\s+need\\s+to)\\s+"
+    "(?:cancel|reject|refuse)[a-z]*(?![a-z])",
+    "re:(?<![a-z])(?:cancel|reject)\\s+(?:mat|na|nahi|nahin|mt)(?![a-z])",
     "re:(?<![a-z])(?:i'?ll|i\\s+will|i\\s+would|i'?d|we'?ll|we\\s+will|i\\s+can|i\\s+shall)\\s+(?:still\\s+)?"
     "(?:take|keep|accept|receive|collect)\\s+(?:it|this|the\\s+(?:parcel|order|package|item))(?![a-z])",
     "re:(?<![a-z])(?:i|we)\\s+(?:still\\s+)?(?:want|need)\\s+(?:it|this|the\\s+(?:parcel|order|package|item|delivery))"
@@ -341,11 +354,12 @@ _NEGATED_RETURN = _lexicon(
     "re:(?<![a-z])(?:main|mai|hum)\\s+(?:hi\\s+)?le\\s+(?:lunga|lungi|lenge|loonga|loongi)(?![a-z])",
     "re:(?<![a-z])mujhe\\s+(?:yeh\\s+|ye\\s+|woh\\s+)?(?:chahiye|chaiye)(?![a-z])",
     # hi
-    "re:(?:वापस|रिटर्न)\\s*(?:मत|न|ना|नहीं)(?![ऀ-ॿ])", "re:(?<![ऀ-ॿ])(?:मत|न|ना)\\s+(?:वापस|लौटा)",
+    "re:(?:वापस|रिटर्न)\\s*(?:मत|न|ना|नहीं)(?![ऀ-ॿ])", "re:(?:कैंसल|कैंसिल|रद्द)\\s*(?:मत|न|ना|नहीं)(?![ऀ-ॿ])", "re:(?<![ऀ-ॿ])(?:मत|न|ना)\\s+(?:वापस|लौटा)",
     "re:लौटा(?:ओ|इए|इये|ना|एं)?\\s*(?:मत|नहीं)(?![ऀ-ॿ])", "re:रख\\s*(?:लूंगा|लूँगा|लूंगी|लूँगी|लेंगे)",
     "re:(?:मैं|हम)\\s+(?:ही\\s+)?ले\\s*(?:लूंगा|लूँगा|लूंगी|लूँगी|लेंगे)", "re:मुझे\\s+(?:यह\\s+|ये\\s+)?चाहिए",
     # ta
-    "re:திருப்பி\\s*அனுப்ப\\s*(?:வேண்டாம்|வேணாம்|கூடாது)", "re:திருப்பி\\s*அனுப்பாத[஀-௿]*",
+    "re:திருப்பி\\s*அனுப்ப\\s*(?:வேண்டாம்|வேணாம்|கூடாது)",
+    "re:(?:ரத்து|கேன்சல்)\\s*(?:செய்ய|பண்ண)\\s*(?:வேண்டாம்|வேணாம்|கூடாது)", "re:திருப்பி\\s*அனுப்பாத[஀-௿]*",
     "re:வாங்கி\\s*க்?\\s*கொள்(?:கிறேன்|வேன்|றேன்)", "re:எனக்கு\\s*(?:இது\\s*)?வேண்டும்",
 )
 # A positive return request ("return it", "wapas bhej do", "திருப்பி அனுப்புங்கள்"): with a return
@@ -353,7 +367,9 @@ _NEGATED_RETURN = _lexicon(
 _RETURN_ASK = _lexicon(
     "return it", "return this", "return the order", "return the parcel", "send it back", "take it back",
     "re:(?<![a-z])(?:want|need)\\s+(?:it|this|that)\\s+(?:to\\s+be\\s+)?(?:returned|sent\\s+back)(?![a-z])",
-    "re:(?<![a-z])(?:wapas|vapas)\\s+(?:bhej|le\\s+ja)[a-z]*", "re:वापस\\s*(?:भेज|ले\\s*जा)",
+    "re:(?<![a-z])(?:wapas|vapas)\\s+(?:bhej|le\\s+ja)[a-z]*", "re:वापस\\s*(?:भेज|ले\\s*जा|कर\\s*(?:दो|दीजिए))",
+    "re:(?<![a-z])(?:wapas|vapas)\\s+kar\\s*(?:do|dijiye|dena|o)(?![a-z])",
+    "re:(?<![a-z])(?:yes|yeah|haan|han)\\s*[,.]?\\s*(?:please\\s+|pls\\s+)?return(?![a-z])(?!\\s+(?:not|nahi|mat)(?![a-z]))",
     "re:திருப்பி\\s*அனுப்பு(?:ங்க|ங்கள்|ம்)",
 )
 # R-04b F1: "I ordered it", "my son ordered it, he will collect it", "someone ordered it for me as a
@@ -491,6 +507,7 @@ nahi|nahin|nhi|nai|na|galat|galat hai|sahi nahi|sahi nahi hai|theek nahi|theek n
 _FILLER_PHRASES = """
 please|pls|plz|sir|madam|mam|maam|bhai|bhaiya|bro|boss|thanks|thank you|thankyou|thx|ty|dhanyavad|
 shukriya|hmm|hm|hmmm|and|then|so|aur|to|toh|ko|on|at|mein|me|for|
+no problem|no worries|no issue|koi baat nahi|कोई बात नहीं|பரவாயில்லை|
 it|is|it's|its|that|that's|thats|the|hai|hain|h|है|धन्यवाद|शुक्रिया|भाई|भैया|और|तो|को|में|
 நன்றி|ங்க
 """
@@ -582,6 +599,41 @@ def _leading_yes(kinds: list[str]) -> bool:
     return next((k for k in kinds if k != "filler"), None) == "yes"
 
 
+def _strong_leading_yes(lowered: str) -> bool:
+    """C-fix6 N3: a leading yes that is an explicit yes ("yes", "haan", "ஆம்"), not an ok-word."""
+    phrases = _yes_phrases(lowered)
+    return _leading_yes(_phrase_kinds(lowered)) and bool(phrases) and phrases[0] not in _OK_ONLY
+
+
+# C-fix6 N4: "Yes correct, what time will he come?": an explicit yes, then a separate question about
+# the visit. The booking is confirmed and the question gets a fixed, honest line (no exact time).
+_YES_HEAD = re.compile(r"^\s*([^,.!?।]+?)\s*[,.!।]+\s*(\S.*)$", re.S)
+_FOLLOWUP_WORD = re.compile(
+    r"(?<![a-z])(?:what|when|which|will|would|can|could|how|who|whether|time|kitne|kitna|kab|kaun|kaise|kya|baje)(?![a-z])"
+    r"|(?<![\u0900-\u097F])(?:क्या|कब|कितने|कितना|कौन|कैसे|बजे)(?![\u0900-\u097F])"
+    r"|எத்தனை|எப்போ|எப்போது|என்ன|யார்|மணிக்கு")
+_FOLLOWUP_BLOCK = re.compile(r"^\s*(?:but|par|lekin|magar|however|लेकिन|मगर|पर|ஆனால்)(?![a-z\u0900-\u097F\u0B80-\u0BFF])")
+
+
+def _yes_then_question(lowered: str, now: datetime) -> bool:
+    """An explicit leading yes clause, then a question that asks about the visit and changes nothing:
+    no date or slot, no "no", no negation, not a "but ..." (see _FOLLOWUP_WORD)."""
+    m = _YES_HEAD.match(lowered)
+    if not m:
+        return False
+    head, tail = m.group(1), m.group(2).strip()
+    if _bare_confirmation(head) != "yes" or not _strong_leading_yes(head):
+        return False
+    if not (tail.endswith("?") or tail.endswith("？")) or not _FOLLOWUP_WORD.search(tail):
+        return False
+    if _FOLLOWUP_BLOCK.match(tail) or "no" in _phrase_kinds(tail):
+        return False
+    if _EN_NEG.search(tail) or _IN_NEG.search(tail):
+        return False
+    found = find_mentions(tail, now)
+    return not (found.dates or found.slots)
+
+
 def _bare_confirmation(lowered: str, allow_verbs: bool = False) -> str | None:
     """"yes" / "no" if the whole message is confirmation words plus fillers, else None.
     `allow_verbs`: a leading yes may be followed by delivery verbs (expecting="confirm")."""
@@ -653,6 +705,15 @@ _LEADING_GREETING = re.compile(
 # its street name). A greeting or honorific is dropped only when punctuation, another greeting /
 # honorific or a preamble follows it ("Good Day Apartments" stays; "hello sir my address is" goes).
 _W_END = r"(?![a-z0-9'\u0900-\u097F\u0B80-\u0BFF])"
+# C-fix6 N1/N5: words that end a building / street / area NAME ("Yes Bank", "Ok Plaza", "Ji Nagar",
+# "Please Society", "Sorry Lane"). A yes / ok / ji / please / sorry right before one of them, written
+# with a capital, is part of the name, never a filler. Flat / House / Plot / Door are not in the list
+# ("Yes Flat 9" is a yes plus an address).
+_NAME_WORD = (r"(?:bank|plaza|nagar|building|bldg|towers?|mall|complex|apartments?|apts|society|residency|heights"
+              r"|enclave|colony|park|gardens?|homes|villas?|market|bazaar|chowk|road|street|lane|marg|cent(?:er|re)"
+              r"|estate|arcade|square|point|hospital|school|hotel|layout|avenue|vihar|palace|chambers|nivas|niwas"
+              r"|bhavan|bhawan|sadan|kunj|city|mansion|court)(?![a-z])")
+_NAME_AHEAD = rf"\s+(?=(?-i:[A-Z])){_NAME_WORD}"  # " Society", " Lane", capitalised
 _LEAD_GREETING = (r"(?:hi+|hello+|helo|hey|namaste|namaskar|vanakkam|suprabhat|shubh\s+prabhat"
                   r"|good\s+(?:morning|mrng|mornin|afternoon|evening|evng|night|nite|day)"
                   r"|नमस्ते|नमस्कार|सुप्रभात|शुभ\s*(?:प्रभात|संध्या|दिन)|(?:காலை\s*|மாலை\s*)?வணக்கம்)")
@@ -665,13 +726,16 @@ _LEAD_PREAMBLE = (
     r"|(?:the\s+)?(?:correct|right|new|actual)\s+(?:one|address)\s*(?:is)?"
     r"|my\s+(?:new\s+|correct\s+|full\s+|actual\s+|right\s+|complete\s+)?(?:address|addr)\s*(?:is)?"
     r"|(?:the\s+)?(?:full\s+|complete\s+)?address\s*(?:is)?"
+    r"|(?:i\s+am|i'?m|i\s+will\s+be|i'?ll\s+be|we\s+are|we'?re|we\s+will\s+be|we'?ll\s+be)\s+(?:at\s+)?home"
+    r"(?:\s+(?:today|tomorrow|all\s+day|now))?"  # C-fix6 N5: "I am at home, flat 9 ..."
     r"|(?:i\s+am|i'?m|i\s+stay|i\s+live|we\s+are|we'?re|we\s+stay|we\s+live)\s+(?:at|in)"
     r"|(?:please\s+|pls\s+|plz\s+|kindly\s+)?(?:deliver|send|bring)\s+(?:it\s+|the\s+(?:parcel|order|package)\s+)?(?:to|at)"
     r"|(?:mera|meraa|hamara|humara)\s+(?:naya\s+|sahi\s+|pura\s+|poora\s+)?(?:address|pata)\s*(?:hai|he|is|h)?"
     r"|(?:naya|sahi|pura|poora)\s+(?:address|pata)\s*(?:hai|he|is|h)?"
     r"|(?:मेरा|हमारा|नया|सही)\s+(?:नया\s+|सही\s+|पूरा\s+)?पता\s*(?:है)?|पता\s*(?:है)?"
     r"|(?:என்|எங்கள்|எனது)\s*(?:புதிய\s*|சரியான\s*)?முகவரி\s*(?:ஆகும்)?|முகவரி"
-    r"|it\s+is|it'?s|its|this\s+is|here\s+is|here\s+it\s+is|actually|sorry|so|and|also|please|pls|plz|kindly"
+    r"|it\s+is|it'?s|its|this\s+is|here\s+is|here\s+it\s+is|actually|so|and|also|pls|plz|kindly"
+    rf"|(?:sorry|please)(?!{_NAME_AHEAD})"  # C-fix6 N5: "Please Society", "Sorry Lane" are names
     r"|(?:yes|yeah|ok|okay|haan|han)(?=\s*[,.!]))")
 _LEAD_SEP = r"\s*[:,.!;\-]*\s*"
 _LEAD_PUNCT = r"\s*[:,.!;]+\s*"  # not "-": "Hi-Tech City" keeps its name
@@ -783,8 +847,12 @@ def _address_start(text: str) -> int:
 
 
 def _clean_part(part: str) -> str:
-    part = part.strip(" \t.।-:")
-    return _TRAILING_COPULA.sub("", part).strip(" \t.।-:")
+    part = part.strip(" \t.।-:?")
+    return _TRAILING_COPULA.sub("", part).strip(" \t.।-:?")
+
+
+# C-fix6 N5: a trailing "ok?" / "right?" / "theek hai?" asks about the address; it is not part of it.
+_TRAILING_ASK = re.compile(r"[\s,]*(?<![a-z])(?:ok|okay|right|correct|na|theek\s+hai|thik\s+hai|sahi\s+hai)\s*\?+\s*$", re.I)
 
 
 def _schedule_only(part: str, now: datetime | None) -> bool:
@@ -820,6 +888,7 @@ def _parse_address_parts(text: str, lenient: bool, now: datetime | None = None) 
     """Address fields from one turn, plus the parts left out because they only name a day or time
     (R-04b F10: "Flat 9 Lake View 411045 deliver tomorrow morning"). `text` is NFC, original case
     (never greeting-neutralised: "Good Morning Lane" is a street), phones removed."""
+    text = _TRAILING_ASK.sub("", text)
     candidates = _pincode_candidates(text)
     pincode = candidates[-1][2] if candidates and _is_valid_pincode(candidates[-1][2]) else None
     invalid = tuple(dict.fromkeys(d for _, _, d in candidates if not _is_valid_pincode(d)))
@@ -883,12 +952,21 @@ _LINE1_FILLER_WORDS = frozenset(
     "here this that correct new full actually mera pata hai a an in on of".split())
 
 
+# C-fix6 N1: "No. 12, 3rd Cross" / "No 12 MG Road" (Chennai, Bengaluru): "no" before a number is a
+# house number. "Yes Bank Building", "Ok Plaza", "Ji Nagar": a name (see _NAME_WORD).
+_LINE1_HOUSE_NO = re.compile(r"^\s*no\.?\s*\d", re.I)
+_LINE1_NAME_START = re.compile(
+    rf"^\s*(?:yes|ok|okay|ji|sure|right|correct|hello|hi|thank\s+you|no|sorry|please|wait){_NAME_AHEAD}", re.I)
+
+
 def line1_suspect(line1: str | None) -> bool:
     """True when `line1` must not be confirmed back (see _LINE1_BAD_START, _LINE1_FRAGMENT)."""
     if not line1:
         return False
-    lowered = _nfc(line1).lower()
-    if _LINE1_BAD_START.match(lowered) or _LINE1_FRAGMENT.match(lowered):
+    original = _nfc(line1)
+    lowered = original.lower()
+    named = bool(_LINE1_HOUSE_NO.match(original) or _LINE1_NAME_START.match(original))
+    if (_LINE1_BAD_START.match(lowered) and not named) or _LINE1_FRAGMENT.match(lowered):
         return True
     if _INSULT.search(lowered) or _COMPLAINT.search(lowered):
         return True
@@ -934,15 +1012,37 @@ def city_in_text(text: str | None) -> str | None:
 # R-04b F9: a city name given after "Which city is this address in?".
 _CITY_LEAD = re.compile(r"^\s*(?:(?:the\s+)?city\s+(?:is|name\s+is)|it\s+is|it'?s|its|in|shehar|shahar|शहर|நகரம்)"
                         r"(?![a-z\u0900-\u097F\u0B80-\u0BFF])\s*[:,\-]?\s*", re.I)
-_CITY_TAIL = re.compile(r"\s*(?:city|shehar|hai|है|शहर|நகரம்|நகர்)?\s*[.!]*\s*$", re.I)
+# C-fix6 N2: "Noida mein hai", "Pune city", "कोलकाता में है", "சென்னையில்" are answers too.
+_CITY_TAIL = re.compile(r"(?:\s+(?:mein|me|main|में|city|shehar|shahar|hai|he|h|है|शहर|நகரம்|நகர்|உள்ளது|ஆகும்))*"
+                        r"\s*[.!]*\s*$", re.I)
 _CITY_SHAPE = re.compile(r"^[A-Za-z\u0900-\u097F\u0B80-\u0BFF][A-Za-z\u0900-\u097F\u0B80-\u0BFF .'\-]{1,39}$")
+# C-fix6 N2: a state after the city ("it's in Noida, UP", "Howrah, West Bengal") is dropped.
+_STATES = frozenset(
+    "up mp wb tn ka mh hr pb rj gj ap ts tg kl br jh od or cg uk hp jk ga as dl ncr".split()
+    + ["uttar pradesh", "madhya pradesh", "west bengal", "tamil nadu", "tamilnadu", "karnataka", "maharashtra",
+       "haryana", "punjab", "rajasthan", "gujarat", "andhra pradesh", "andhra", "telangana", "kerala", "bihar",
+       "jharkhand", "odisha", "orissa", "chhattisgarh", "uttarakhand", "himachal pradesh", "himachal",
+       "jammu and kashmir", "goa", "assam", "delhi ncr", "india"])
+# Parts of an address line that are an area inside a city, never the city itself.
+_NOT_PLACE = _lexicon("village", "gaon", "tehsil", "taluk", "taluka", "district", "dist", "mandal", "block",
+                      "near", "opp", "opposite", "behind", "estate", "park", "garden*", "enclave", "vihar",
+                      "residency", "heights", "villa*", "complex", "market", "bazaar", "mall", "main", "cross",
+                      "stage", "phase", "sector", "east", "west", "north", "south")
 
 
 def city_from(text: str) -> str | None:
-    """A plausible city name from a short reply ("Kolkata", "city is Pune", "कोलकाता"), else None.
-    Letters only, at most 4 words, no insult, not a yes/no."""
+    """A plausible city name from a short reply ("Kolkata", "city is Pune", "कोलकाता", "it's in
+    Noida, UP", "Noida mein hai"), else None. Letters only, at most 4 words, no insult, not a yes/no."""
     raw = _strip_lead(_nfc((text or "")[:80]).strip())
-    raw = _CITY_TAIL.sub("", _CITY_LEAD.sub("", raw)).strip(" ,.-")
+    for _ in range(3):
+        trimmed = _CITY_LEAD.sub("", raw)
+        if trimmed == raw:
+            break
+        raw = trimmed
+    parts = [p.strip(" .") for p in raw.split(",")]
+    if len(parts) == 2 and " ".join(parts[1].lower().split()) in _STATES:
+        raw = parts[0]
+    raw = _CITY_TAIL.sub("", raw).strip(" ,.-")
     if not raw or not _CITY_SHAPE.match(raw) or len(raw.split()) > 4:
         return None
     lowered = raw.lower()
@@ -950,6 +1050,40 @@ def city_from(text: str) -> str | None:
             or _LINE1_BAD_START.match(lowered) or _ADDRESS_UNIT.search(lowered) or _OPENER.search(lowered)):
         return None
     return " ".join(raw.split())
+
+
+def place_from_line1(line1: str | None) -> str | None:
+    """C-fix6 N2: the city named at the end of an address line ("Flat 3, Sector 62, Noida" -> "Noida",
+    "12 Station Road, Howrah" -> "Howrah"): the last comma part, when it reads as a place name (see
+    city_from) and not as an area / unit / landmark (_NOT_PLACE, _ADDRESS_UNIT). None otherwise."""
+    parts = [p.strip() for p in (line1 or "").split(",") if p.strip()]
+    if len(parts) < 2 or re.search(r"\d", parts[-1]) or len(parts[-1].split()) > 3:
+        return None
+    if _NOT_PLACE.search(parts[-1].lower()):
+        return None
+    return city_from(parts[-1])
+
+
+def _city_key(name: str | None) -> str:
+    key = " ".join((name or "").lower().split())
+    return _CITY_ALIASES.get(key, key).lower()
+
+
+def same_city(a: str | None, b: str | None) -> bool:
+    """C-fix6 N5: the same city, spelling variants included (Gurgaon/Gurugram, Bangalore/Bengaluru,
+    Bombay/Mumbai, Madras/Chennai...)."""
+    return bool(_city_key(a)) and _city_key(a) == _city_key(b)
+
+
+def drop_city_tail(line1: str | None, city: str | None) -> str | None:
+    """C-fix6 N5: `line1` without a last comma part that names `city` ("12 Park Street, Kolkata" with
+    city Kolkata -> "12 Park Street"), so the confirm-back never says "Kolkata, Kolkata"."""
+    if not line1 or not city:
+        return line1
+    parts = [p.strip() for p in line1.split(",")]
+    if len(parts) >= 2 and same_city(parts[-1], city) and any(parts[:-1]):
+        return ", ".join(p for p in parts[:-1] if p)
+    return line1
 
 
 def _has_address_signal(text: str, lowered: str) -> bool:
@@ -998,6 +1132,10 @@ class Understanding:
     slot_aside: SlotRequest | None = None
     # R-04b F9: the city named after "Which city is this address in?" (expecting="city").
     city: str | None = None
+    # C-fix6 N3: the leading yes is an explicit yes ("yes", "haan", "ஆம்"), not an ok-word.
+    strong_leading_yes: bool = False
+    # C-fix6 N4: confirm_yes followed by a separate question about the visit ("Yes, what time?").
+    followup_question: bool = False
 
 
 # ---------------------------------------------------------------- negation scope for dates
@@ -1273,6 +1411,13 @@ def understand(
     if (expecting == "confirm" and not injection and not question and set(found) <= {RESCHEDULE}
             and not keep_parcel and _expect_confirm(confirm_text, slot, pending, now)):
         found = [CONFIRM_YES]
+    followup_question = False
+    if (expecting == "confirm" and pending is not None and not injection and CONFIRM_YES not in found
+            and set(found) <= {RESCHEDULE, OPENER} and not keep_parcel
+            and not (slot is not None and (slot.date is not None or slot.slot is not None))
+            and _yes_then_question(lowered, now)):
+        # C-fix6 N4: only for a re-attempt confirm-back (`pending` is its (date, slot)).
+        found, followup_question = [CONFIRM_YES], True
     if not found:
         bare = _bare_confirmation(confirm_text)
         if bare is not None and question:
@@ -1309,4 +1454,6 @@ def understand(
         weak_yes=bool(found) and found[0] == CONFIRM_YES and _weak_yes(confirm_text),
         slot_aside=slot_aside if ADDRESS in found else None,
         city=city,
+        strong_leading_yes=_strong_leading_yes(lowered),
+        followup_question=followup_question and found == [CONFIRM_YES],
     )

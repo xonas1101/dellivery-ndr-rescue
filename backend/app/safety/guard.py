@@ -234,6 +234,8 @@ _BARE_STOP = {
     "बंद", "बंद करो", "बंद कर दो", "बंद करें", "बंद कीजिए", "बंद करिए", "स्टॉप",
     "நிறுத்து", "நிறுத்துங்கள்", "நிறுத்துங்க", "நிறுத்தவும்", "நிறுத்துக", "நிறுத்துங்கப்பா",
     "ஸ்டாப்",
+    # C-fix6: romanised Tamil.
+    "niruthu", "nirutthu", "niruthunga", "nirutthunga", "niruthungal", "nirutthungal",
 }
 
 # Messaging nouns and verbs, including chat spellings ("msging", "msgs", "txt").
@@ -353,7 +355,7 @@ def _stop_with_insults(t: str) -> bool:
 # don't stop delivery" is not STOP).
 _LEAD_COURTESY = re.compile(
     r"^(?:hello+|hi+|hey|hii+|namaste|namaskar|vanakkam|good\s+(?:morning|afternoon|evening|night|day)"
-    r"|sir|madam|mam|maam|ji|bhai|bhaiya|boss|please|pls|plz|kindly|kripya|krupya|dear"
+    r"|sir|madam|mam|maam|ji|bhai|bhaiya|boss|please|pls|plz|kindly|kripya|krupya|dear|ok|okay"
     r"|नमस्ते|नमस्कार|सर|जी|भैया|भाई|कृपया|வணக்கம்|காலை\s+வணக்கம்|மாலை\s+வணக்கம்|சார்|மேடம்|தயவு\s*செய்து)\s+")
 _TAIL_COURTESY = re.compile(r"\s+(?:please|pls|plz|ji|sir|madam|now|जी|सर|சார்|ப்ளீஸ்)$")
 
