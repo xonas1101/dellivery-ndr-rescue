@@ -46,6 +46,7 @@ services:
       # Render's proxy is the only way in: trust its X-Forwarded-Proto (https) ...
       - key: FORWARDED_ALLOW_IPS
         value: "*"
-      # ... and count auth failures per the X-Forwarded-For entry its proxy appended (C6.0).
+      # ... and count auth failures per the address Render's outermost proxy saw (C6.0). Render
+      # chains three hops: the xff_shape log line showed entries=3 for a plain request (22 Dec 2026).
       - key: AUTH_TRUSTED_PROXY_HOPS
-        value: "1"
+        value: "3"
