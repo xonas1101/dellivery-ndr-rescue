@@ -15,7 +15,8 @@ from sqlmodel import select
 from app.db import session_scope
 from app.ingest.service import upsert_ndr
 from app.models import Shipment, TimelineEvent, WritebackOp
-from app.tms.client import RateLimiter, TmsClient
+from app import locks
+from app.tms.client import Deadline, RateLimiter, TmsClient
 from app.writeback import outbox
 from tests.conftest import next_valid_day
 
@@ -372,13 +373,9 @@ def test_lock_timeout_is_unconfirmed_with_no_call_and_no_row(mock_tms):
     srv, http, key, client = _setup(mock_tms)
     with session_scope() as s:
         sh = _new_shipment(s, client)
-        lock = outbox.shipment_lock(sh.tenant, sh.awb)
-        lock.acquire()
-        try:
+        with locks.shipment_lock(sh.tenant, sh.awb):  # held elsewhere; the locks are not re-entrant
             before = client.stats["requests"]
-            res = outbox.execute(s, client, sh, "reattempt", D1, timeout=0.05)
-        finally:
-            lock.release()
+            res = outbox.execute(s, client, sh, "reattempt", D1, deadline=Deadline(0.05))
         assert res.status == "unconfirmed" and res.op_id is None and not res.ok
         assert client.stats["requests"] == before
         assert not s.exec(select(WritebackOp).where(WritebackOp.shipment_id == sh.id)).all()
