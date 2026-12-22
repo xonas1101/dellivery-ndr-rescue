@@ -16,6 +16,11 @@
   READBACK_RESERVE_S for the caller's read-back.
 - `get_client(key)` caches one client per key fingerprint (its own limiter);
   `set_client_builder` is the test seam.
+- Headroom (B-05, CONTRACTS C2.3): reads may use only `max_calls - TMS_WRITE_HEADROOM` slots of
+  the per-key window, so writes and the write path's own reads (pre-check, read-back) always
+  find a slot. Optional reads (polling, the start route's best-effort shipment read) are
+  non-blocking (`wait=False`) and keep TMS_OPTIONAL_HEADROOM slots free.
+- Pincode serviceability answers are cached per client (per key) for PINCODE_CACHE_TTL_S.
 """
 from __future__ import annotations
 
@@ -52,6 +57,8 @@ class TmsError(Exception):
         attempts: int = 0,
         uncertain: bool = False,
         deadline_exceeded: bool = False,
+        shape: bool = False,
+        budget_skipped: bool = False,
     ):
         super().__init__(message)
         self.status = status
@@ -60,6 +67,8 @@ class TmsError(Exception):
         self.attempts = attempts  # HTTP attempts made in this call
         self.uncertain = uncertain  # an earlier attempt in this call was lost (network error, 408 or 5xx)
         self.deadline_exceeded = deadline_exceeded  # stopped because the call's Deadline ran out (D10)
+        self.shape = shape  # a 2xx whose body is not the documented shape (adapter.ShapeError)
+        self.budget_skipped = budget_skipped  # wait=False and no slot outside the headroom: nothing sent
         err = adapter.parse_error(self.body)
         self.code = err["code"]
         self.tms_message = err["message"]
@@ -117,25 +126,51 @@ class RateLimiter:
         self.calls: deque[float] = deque()
         self.lock = threading.Lock()
 
-    def acquire(self, timeout: float | None = None) -> float:
-        """Blocks until a call is allowed. Returns seconds waited.
+    def _limit(self, headroom: int) -> int:
+        # A headroom never blocks a caller outright: at least one slot stays usable.
+        return self.max_calls - max(0, min(int(headroom), self.max_calls - 1))
+
+    def _admit(self, headroom: int) -> float:
+        """Take a slot if one is free outside `headroom` (returns 0), else the seconds until one is.
+        Caller holds self.lock."""
+        now = self.clock()
+        while self.calls and now - self.calls[0] >= self.per_s:
+            self.calls.popleft()
+        limit = self._limit(headroom)
+        if len(self.calls) < limit:
+            self.calls.append(now)
+            return 0.0
+        return self.per_s - (now - self.calls[len(self.calls) - limit]) + 0.01
+
+    def acquire(self, timeout: float | None = None, headroom: int = 0) -> float:
+        """Blocks until a call is allowed while keeping `headroom` slots of the window free.
+        Returns seconds waited.
 
         With `timeout`, a slot that will not free up within it raises
         TmsError(deadline_exceeded=True) at once, without waiting and without a request."""
         waited = 0.0
         while True:
             with self.lock:
-                now = self.clock()
-                while self.calls and now - self.calls[0] >= self.per_s:
-                    self.calls.popleft()
-                if len(self.calls) < self.max_calls:
-                    self.calls.append(now)
+                wait = self._admit(headroom)
+                if wait == 0.0:
                     return waited
-                wait = self.per_s - (now - self.calls[0]) + 0.01
             if timeout is not None and waited + wait > timeout:
                 raise _deadline_error("rate-limit wait exceeds deadline")
             self.sleep(wait)
             waited += wait
+
+    def try_acquire(self, headroom: int = 0) -> bool:
+        """Non-blocking: take a slot only if `headroom` slots stay free afterwards."""
+        with self.lock:
+            return self._admit(headroom) == 0.0
+
+    def free(self) -> int:
+        """Slots free in the current window."""
+        with self.lock:
+            now = self.clock()
+            while self.calls and now - self.calls[0] >= self.per_s:
+                self.calls.popleft()
+            return self.max_calls - len(self.calls)
 
 
 _LIMITERS: dict[str, RateLimiter] = {}
@@ -165,6 +200,7 @@ class TmsClient:
         sleep: Callable[[float], None] = time.sleep,
         base_backoff_s: float = 0.5,
         max_backoff_s: float = 8.0,
+        clock: Callable[[], float] = time.monotonic,
     ):
         s = get_settings()
         self.api_key = api_key
@@ -176,7 +212,10 @@ class TmsClient:
         self.sleep = sleep
         self.base_backoff_s = base_backoff_s
         self.max_backoff_s = max_backoff_s
-        self.stats = {"requests": 0, "retries": 0, "rate_limited": 0, "replays": 0}
+        self.stats = {"requests": 0, "retries": 0, "rate_limited": 0, "replays": 0, "budget_skips": 0, "pincode_cache_hits": 0}
+        self.clock = clock
+        self._pincodes: dict[str, tuple[float, dict]] = {}  # pincode -> (expires at, parsed answer)
+        self._pincodes_lock = threading.Lock()
 
     # ------------------------------------------------------------ core
 
@@ -195,15 +234,29 @@ class TmsClient:
         deadline: Deadline | None = None,
         attempt_timeout_s: float | None = None,
         reserve_s: float = 0.0,
+        headroom: int | None = None,
+        wait: bool = True,
+        max_retries: int | None = None,
+        between_attempts: Callable[[int], None] | None = None,
     ) -> TmsResponse:
         """One logical call, with retries, inside `deadline` (default: TMS_READ_DEADLINE_S).
 
         Attempts, limiter waits, backoff and Retry-After waits all stop `reserve_s` before the
         deadline; each attempt's httpx timeout is min(attempt cap, time left). When time runs
-        out the call raises TmsError(deadline_exceeded=True) instead of waiting past it."""
+        out the call raises TmsError(deadline_exceeded=True) instead of waiting past it.
+
+        - `headroom`: limiter slots this call must leave free (None: TMS_WRITE_HEADROOM, the
+          read default; writes pass 0). With `wait=False` a call that finds no such slot raises
+          TmsError(budget_skipped=True) at once and sends nothing.
+        - `between_attempts(attempts)`: called after an attempt whose outcome is unknown (network
+          error, 408, 5xx) and before the next one. It may raise to end the call (the outbox
+          uses it to read the shipment back before re-sending a write)."""
         s = get_settings()
         if deadline is None:
             deadline = Deadline(s.tms_read_deadline_s)
+        if headroom is None:
+            headroom = s.tms_write_headroom
+        retries = self.max_retries if max_retries is None else max_retries
         cap = attempt_timeout_s if attempt_timeout_s is not None else s.tms_timeout_s
         headers = adapter.auth_headers(self.api_key)
         if idempotency_key:
@@ -224,16 +277,23 @@ class TmsClient:
             self.stats["retries"] += 1
             self.sleep(seconds)
 
-        for attempt in range(self.max_retries + 1):
+        for attempt in range(retries + 1):
             avail = deadline.remaining() - reserve_s
             if avail <= 0:
                 raise out_of_time()
-            try:
-                self.limiter.acquire(timeout=avail)
-            except TmsError as e:
-                if not e.deadline_exceeded:
-                    raise
-                raise out_of_time() from None
+            if not wait:
+                if not self.limiter.try_acquire(headroom):
+                    self.stats["budget_skips"] += 1
+                    log.info("tms %s %s skipped: rate budget kept for agent traffic", method, route)
+                    raise TmsError("rate budget kept for agent traffic", retryable=True, attempts=attempts,
+                                   uncertain=uncertain, budget_skipped=True)
+            else:
+                try:
+                    self.limiter.acquire(timeout=avail, headroom=headroom)
+                except TmsError as e:
+                    if not e.deadline_exceeded:
+                        raise
+                    raise out_of_time() from None
             r = min(cap, deadline.remaining() - reserve_s)
             if r <= 0:
                 raise out_of_time()
@@ -271,29 +331,32 @@ class TmsClient:
                     self.stats["rate_limited"] += 1
                     retry_after = _retry_after(resp)
                     log.warning("tms %s %s 429 retry_after=%.1fs", method, route, retry_after)
-                    if attempt < self.max_retries:
+                    if attempt < retries:
                         wait_or_stop(retry_after)
                     continue
                 uncertain = True
                 log.warning("tms %s %s -> %d attempt=%d", method, route, resp.status_code, attempt)
-            if attempt < self.max_retries:
+            if attempt < retries:
+                if between_attempts is not None:
+                    between_attempts(attempts)  # may raise (e.g. the write is visible on read-back)
                 wait_or_stop(self._backoff(attempt))
         assert last_err is not None
         log.warning("tms %s %s gave up after %d attempts status=%s code=%s", method, route, attempts, last_err.status, last_err.code)
         raise last_err
 
     def request(self, method: str, path: str, *, params: dict | None = None, json: dict | None = None, idempotency_key: str | None = None,
-                deadline: Deadline | None = None) -> dict:
-        return self.send(method, path, params=params, json=json, idempotency_key=idempotency_key, deadline=deadline).body
+                deadline: Deadline | None = None, **kw: Any) -> dict:
+        return self.send(method, path, params=params, json=json, idempotency_key=idempotency_key, deadline=deadline, **kw).body
 
     # ------------------------------------------------------------ reads
 
     # Every read takes `deadline` (CONTRACTS C2.3); None means Deadline(TMS_READ_DEADLINE_S) for that call.
 
-    def get_ndr_page(self, page: int = 1, per_page: int = adapter.PAGE_SIZE, status: str | None = "open", deadline: Deadline | None = None) -> dict[str, Any]:
+    def get_ndr_page(self, page: int = 1, per_page: int = adapter.PAGE_SIZE, status: str | None = "open", deadline: Deadline | None = None,
+                     *, headroom: int | None = None, wait: bool = True) -> dict[str, Any]:
         """One page of the feed: {"items", "page", "per_page", "total", "next_page"}."""
         path, params = adapter.ndr_page(page, per_page, status)
-        body = self.request("GET", path, params=params, deadline=deadline)
+        body = self.request("GET", path, params=params, deadline=deadline, headroom=headroom, wait=wait)
         items, _ = _parsed(adapter.parse_ndr_page, body)
         return {"items": items, **adapter.page_meta(body)}
 
@@ -312,30 +375,48 @@ class TmsClient:
         for items in self.iter_ndr_pages(**kwargs):
             yield from items
 
-    def get_shipment(self, awb: str, deadline: Deadline | None = None) -> dict:
-        return _parsed(adapter.check_shipment, self.request("GET", adapter.shipment_path(awb), deadline=deadline), awb)
+    def get_shipment(self, awb: str, deadline: Deadline | None = None, *, headroom: int | None = None, wait: bool = True,
+                     max_retries: int | None = None) -> dict:
+        body = self.request("GET", adapter.shipment_path(awb), deadline=deadline, headroom=headroom, wait=wait, max_retries=max_retries)
+        return _parsed(adapter.check_shipment, body, awb)
 
-    def get_ndr(self, awb: str, deadline: Deadline | None = None) -> dict:
+    def get_ndr(self, awb: str, deadline: Deadline | None = None, *, headroom: int | None = None) -> dict:
         """The NDR for one AWB in a single request (`?awb=`). The item carries `status` open|closed."""
         path, params = adapter.ndr_by_awb(awb)
-        item = _parsed(adapter.parse_ndr_by_awb, self.request("GET", path, params=params, deadline=deadline), awb)
+        item = _parsed(adapter.parse_ndr_by_awb, self.request("GET", path, params=params, deadline=deadline, headroom=headroom), awb)
         if item is None:
             raise TmsError("NDR not found", status=404, retryable=False, attempts=1)
         return item
 
     def get_pincode(self, pincode: str, deadline: Deadline | None = None) -> dict:
-        """{"pincode", "valid", "serviceable"}."""
-        return _parsed(adapter.parse_pincode, self.request("GET", adapter.pincode_path(pincode), deadline=deadline))
+        """{"pincode", "valid", "serviceable"}. A parsed answer is cached for PINCODE_CACHE_TTL_S
+        (per client, so per key); failures are never cached."""
+        ttl = get_settings().pincode_cache_ttl_s
+        k = str(pincode).strip()
+        with self._pincodes_lock:
+            hit = self._pincodes.get(k)
+            if hit and hit[0] > self.clock():
+                self.stats["pincode_cache_hits"] += 1
+                return dict(hit[1])
+        info = _parsed(adapter.parse_pincode, self.request("GET", adapter.pincode_path(pincode), deadline=deadline))
+        if ttl > 0:
+            with self._pincodes_lock:
+                self._pincodes[k] = (self.clock() + ttl, dict(info))
+        return info
 
     def pincode_serviceable(self, pincode: str, deadline: Deadline | None = None) -> bool:
-        return _parsed(adapter.parse_serviceable, self.request("GET", adapter.pincode_path(pincode), deadline=deadline))
+        """Serviceable only if the TMS says the pincode is both valid and serviceable (cached)."""
+        p = self.get_pincode(pincode, deadline=deadline)
+        return bool(p["valid"] and p["serviceable"])
 
     # ------------------------------------------------------------ writes
     # Shipment writes are called only by app.writeback.outbox.execute.
 
-    def write(self, action: str, awb: str, payload: dict, idempotency_key: str, deadline: Deadline | None = None) -> TmsResponse:
+    def write(self, action: str, awb: str, payload: dict, idempotency_key: str, deadline: Deadline | None = None,
+              between_attempts: Callable[[int], None] | None = None) -> TmsResponse:
         """The D10 write loop (C2.3): attempts of at most TMS_WRITE_ATTEMPT_TIMEOUT_S, none started
-        once less than READBACK_RESERVE_S remains, so the caller can always read back."""
+        once less than READBACK_RESERVE_S remains, so the caller can always read back. Writes use
+        the whole limiter window (headroom 0)."""
         s = get_settings()
         method, path, body = adapter.write_request(action, awb, payload)
         return self.send(
@@ -343,6 +424,8 @@ class TmsClient:
             deadline=deadline or Deadline(s.write_deadline_s),
             attempt_timeout_s=s.tms_write_attempt_timeout_s,
             reserve_s=s.readback_reserve_s,
+            headroom=0,
+            between_attempts=between_attempts,
         )
 
     def create_sandbox_ndr(self, reason_code: str, language: str, customer_name: str) -> dict:
@@ -357,7 +440,7 @@ def _parsed(fn: Callable, *args: Any) -> Any:
         return fn(*args)
     except adapter.ShapeError as e:
         log.warning("tms %s", e)
-        raise TmsError(str(e), retryable=True, attempts=1, uncertain=True) from None
+        raise TmsError(str(e), retryable=True, attempts=1, uncertain=True, shape=True) from None
 
 
 def _safe_json(resp: httpx.Response) -> dict:

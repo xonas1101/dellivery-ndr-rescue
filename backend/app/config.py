@@ -25,6 +25,24 @@ class Settings(BaseSettings):
     tms_read_deadline_s: float = 8.0  # all reads of one message turn, or one read call by default
     start_deadline_s: float = 20.0  # the eval start route's reads
 
+    # Per-key rate budget (B-05, CONTRACTS C2.3). Of the limiter's window (TMS_RATE_LIMIT_PER_MIN - 2):
+    tms_write_headroom: int = 8  # slots only writes and the write path's reads (pre-check, read-back) may use
+    tms_optional_headroom: int = 16  # optional reads (polling, the start's best-effort shipment read) leave this many free
+    pincode_cache_ttl_s: float = 3600.0  # serviceability answers cached per key
+
+    # Polling (B-05): status=open, a cursor kept across cycles, a page cap per cycle
+    poll_max_pages: int = 5
+    poll_idle_interval_s: int = 300  # once caught up, a cycle runs at most this often
+
+    # Retry job (B-05, CONTRACTS C2.4, C3.4)
+    retry_interval_s: int = 30
+    retry_batch: int = 10  # ops resumed per pass at most
+    writeback_retry_max: int = 5  # failed/unconfirmed outcomes per op after the first before giving up
+    eval_key_retry_window_min: float = 60.0  # an organiser key is used only for ops this young
+
+    # Eval message route: bounded wait for the per-conversation lock
+    conversation_lock_wait_s: float = 60.0
+
     # Test hooks for the organisers' automated tests
     enable_eval_hooks: bool = False
 

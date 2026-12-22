@@ -227,7 +227,11 @@ def test_n1_existing_pending_op_is_resent_under_same_key_as_one_execution(monkey
                 phase["posts_after"] += 1
                 return e500 if phase["posts_after"] == 1 else httpx.Response(200, json=summary)
             return e500
-        return e500 if not phase["ok"] else httpx.Response(200, json={**summary, "timeline": []})
+        # GETs fail until the second write attempt, so the interim read-back (R-04 F3) cannot
+        # short-circuit the re-send this test is about.
+        if not phase["ok"] or phase["posts_after"] < 2:
+            return e500
+        return httpx.Response(200, json={**summary, "timeline": []})
 
     client = TmsClient("sk_test_n1", http=httpx.Client(base_url="http://t", transport=httpx.MockTransport(handler)),
                        limiter=RateLimiter(10**6), max_retries=100, base_backoff_s=0.02, max_backoff_s=0.05)

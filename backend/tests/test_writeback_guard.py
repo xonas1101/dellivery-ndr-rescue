@@ -47,6 +47,13 @@ def _bookings(http, key, awb) -> int:
     return http.get(f"/v1/_debug/shipments/{awb}", params={"api_key": key}).json()["reattempts_since_failure"]
 
 
+def _make_due(s, op_id):
+    op = s.get(WritebackOp, op_id)
+    op.next_retry_at = datetime.now(ZoneInfo("UTC")) - timedelta(seconds=1)
+    s.add(op)
+    s.commit()
+
+
 def _events(s, sh, type_):
     return s.exec(select(TimelineEvent).where(TimelineEvent.shipment_id == sh.id, TimelineEvent.type == type_)).all()
 
@@ -58,6 +65,7 @@ def test_lost_response_then_replay_200_is_succeeded(mock_tms, monkeypatch):
     with session_scope() as s:
         sh = _new_shipment(s, client)
         monkeypatch.setattr(srv, "CHAOS_LOST_WRITE_RATE", 1.0)  # first execution commits, response lost
+        monkeypatch.setattr(srv, "FAIL_READBACK", True)  # the interim read-back can't confirm: the replay answers
         res = outbox.execute(s, client, sh, "reattempt", D1)
         op = s.get(WritebackOp, res.op_id)
         ev = _events(s, sh, "writeback_succeeded")
@@ -453,20 +461,51 @@ def test_garbage_read_back_is_failed_not_rejected():
     assert ev["landed"] == "unknown"
 
 
-def test_unexpected_exception_after_dispatch_records_failed(monkeypatch):
-    """R2-05: nothing escapes execute() and the op shows it was dispatched."""
+def test_unexpected_exception_after_dispatch_is_unconfirmed_and_resumable(monkeypatch, caplog):
+    """R2-05 + H2/M1: nothing escapes execute(); the op shows it was dispatched, stays resumable,
+    and the log has an error id, the type and frames, never the message."""
+    import logging
+
+    caplog.set_level(logging.ERROR, logger="writeback")
     client, _ = _seq_client(posts=[(200, {})], gets=[(200, {})])
 
-    def boom(*a, **k):
-        raise RuntimeError("kaboom")
+    def raiser(*a, **k):
+        raise RuntimeError("kaboom-secret")
 
-    monkeypatch.setattr(client, "write", boom)
+    monkeypatch.setattr(client, "write", raiser)
     with session_scope() as s:
         sh = _local_shipment(s, client.tenant, "SEQ-BOOM")
         res = outbox.execute(s, client, sh, "rto", {"reason": "r"})
         op = s.get(WritebackOp, res.op_id)
-    assert res.status == "failed" and res.landed == "unknown"
-    assert op.status == "failed" and op.attempts >= 1 and op.last_error == "RuntimeError"
+        ev = json.loads(_events(s, sh, "writeback_unconfirmed")[-1].detail_json)
+    assert res.status == "unconfirmed" and res.landed == "unknown" and res.op_id is not None
+    assert op.status == "pending" and op.attempts >= 1 and op.next_retry_at is not None
+    assert op.last_error.startswith("internal error") and "kaboom" not in op.last_error
+    assert ev["reason"] == "internal_error" and ev["landed"] == "unknown" and ev["error_id"]
+    line = next(r.getMessage() for r in caplog.records if "unexpected error" in r.getMessage())
+    assert "error_id=" in line and "type=RuntimeError" in line and "frames=" in line and "outbox.py:" in line
+    assert "kaboom" not in caplog.text
+
+
+@pytest.mark.parametrize("where", ["verify", "finish"])
+def test_exception_in_read_back_or_finish_never_escapes(monkeypatch, where):
+    """H2: a non-TmsError raised by the read-back (_verify) or by recording the result (_finish)."""
+    client, _ = _seq_client(posts=[E500], gets=[E500], max_retries=0)
+
+    def raiser(*a, **k):
+        raise ValueError("unexpected")
+
+    if where == "verify":
+        monkeypatch.setattr(outbox.adapter, "write_landed", raiser)
+        monkeypatch.setattr(client, "get_shipment", lambda *a, **k: _ship_body("SEQ-H2-verify"))
+    else:
+        monkeypatch.setattr(outbox, "_finish", raiser)
+    with session_scope() as s:
+        sh = _local_shipment(s, client.tenant, f"SEQ-H2-{where}")
+        res = outbox.execute(s, client, sh, "rto", {"reason": "r"})
+        op = s.exec(select(WritebackOp).where(WritebackOp.shipment_id == sh.id).execution_options(populate_existing=True)).one()
+    assert res.status == "unconfirmed" and res.landed == "unknown" and res.op_id == op.id
+    assert op.status == "pending" and op.attempts == 1  # dispatched, resumable under the same key
 
 
 def test_redirect_on_write_is_failed():
@@ -514,23 +553,52 @@ def test_stale_next_attempt_is_never_verified():
     assert res.status == "failed"
 
 
-def test_summary_mismatch_is_flagged_not_changed():
-    """R2-10: a 2xx whose summary does not show the write keeps its status but is flagged."""
+def _summary(awb):
+    return {"awb": awb, "status": "NDR", "next_attempt": None, "address": {}, "payment_mode": "COD", "payment_link": None, "opted_out": False}
+
+
+def test_summary_mismatch_not_on_read_back_is_unconfirmed():
+    """H1 (R2-10): a 2xx whose summary does not show the write is read back; not visible ->
+    `unconfirmed`, landed unknown, the op stays pending and resumable."""
     awb = "SEQ-SUMMARY"
-    summary = {"awb": awb, "status": "NDR", "next_attempt": None, "address": {}, "payment_mode": "COD", "payment_link": None, "opted_out": False}
-    client, _ = _seq_client(posts=[(200, summary)], gets=[(200, _ship_body(awb))])
+    client, seen = _seq_client(posts=[(200, _summary(awb))], gets=[(200, _ship_body(awb))])
     with session_scope() as s:
         sh = _local_shipment(s, client.tenant, awb)
-        res = outbox.execute(s, client, sh, "reattempt", D1)
-        ev = json.loads(_events(s, sh, "writeback_succeeded")[-1].detail_json)
-    assert res.status == "succeeded" and ev["summary_mismatch"] is True
+        res = outbox.execute(s, client, sh, "rto", {"reason": "r"})
+        op = s.get(WritebackOp, res.op_id)
+        ev = json.loads(_events(s, sh, "writeback_unconfirmed")[-1].detail_json)
+    assert res.status == "unconfirmed" and res.landed == "unknown" and not res.ok
+    assert op.status == "pending" and op.next_retry_at is not None
+    assert ev["summary_mismatch"] is True and ev["reason"] == "summary_mismatch"
+    assert seen == ["POST", "GET"]
+
+
+def test_summary_mismatch_visible_on_read_back_is_verified():
+    awb = "SEQ-SUMMARY-OK"
+    client, _ = _seq_client(posts=[(200, _summary(awb))], gets=[(200, _ship_body(awb, status="RTO_CONFIRMED"))])
+    with session_scope() as s:
+        sh = _local_shipment(s, client.tenant, awb)
+        res = outbox.execute(s, client, sh, "rto", {"reason": "r"})
+        ev = json.loads(_events(s, sh, "writeback_verified")[-1].detail_json)
+    assert res.status == "verified" and ev["summary_mismatch"] is True
+
+
+def test_summary_mismatch_read_back_failure_is_unconfirmed():
+    awb = "SEQ-SUMMARY-RBF"
+    client, _ = _seq_client(posts=[(200, _summary(awb))], gets=[E500])
+    with session_scope() as s:
+        sh = _local_shipment(s, client.tenant, awb)
+        res = outbox.execute(s, client, sh, "rto", {"reason": "r"})
+    assert res.status == "unconfirmed" and res.landed == "unknown"
 
 
 def test_uncertain_before_holds_across_calls():
     """R2-08: run 1 all lost + failing read-back (failed); run 2 gets a 422 on the replay -> read back -> verified."""
     awb = "SEQ-CROSS"
     posts = [E500, E500, E500, (422, {"error": {"code": "INVALID_REQUEST", "message": "replay"}})]
-    gets = [E500, E500, E500, (200, _ship_body(awb, status="RTO_CONFIRMED"))]
+    # run 1: the interim read-back (1 GET; a failure switches probing off) + the final
+    # read-back (1 + READBACK_MAX_RETRIES GETs) all fail
+    gets = [E500] * 4 + [(200, _ship_body(awb, status="RTO_CONFIRMED"))]
     client, seen = _seq_client(posts=posts, gets=gets)
     with session_scope() as s:
         sh = _local_shipment(s, client.tenant, awb)
@@ -567,11 +635,14 @@ def test_retry_job_never_retargets_a_superseded_ndr(mock_tms, monkeypatch):
         sh, is_new = upsert_ndr(s, client.tenant, client.get_ndr(sh.awb))
         s.commit()
         assert is_new
-        mine = sh.id
-        assert outbox.retry_failed(s, lambda x: client if x.id == mine else None, limit=10_000) == 0
+        _make_due(s, first.op_id)
+        stats = outbox.retry_failed(s, client_for=lambda op, x: client, op_ids=[first.op_id])
+        assert stats["gave_up"] == 1 and stats["ok"] == 0
         op = s.get(WritebackOp, first.op_id)
-        assert (op.status, op.last_error) == ("rejected", "superseded_ndr")
-        assert _events(s, sh, "writeback_gave_up")
+        # C3.4 give-up: read back only (never re-written), then failed with no schedule.
+        assert (op.status, op.next_retry_at) == ("failed", None) and op.last_error.startswith("gave up: superseded_ndr")
+        ev = json.loads(_events(s, sh, "writeback_gave_up")[-1].detail_json)
+        assert ev["reason"] == "superseded_ndr" and ev["op_id"] == op.id
     assert _bookings(http, key, sh.awb) == 0
 
 
@@ -581,14 +652,18 @@ def test_retry_job_isolates_each_op(mock_tms, monkeypatch):
         a = _new_shipment(s, client)
         b = _new_shipment(s, client)
         monkeypatch.setattr(srv, "CHAOS_500_RATE", 1.0)
-        assert outbox.execute(s, client, a, "reattempt", D1).status == "failed"
-        assert outbox.execute(s, client, b, "reattempt", D1).status == "failed"
+        ra = outbox.execute(s, client, a, "reattempt", D1)
+        rb = outbox.execute(s, client, b, "reattempt", D1)
+        assert ra.status == rb.status == "failed"
         monkeypatch.setattr(srv, "CHAOS_500_RATE", 0.0)
+        _make_due(s, ra.op_id)
+        _make_due(s, rb.op_id)
 
-        def client_for(sh):
+        def client_for(op, sh):
             if sh.id == a.id:
                 raise RuntimeError("no key for this tenant")
-            return client if sh.id == b.id else None  # the test DB is shared: leave other tests' ops alone
+            return client
 
-        assert outbox.retry_failed(s, client_for, limit=10_000) == 1
+        stats = outbox.retry_failed(s, client_for=client_for, op_ids=[ra.op_id, rb.op_id])
+        assert stats["ok"] == 1 and stats["errors"] == 1
     assert _bookings(http, key, a.awb) == 0 and _bookings(http, key, b.awb) == 1

@@ -22,7 +22,7 @@ from app.db import session_scope
 from app.main import create_app
 from app.models import Conversation, Shipment, WritebackOp
 from app.tms.client import RateLimiter, TmsClient, TmsError, get_client, key_fingerprint
-from tests.conftest import make_hooks, new_sandbox_awb, next_valid_day, scale_settings, write_orchestrator
+from tests.conftest import ECHO_ORCHESTRATOR, make_hooks, new_sandbox_awb, next_valid_day, scale_settings, write_orchestrator
 
 D1 = {"date": next_valid_day(1), "slot": "morning"}
 D2 = {"date": next_valid_day(2), "slot": "evening"}
@@ -169,7 +169,7 @@ def test_get_shipment_failure_is_best_effort(mock_tms, monkeypatch):
     def builder(k):
         c = TmsClient(k, http=http, limiter=RateLimiter(10**6), sleep=lambda s: None, max_retries=0)
 
-        def failing(awb, deadline=None):
+        def failing(awb, deadline=None, **kw):
             raise TmsError("TMS 500 INTERNAL", status=500, retryable=True)
 
         c.get_shipment = failing
@@ -250,8 +250,8 @@ def test_messages_to_one_conversation_run_one_at_a_time(mock_tms, monkeypatch):
             active[0] -= 1
         return [f"done {text}"]
 
-    orch = types.SimpleNamespace(start_conversation=eval_api.STAND_IN.start_conversation, handle_customer_message=handle,
-                                 tick=eval_api.STAND_IN.tick)
+    orch = types.SimpleNamespace(start_conversation=ECHO_ORCHESTRATOR.start_conversation, handle_customer_message=handle,
+                                 tick=ECHO_ORCHESTRATOR.tick)
     api = make_hooks(monkeypatch, _fast_builder(http), orch)
     key = _tenant_key(http)
     cid = _start(api, new_sandbox_awb(http, key), key).json()["conversation_id"]
@@ -331,8 +331,8 @@ def test_unexpected_exception_is_500_and_logged_by_type_only(mock_tms, monkeypat
     def boom(*a, **k):
         raise RuntimeError("secret-detail-xyz")
 
-    orch = types.SimpleNamespace(start_conversation=eval_api.STAND_IN.start_conversation, handle_customer_message=boom,
-                                 tick=eval_api.STAND_IN.tick)
+    orch = types.SimpleNamespace(start_conversation=ECHO_ORCHESTRATOR.start_conversation, handle_customer_message=boom,
+                                 tick=ECHO_ORCHESTRATOR.tick)
     api = make_hooks(monkeypatch, _fast_builder(http), orch)
     key = _tenant_key(http)
     cid = _start(api, new_sandbox_awb(http, key), key).json()["conversation_id"]
@@ -342,13 +342,13 @@ def test_unexpected_exception_is_500_and_logged_by_type_only(mock_tms, monkeypat
     assert "RuntimeError" in caplog.text and "secret-detail-xyz" not in caplog.text
 
 
-# ------------------------------------------------------------------ AC12: the stand-in and the real module
+# ------------------------------------------------------------------ AC12 / B-05: the real orchestrator only
 
 def _dummy_orchestrator_module():
     mod = types.ModuleType(eval_api.ORCHESTRATOR_MODULE)
 
     def start_conversation(session, shipment, **kw):
-        cid, _ = eval_api.STAND_IN.start_conversation(session, shipment, **kw)
+        cid, _ = ECHO_ORCHESTRATOR.start_conversation(session, shipment, **kw)
         return cid, ["dummy real greeting"]
 
     def handle_customer_message(session, client, conversation, text, *, now=None):
@@ -359,19 +359,29 @@ def _dummy_orchestrator_module():
     return mod
 
 
-def test_stand_in_only_when_the_module_is_absent(monkeypatch):
+def test_startup_fails_with_hooks_on_and_no_orchestrator(monkeypatch):
+    """B-05: the stand-in is gone; hooks on without app.agent.orchestrator is a startup failure."""
     monkeypatch.setitem(sys.modules, eval_api.ORCHESTRATOR_MODULE, None)  # simulates absence
-    assert eval_api.resolve_orchestrator() is eval_api.STAND_IN
-    assert eval_api.orchestrator_kind() == "stand-in"
-    with TestClient(create_app(get_settings())) as c:
-        assert c.get("/health").json()["orchestrator"] == "stand-in"
+    cfg = get_settings().model_copy(update={"enable_eval_hooks": True})
+    with pytest.raises(ImportError):
+        with TestClient(create_app(cfg)):
+            pass
+    off = get_settings().model_copy(update={"enable_eval_hooks": False})
+    with TestClient(create_app(off)) as c:  # hooks off: starts, reports the module missing
+        assert c.get("/health").json()["orchestrator"] == "missing"
+    assert eval_api.orchestrator_kind() == "missing"
 
-    dummy = _dummy_orchestrator_module()
-    monkeypatch.setitem(sys.modules, eval_api.ORCHESTRATOR_MODULE, dummy)
-    assert eval_api.resolve_orchestrator() is dummy
+
+def test_real_orchestrator_is_reported(monkeypatch):
+    monkeypatch.setitem(sys.modules, eval_api.ORCHESTRATOR_MODULE, _dummy_orchestrator_module())
     assert eval_api.orchestrator_kind() == "real"
-    with TestClient(create_app(get_settings())) as c:
+    cfg = get_settings().model_copy(update={"enable_eval_hooks": True})
+    with TestClient(create_app(cfg)) as c:
         assert c.get("/health").json()["orchestrator"] == "real"
+
+
+def test_no_stand_in_left_in_the_app():
+    assert not hasattr(eval_api, "STAND_IN") and not hasattr(eval_api, "resolve_orchestrator")
 
 
 def test_other_import_errors_propagate(monkeypatch):
@@ -380,14 +390,14 @@ def test_other_import_errors_propagate(monkeypatch):
 
     monkeypatch.setattr(eval_api.importlib, "import_module", missing_dependency)
     with pytest.raises(ModuleNotFoundError):
-        eval_api.resolve_orchestrator()
+        eval_api.orchestrator_kind()
 
     def broken(name):
         raise ImportError("cannot import name 'x'", name=eval_api.ORCHESTRATOR_MODULE)
 
     monkeypatch.setattr(eval_api.importlib, "import_module", broken)
     with pytest.raises(ImportError):
-        eval_api.resolve_orchestrator()
+        eval_api.orchestrator_kind()
 
 
 def test_hooks_contract_holds_with_a_real_orchestrator_module(mock_tms, monkeypatch):
@@ -395,7 +405,7 @@ def test_hooks_contract_holds_with_a_real_orchestrator_module(mock_tms, monkeypa
     srv, http = mock_tms
     monkeypatch.setitem(sys.modules, eval_api.ORCHESTRATOR_MODULE, _dummy_orchestrator_module())
     api = make_hooks(monkeypatch, _fast_builder(http))
-    monkeypatch.setattr(eval_api, "_orchestrator", eval_api.resolve_orchestrator)  # the real resolution path
+    monkeypatch.setattr(eval_api, "_orchestrator", eval_api.load_orchestrator)  # the real resolution path
     key = _tenant_key(http)
     r = _start(api, new_sandbox_awb(http, key), key)
     assert r.status_code == 200 and set(r.json()) == {"conversation_id", "messages"}

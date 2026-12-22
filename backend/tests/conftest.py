@@ -106,10 +106,48 @@ def scale_settings(monkeypatch, **values) -> None:
         monkeypatch.setattr(cfg, name, value)
 
 
+def _echo_start(session, shipment, *, channel, tms_api_key=None, tms_shipment=None, now=None, **_):
+    import uuid
+    from datetime import datetime, timezone
+
+    from app.models import Conversation, Message
+
+    now = now or datetime.now(timezone.utc)
+    conv = Conversation(id=str(uuid.uuid4()), shipment_id=shipment.id, awb=shipment.awb, brand=shipment.brand,
+                        reason_code=shipment.reason_code, channel=channel, tms_api_key=tms_api_key, first_contact_at=now)
+    session.add(conv)
+    session.flush()
+    text = f"Hi, this is {shipment.brand} delivery support about your order. How can we help?"
+    session.add(Message(conversation_id=conv.id, role="agent", text=text, language="en", created_at=now))
+    return conv.id, [text]
+
+
+def _echo_handle(session, client, conversation, text, *, now=None):
+    from datetime import datetime, timezone
+
+    from app.models import Message
+
+    now = now or datetime.now(timezone.utc)
+    session.add(Message(conversation_id=conversation.id, role="customer", text=text, created_at=now))
+    reply = "Thanks, we got your message."
+    session.add(Message(conversation_id=conversation.id, role="agent", text=reply, language="en", created_at=now))
+    return [reply]
+
+
+def _make_echo():
+    from types import SimpleNamespace
+
+    return SimpleNamespace(start_conversation=_echo_start, handle_customer_message=_echo_handle, tick=lambda session, *, now=None: 0)
+
+
+# Test double for the hooks' plumbing tests: greets, acknowledges, never writes.
+ECHO_ORCHESTRATOR = _make_echo()
+
+
 def make_hooks(monkeypatch, builder, orchestrator=None):
     """A TestClient for the eval hooks: flag on, clients built by `builder`, and the
-    orchestrator injected through the seam (default: the stand-in, pinned explicitly so
-    these tests do not depend on whether app.agent.orchestrator exists)."""
+    orchestrator injected through the seam (default: ECHO_ORCHESTRATOR, so these plumbing
+    tests do not depend on the real orchestrator's behaviour)."""
     from fastapi.testclient import TestClient
 
     from app.api import eval as eval_api
@@ -121,17 +159,15 @@ def make_hooks(monkeypatch, builder, orchestrator=None):
     monkeypatch.setattr(client_mod, "_builder", client_mod._builder)  # restored at teardown
     monkeypatch.setattr(client_mod, "_CLIENTS", {})
     client_mod.set_client_builder(builder)
-    orch = orchestrator or eval_api.STAND_IN
+    orch = orchestrator or ECHO_ORCHESTRATOR
     monkeypatch.setattr(eval_api, "_orchestrator", lambda: orch)
     return TestClient(create_app(get_settings()))
 
 
 def write_orchestrator(on_handle=None):
-    """A test orchestrator: the stand-in's start, and a turn that makes exactly one
+    """A test orchestrator: the echo start, and a turn that makes exactly one
     outbox.execute. Text "book <date> <slot>" books a re-attempt; "<action>" writes {}."""
     from types import SimpleNamespace
-
-    from app.api import eval as eval_api
 
     def handle(session, client, conversation, text, *, now=None):
         from app.models import Shipment
@@ -148,5 +184,5 @@ def write_orchestrator(on_handle=None):
         res = outbox.execute(session, client, sh, action, payload, conversation_id=conversation.id)
         return [f"result={res.status} op={res.op_id}"]
 
-    return SimpleNamespace(start_conversation=eval_api.STAND_IN.start_conversation,
-                           handle_customer_message=handle, tick=eval_api.STAND_IN.tick)
+    return SimpleNamespace(start_conversation=ECHO_ORCHESTRATOR.start_conversation,
+                           handle_customer_message=handle, tick=ECHO_ORCHESTRATOR.tick)

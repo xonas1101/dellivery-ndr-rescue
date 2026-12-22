@@ -94,10 +94,10 @@ def test_poll_job_error_logged_by_type_only(monkeypatch, caplog):
 
     secret_text = "boom Bearer sk-live-SECRET 9876543210 /v1/pincodes/560038"
 
-    def boom(*a, **k):
+    def raiser(*a, **k):  # (frames name functions; the leak check is about the message)
         raise RuntimeError(secret_text)
 
-    monkeypatch.setattr(poller, "poll_once", boom)
+    monkeypatch.setattr(poller, "poll_once", raiser)
     job = _make_poll_job(_cfg(tms_api_key=KEY, poll_enabled=True))
     with caplog.at_level(logging.INFO):
         job()  # must not raise: APScheduler would log the traceback itself

@@ -11,39 +11,42 @@
   so the flag off is a 404 for any body (C4.2 option b). Handlers parse the body themselves;
   a malformed one is 422 {"detail": "invalid_request"} and the input is never echoed.
 - Each tms_api_key is its own tenant: `get_client(key)` gives it its own client and limiter.
-- The message route holds the per-conversation lock for the whole turn and responds only
-  after the orchestrator returns, i.e. after any write-back finished or hit its deadline (D10).
+- Start: the NDR read keeps the write headroom free; the best-effort shipment read is made
+  only when the key's rate budget allows (C2.3, C4.3). When it is skipped or fails, the
+  orchestrator is told the TMS state is unknown (`tms_state_unknown=True`, C1.1).
+- The message route holds the per-conversation lock for the whole turn (bounded wait,
+  CONVERSATION_LOCK_WAIT_S) and responds only after the orchestrator returns, i.e. after
+  any write-back finished or hit its deadline (D10).
 - Logs carry route, status, latency, tenant fingerprint, conversation id and exception type
-  names only: never the body, the key, the text or PII.
+  names (plus frame summaries and an error id on a 500): never the body, the key, the text or PII.
 
-Orchestrator seam: `_orchestrator()` returns the module in use. It is `app.agent.orchestrator`
-when that module exists, otherwise the stand-in below (greets, echoes, never writes). The
-stand-in is chosen only on ModuleNotFoundError for that exact module; any other import error
-propagates. B-05 deletes the stand-in.
+Orchestrator seam: `_orchestrator()` returns `app.agent.orchestrator`; tests monkeypatch it.
+There is no fallback: with the hooks on, startup fails if the module is missing (C1).
 """
 from __future__ import annotations
 
+import functools
 import importlib
+import inspect
 import json
 import logging
 import re
 import time
-import types
 import uuid
-from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
-from sqlmodel import Session
+from sqlalchemy.exc import IntegrityError
 
-from app.config import Settings
+from app.config import Settings, get_settings
 from app.db import session_scope
+from app.errlog import describe, new_error_id
 from app.ingest.service import upsert_ndr
-from app.locks import conversation_lock
-from app.models import Conversation, Message, Shipment
+from app.locks import LockBusy, conversation_lock
+from app.models import Conversation
 from app.timeline import add_event
-from app.tms.client import Deadline, TmsClient, TmsError, client_for_conversation, get_client, key_fingerprint
+from app.tms.client import Deadline, TmsError, client_for_conversation, get_client, key_fingerprint
 
 log = logging.getLogger("app.eval")
 
@@ -53,69 +56,46 @@ _AWB = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _BAD_KEY_CHARS = re.compile(r"[\s\x00-\x1f\x7f]")
 
 
-# ---------------------------------------------------------------- C1 stand-in (deleted by B-05)
+# ---------------------------------------------------------------- orchestrator (C1)
 
-def _standin_start_conversation(session: Session, shipment: Shipment, *, channel: str, tms_api_key: str | None = None,
-                                tms_shipment: dict | None = None, now: datetime | None = None) -> tuple[str, list[str]]:
-    now = now or datetime.now(timezone.utc)
-    conv = Conversation(
-        id=str(uuid.uuid4()), shipment_id=shipment.id, awb=shipment.awb, brand=shipment.brand,
-        reason_code=shipment.reason_code, channel=channel, tms_api_key=tms_api_key, first_contact_at=now,
-    )
-    session.add(conv)
-    session.flush()
-    text = (f"Hi, this is {shipment.brand} delivery support about your order {shipment.awb}. "
-            "We could not deliver it. How can we help?")
-    session.add(Message(conversation_id=conv.id, role="agent", text=text, language="en", created_at=now))
-    conv.last_agent_at = now
-    session.add(conv)
-    return conv.id, [text]
-
-
-def _standin_handle_customer_message(session: Session, client: TmsClient, conversation: Conversation, text: str, *,
-                                     now: datetime | None = None) -> list[str]:
-    from app.safety.pii import mask_pii
-
-    now = now or datetime.now(timezone.utc)
-    session.add(Message(conversation_id=conversation.id, role="customer", text=text, created_at=now))
-    reply = f"Thanks, we got your message: {mask_pii(text[:200]).text}"
-    session.add(Message(conversation_id=conversation.id, role="agent", text=reply, language="en", created_at=now))
-    conversation.last_customer_at = now
-    conversation.last_agent_at = now
-    session.add(conversation)
-    return [reply]
-
-
-def _standin_tick(session: Session, *, now: datetime | None = None) -> int:
-    return 0
-
-
-STAND_IN = types.SimpleNamespace(
-    __name__="app.api.eval.STAND_IN",
-    start_conversation=_standin_start_conversation,
-    handle_customer_message=_standin_handle_customer_message,
-    tick=_standin_tick,
-)
-
-
-def resolve_orchestrator():
-    """The real orchestrator module if it exists, else the stand-in. Only a missing
-    `app.agent.orchestrator` falls back; any other import error propagates."""
-    try:
-        return importlib.import_module(ORCHESTRATOR_MODULE)
-    except ModuleNotFoundError as e:
-        if e.name != ORCHESTRATOR_MODULE:
-            raise
-        return STAND_IN
+def load_orchestrator():
+    """The orchestrator module. Raises if it is missing or broken."""
+    return importlib.import_module(ORCHESTRATOR_MODULE)
 
 
 def orchestrator_kind() -> str:
-    return "stand-in" if resolve_orchestrator() is STAND_IN else "real"
+    """"real" when the module imports, "missing" when it does not exist. Any other import
+    error propagates (a broken orchestrator fails startup)."""
+    try:
+        load_orchestrator()
+    except ModuleNotFoundError as e:
+        if e.name != ORCHESTRATOR_MODULE:
+            raise
+        return "missing"
+    return "real"
 
 
 def _orchestrator():
     """Seam: the orchestrator the routes call. Tests monkeypatch this."""
-    return resolve_orchestrator()
+    return load_orchestrator()
+
+
+@functools.lru_cache(maxsize=32)
+def _accepts_kw(fn, name: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return name in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def accepts_kw(fn, name: str) -> bool:
+    """Whether `fn` takes keyword `name` (or **kwargs). Lets the start route pass the
+    `tms_state_unknown` hint (C1.1) only to an orchestrator that understands it."""
+    try:
+        return _accepts_kw(fn, name)
+    except TypeError:  # unhashable callable
+        return False
 
 
 # ---------------------------------------------------------------- helpers
@@ -155,6 +135,16 @@ def _log(route: str, status: int, started: float, tenant: str | None = None, con
              int((time.monotonic() - started) * 1000), tenant or "-", conversation_id or "-", error or "-")
 
 
+def _internal_error(route: str, started: float, e: BaseException, tenant: str | None = None,
+                    conversation_id: str | None = None) -> JSONResponse:
+    """C4.2 + M1: 500 {"detail": "internal_error"}; the log has an error id, the type and frame
+    summaries, never the message. Not re-raised (Starlette would log the traceback)."""
+    eid = new_error_id()
+    log.error("eval %s status=500 error_id=%s conversation=%s %s", route, eid, conversation_id or "-", describe(e))
+    _log(route, 500, started, tenant, conversation_id, error=f"{type(e).__name__} error_id={eid}")
+    return _detail(500, "internal_error")
+
+
 # ---------------------------------------------------------------- start
 
 @router.post("/conversations")
@@ -173,21 +163,24 @@ async def start_conversation(request: Request):
     cfg: Settings = request.app.state.settings
     tenant = key_fingerprint(key)
     try:
-        status, payload, headers = await run_in_threadpool(_start, awb, key, cfg.start_deadline_s)
+        status, payload, headers = await run_in_threadpool(_start, awb, key, cfg)
     except Exception as e:  # noqa: BLE001  never re-raised: Starlette would log the traceback
-        _log("start", 500, started, tenant, error=type(e).__name__)
-        return _detail(500, "internal_error")
+        return _internal_error("start", started, e, tenant)
     _log("start", status, started, tenant, payload.get("conversation_id"))
     return JSONResponse(payload, status_code=status, headers=headers)
 
 
-def _start(awb: str, key: str, start_deadline_s: float) -> tuple[int, dict, dict | None]:
-    deadline = Deadline(start_deadline_s)
+def _start(awb: str, key: str, cfg: Settings) -> tuple[int, dict, dict | None]:
+    deadline = Deadline(cfg.start_deadline_s)
     client = get_client(key)
     tenant = key_fingerprint(key)
     try:
-        ndr = client.get_ndr(awb, deadline=deadline)
+        ndr = client.get_ndr(awb, deadline=deadline)  # a read: keeps the write headroom free (C2.3)
     except TmsError as e:
+        if e.shape:
+            # M5: the TMS answered 2xx with a body we cannot read. Not "unavailable": a 502.
+            log.error("eval start tms_error: unparseable NDR response tenant=%s", tenant)
+            return 502, {"detail": "tms_error"}, None
         if e.deadline_exceeded or e.retryable or e.status is None or e.status == 429 or e.status >= 500:
             return 503, {"detail": "tms_unavailable"}, {"Retry-After": "5"}
         if e.status == 404:
@@ -200,21 +193,38 @@ def _start(awb: str, key: str, start_deadline_s: float) -> tuple[int, dict, dict
     read_failed: dict | None = None
     if deadline.remaining() > 0:
         try:
-            tms_shipment = client.get_shipment(awb, deadline=deadline)
-        except TmsError as e:  # best effort (C4.3 step 3)
+            # Best effort and optional (C4.3 step 3): only when the key's budget allows, so the
+            # write path keeps its slots; the outbox pre-check reads the shipment again anyway.
+            tms_shipment = client.get_shipment(awb, deadline=deadline, headroom=cfg.tms_optional_headroom, wait=False)
+        except TmsError as e:
             read_failed = {"call": "get_shipment", "status": e.status, "code": e.code, "deadline_exceeded": e.deadline_exceeded}
+            if e.budget_skipped:
+                read_failed["skipped"] = "rate_budget"
     else:
         read_failed = {"call": "get_shipment", "status": None, "code": None, "deadline_exceeded": True}
 
     orch = _orchestrator()
-    with session_scope() as s:
-        shipment, _ = upsert_ndr(s, tenant, ndr, source="eval")
-        if tms_shipment is not None and isinstance(tms_shipment.get("status"), str):
-            shipment.tms_status = tms_shipment["status"]
-            s.add(shipment)
-        if read_failed:
-            add_event(s, shipment.id, "tms_read_failed", read_failed)
-        conversation_id, texts = orch.start_conversation(s, shipment, channel="eval", tms_api_key=key, tms_shipment=tms_shipment)
+    kwargs: dict = {}
+    if tms_shipment is None and accepts_kw(orch.start_conversation, "tms_state_unknown"):
+        kwargs["tms_state_unknown"] = True  # silent-failure M2: opt-out/booking state not read
+
+    for attempt in (1, 2):
+        try:
+            with session_scope() as s:
+                shipment, _ = upsert_ndr(s, tenant, ndr, source="eval")
+                if tms_shipment is not None and isinstance(tms_shipment.get("status"), str):
+                    shipment.tms_status = tms_shipment["status"]
+                    s.add(shipment)
+                if read_failed:
+                    add_event(s, shipment.id, "tms_read_failed", read_failed)
+                conversation_id, texts = orch.start_conversation(s, shipment, channel="eval", tms_api_key=key,
+                                                                 tms_shipment=tms_shipment, **kwargs)
+            break
+        except IntegrityError:
+            # R-04 F7: a simultaneous start inserted the same (tenant, AWB) first. The scope
+            # rolled back; the second pass finds that row (upsert_ndr is idempotent).
+            if attempt == 2:
+                raise
     return 200, {"conversation_id": conversation_id, "messages": _messages(texts)}, None
 
 
@@ -240,8 +250,7 @@ async def post_message(conversation_id: str, request: Request):
     try:
         exists = cid is not None and await run_in_threadpool(_eval_conversation_exists, cid)
     except Exception as e:  # noqa: BLE001
-        _log("message", 500, started, error=type(e).__name__)
-        return _detail(500, "internal_error")
+        return _internal_error("message", started, e, conversation_id=cid)
     if not exists:
         _log("message", 404, started)
         return _detail(404, "conversation_not_found")
@@ -250,20 +259,32 @@ async def post_message(conversation_id: str, request: Request):
     if not isinstance(text, str):
         _log("message", 422, started, conversation_id=cid)
         return _invalid()
+    cfg: Settings = request.app.state.settings
     try:
-        texts, tenant = await run_in_threadpool(_handle, cid, text[:MAX_TEXT])
+        out = await run_in_threadpool(_handle, cid, text[:MAX_TEXT], cfg.conversation_lock_wait_s)
     except Exception as e:  # noqa: BLE001
-        _log("message", 500, started, conversation_id=cid, error=type(e).__name__)
-        return _detail(500, "internal_error")
+        return _internal_error("message", started, e, conversation_id=cid)
+    if out is None:
+        # L3: another message to this conversation held the lock past the bounded wait.
+        _log("message", 503, started, conversation_id=cid, error="conversation_busy")
+        return _detail(503, "conversation_busy", {"Retry-After": "5"})
+    texts, tenant = out
     _log("message", 200, started, tenant, cid)
     return JSONResponse({"messages": _messages(texts)})
 
 
-def _handle(conversation_id: str, text: str) -> tuple[list, str | None]:
+def _handle(conversation_id: str, text: str, lock_wait_s: float | None = None) -> tuple[list, str | None] | None:
+    """One turn under the conversation lock. None if the lock was not acquired in time."""
     orch = _orchestrator()
-    with conversation_lock(conversation_id):
-        with session_scope() as s:
-            conv = s.get(Conversation, conversation_id)
-            client = client_for_conversation(conv)
-            texts = orch.handle_customer_message(s, client, conv, text)
-            return list(texts), client.tenant
+    wait = get_settings().conversation_lock_wait_s if lock_wait_s is None else lock_wait_s
+    try:
+        with conversation_lock(conversation_id, timeout=wait):
+            with session_scope() as s:
+                conv = s.get(Conversation, conversation_id)
+                client = client_for_conversation(conv)
+                texts = orch.handle_customer_message(s, client, conv, text)
+                return list(texts), client.tenant
+    except LockBusy:
+        # Only the lock acquisition raises LockBusy here: the outbox handles its own
+        # shipment-lock timeouts and the orchestrator never takes a lock.
+        return None
