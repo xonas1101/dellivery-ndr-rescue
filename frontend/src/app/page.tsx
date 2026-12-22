@@ -22,7 +22,7 @@ export default function Home() {
             <Link href="/chat/" className="entry__link">
               Customer chat
             </Link>
-            <span>What the customer sees, in English, Hindi, Hinglish or Tamil.</span>
+            <span>Play the customer on a fresh sandbox NDR, in English, Hindi, Hinglish or Tamil, and watch the agent book the fix.</span>
           </li>
           <li>
             <Link href="/design/" className="entry__link">

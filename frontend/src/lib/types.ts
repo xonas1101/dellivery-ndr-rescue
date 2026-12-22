@@ -334,3 +334,67 @@ export interface ChangesResponse {
   cursor: string;
   more: boolean;
 }
+
+// ---------------------------------------------------------------------------------------------
+// C8 demo API (CONTRACTS v2.5 C8.1–C8.6). Messages are C6.5 items, masked by the server.
+
+/** C8.1 response. */
+export interface DemoConfig {
+  enabled: boolean;
+  reason_codes: string[];
+  languages: Language[];
+  min_interval_s: number;
+  budget_per_min: number;
+  chaos: { lost_response_rate: number };
+}
+
+/** C8.2 request. `customer_name` is optional (server default "Demo Customer"). */
+export interface DemoCreateRequest {
+  reason_code: string;
+  language: Language;
+  customer_name?: string;
+}
+
+/** C8.2 response 201. */
+export interface DemoCreateResponse {
+  conversation_id: string;
+  awb: string;
+  language: Language;
+  messages: Message[];
+}
+
+/** C8.3 request. */
+export interface DemoTurnRequest {
+  text: string;
+}
+
+/** C8.3 response 200 (agent replies of this turn; may be empty). */
+export interface DemoTurnResponse {
+  messages: Message[];
+}
+
+/** C8.4 option. `text` is what the chip sends; `label` is what it shows. */
+export interface SlotOption {
+  date: string;
+  slot: "morning" | "afternoon" | "evening" | string;
+  label: string;
+  text: string;
+}
+
+/** C8.4 response. */
+export interface SlotOptionsResponse {
+  language: Language;
+  options: SlotOption[];
+}
+
+/** C8.5 response (GET and POST). */
+export interface ChaosResponse {
+  lost_response_rate: number;
+  scope: string;
+}
+
+/** C8.6 response 200. */
+export interface RemindResponse {
+  messages: Message[];
+  reminder_sent_at: string;
+}
