@@ -85,8 +85,14 @@ def test_ac1_one_reminder_then_no_reply_handoff_then_silence(fake, lang, channel
     assert run_tick(T2) >= 1
     c = conv_of(cid)
     assert c.state == "HANDOFF" and c.outcome == "no_reply"
-    assert events(cid, "handoff") == [("handoff", {"reason": "no_reply", "soft": True})]
+    (_, hand), = events(cid, "handoff")
+    assert {k: v for k, v in hand.items() if k != "message_id"} == {"reason": "no_reply", "soft": True}
     assert agent_texts(cid) == texts + [templates.render("handoff", lang)]
+    # C-07 follow-up: the event names the handoff note it sent (the console marks it delivered: false on eval).
+    with session_scope() as s:
+        note = s.get(Message, hand["message_id"])
+        assert note is not None and note.conversation_id == cid and note.role == "agent"
+        assert note.text == templates.render("handoff", lang)
 
     for later in (T2 + AFTER * 2, T2 + timedelta(days=1)):
         run_tick(later)
@@ -307,6 +313,8 @@ def test_due_handoff_in_quiet_hours_happens_without_a_message(fake):
     c = conv_of(cid)
     assert c.state == "HANDOFF" and c.outcome == "no_reply"
     assert len(agent_texts(cid)) == n  # ops know; the customer gets nothing at night
+    (_, hand), = events(cid, "handoff")
+    assert hand["message_id"] is None  # no note was sent, so none can be marked delivered
 
 
 # ================================================================ confirm-back and the reminder

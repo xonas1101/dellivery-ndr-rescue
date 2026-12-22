@@ -1,6 +1,7 @@
 """Rule-based understanding of one customer message: intent, slot request, address fields.
 
-Pure functions, no I/O, no LLM. Customer text is untrusted data: it is only matched against fixed
+Pure functions, no I/O, no LLM. (C-08: `llm_eligible`, `address_like` and `merge_extraction` at the
+end gate and validate the orchestrator's extraction-only LLM fallback; they import no LLM code.) Customer text is untrusted data: it is only matched against fixed
 lexicons and regexes, never executed, and it cannot change these rules. Input is truncated to
 MAX_CHARS before matching. Dates and slots come from `app.agent.slots.find_mentions`; the reply
 language from `app.agent.lang.detect_language`. STOP is not detected here: the caller injects
@@ -90,14 +91,16 @@ or at the end of the turn, and any other length after a pin keyword, are flagged
 returned as `pincode`. Phone numbers are removed first. Within a turn the last candidate wins
 (None if the last one is invalid); across turns `AddressInfo.merge` lets the later turn win.
 """
+import dataclasses
 import re
 import unicodedata
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import Callable
 
 from app.agent.lang import detect_language
-from app.agent.slots import Mentions, SlotRequest, find_mentions, request_from
+from app.agent.slots import SLOTS, Mentions, SlotRequest, find_mentions, request_from
+from app.agent.slots import check as check_slot
 
 STOP = "stop"
 ABUSE = "abuse"
@@ -1457,3 +1460,73 @@ def understand(
         strong_leading_yes=_strong_leading_yes(lowered),
         followup_question=followup_question and found == [CONFIRM_YES],
     )
+
+
+# ---------------------------------------------------------------- C-08: LLM fallback, pure parts
+#
+# The extraction-only LLM (app.llm.extract) may run only on a turn these rules left `unclear`, with
+# no question open (no confirm-back, address or city question), and never on text that looks like an
+# address (R-03 F12, C-08 AC3/AC8). Its answer can only pick an intent from LLM_INTENTS and a
+# (date, slot); `merge_extraction` validates it again here. It can never produce STOP, abuse, an
+# address, or a yes / no: every consequential outcome still needs the normal explicit-date
+# confirm-back and a rules-detected "yes" in a later turn. This module stays pure (no LLM import).
+
+LLM_INTENTS = (RESCHEDULE, REFUSE, NOT_ORDERED, PREPAID, DISCOUNT, OFF_TOPIC, OPENER, UNCLEAR)
+
+# A house / flat / door number, "12/3", "B-17", "#45": address-shaped text never reaches the LLM.
+_HOUSE_SHAPE = re.compile(
+    r"#\s*\d|(?<![\w/])\d+\s*[/\\]\s*\d+|(?<![a-z])[a-z]{1,2}\s?-\s?\d{1,4}(?![\d])"
+    r"|(?<![a-z])(?:h\s*\.?\s*no|hno|house|flat|plot|door|d\s*\.?\s*no|room|apt|shop|block|sector|gali|lane"
+    r"|street|road|ward|qtr)\s*\.?\s*(?:no\.?|number|num)?\s*[:#-]?\s*\d"
+    r"|(?:मकान|घर|फ्लैट|प्लॉट|गली|सेक्टर|ब्लॉक)\s*(?:नं\.?|नंबर|नम्बर)?\s*[:#-]?\s*[\d०-९]"
+    r"|(?:வீடு|வீட்டு|கதவு|தெரு|ப்ளாட்|பிளாட்)\s*(?:எண்|நம்பர்)?\.?\s*[:#-]?\s*\d",
+    re.I)
+# 5 or more digits, also spaced or dashed ("560 038", "98765-43210"): pincodes and phone numbers.
+_LONG_DIGITS = re.compile(r"\d(?:[\s.-]?\d){4,}")
+# Landmark wording ("near the temple", "SBI ke paas", "கோவில் அருகில்"): part of an address.
+_LANDMARK_CUE = re.compile(
+    r"(?<![a-z])(?:near|nearby|nr|behind|opp|opposite|beside|next\s+to|in\s+front\s+of|landmark|ke\s+pa+s|ke\s+pass"
+    r"|ke\s+sa+mne|ke\s+pe+che|ke\s+pichhe|ke\s+piche|ke\s+bagal)(?![a-z])"
+    r"|के\s*(?:पास|सामने|पीछे|बगल)|लैंडमार्क|அருகில்|அருகே|எதிரில்|எதிரே|பின்புறம்|பக்கத்தில்|லேண்ட்மார்க்",
+    re.I)
+
+
+def address_like(text: str) -> bool:
+    """True when `text` has an address signal, a house-number pattern or a run of 5+ digits. Such
+    text is never sent to the LLM fallback (R-03 F12)."""
+    raw = _nfc((text or "")[:MAX_CHARS])
+    digits = raw.translate(str.maketrans("०१२३४५६७८९௦௧௨௩௪௫௬௭௮௯", "01234567890123456789"))
+    if _LONG_DIGITS.search(digits) or _HOUSE_SHAPE.search(digits):
+        return True
+    lowered = raw.lower()
+    return _has_address_signal(raw, lowered) or bool(_ADDRESS_UNIT.search(lowered) or _LANDMARK_CUE.search(lowered))
+
+
+def llm_eligible(u: Understanding, text: str, expecting: str | None) -> bool:
+    """The rules left this turn unclear, no question is open, and the text is not address-like."""
+    if u.intent != UNCLEAR or expecting is not None or u.address is not None:
+        return False
+    if not (text or "").strip():
+        return False
+    return not address_like(text)
+
+
+def merge_extraction(u: Understanding, intent, day, slot, now: datetime) -> Understanding:
+    """`u` with the LLM's extraction applied, or `u` itself when the extraction adds nothing or
+    breaks a rule. `intent` must be in LLM_INTENTS; `day` a `datetime.date` or None; `slot` one of
+    slots.SLOTS or None. A date or slot is kept only for a reschedule."""
+    if u.intent != UNCLEAR or not isinstance(intent, str) or intent not in LLM_INTENTS or intent == UNCLEAR:
+        return u
+    if slot is not None and slot not in SLOTS:
+        return u
+    if day is not None and (not isinstance(day, date) or isinstance(day, datetime)):
+        return u
+    new_slot = u.slot
+    if intent == RESCHEDULE:
+        # A date the model gives is used only when it can be booked as given (window, no Sunday, slot
+        # not passed): the agent never offers an alternative to a day it may have invented. Otherwise
+        # the day is dropped and the customer is asked for it (an open question, not a yes / no).
+        if day is not None and check_slot(day, slot, now) != "ok":
+            day = None
+        new_slot = request_from([day] if day else [], [slot] if slot else [], now)
+    return dataclasses.replace(u, intent=intent, intents=(intent,), slot=new_slot, address=None)
