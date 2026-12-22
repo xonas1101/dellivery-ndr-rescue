@@ -109,6 +109,10 @@ _RESUMING: ContextVar[bool] = ContextVar("outbox_resuming", default=False)
 VIA_RETRY = '"via": "retry"'  # how json.dumps renders that detail key (add_event's default separators)
 # Event marking that apply_retry_success ran for an op (written by the hook, or by the outbox if not).
 RETRY_APPLIED = "retry_applied"
+# R-06 F8: one event {op_id, error_id} per raising hook run, written in its own commit after the
+# rollback. An op with RETRY_HOOK_MAX_FAILURES of them is no longer handed to the hook.
+RETRY_HOOK_FAILED = "retry_hook_failed"
+RETRY_HOOK_MAX_FAILURES = 3
 
 
 @dataclass
@@ -929,7 +933,13 @@ def update_conversation(session: Session, conversation_id: str, op_id: int, now:
 
 
 def _apply_hook(session: Session, conversation_id: str, op_id: int) -> bool:
-    """Call apply_retry_success (if present) on fresh rows and commit. Never raises."""
+    """Call apply_retry_success (if present) on fresh rows and commit. Never raises.
+
+    Runs under the caller's conversation lock. Before calling the hook it re-checks, on fresh
+    rows, that no `retry_applied` marker exists for the op (another pass or the orchestrator may
+    have written one since selection) and that the hook has not already failed
+    RETRY_HOOK_MAX_FAILURES times for it (R-06 F8). A raising hook is rolled back, then a
+    `retry_hook_failed` event {op_id, error_id} is committed on its own."""
     try:
         hook = _retry_success_hook()
         if hook is None:
@@ -938,6 +948,15 @@ def _apply_hook(session: Session, conversation_id: str, op_id: int) -> bool:
         op = _fresh_op_by_id(session, op_id)
         if conv is None or op is None:
             return False
+        if _retry_applied(session, conversation_id, op_id):
+            return False
+        if _hook_failures(session, conversation_id, op_id) >= RETRY_HOOK_MAX_FAILURES:
+            return False
+        shipment_id = op.shipment_id
+    except Exception as e:  # noqa: BLE001
+        log.error("retry hook lookup error conversation=%s op=%s error_id=%s %s", conversation_id, op_id, new_error_id(), describe(e))
+        return False
+    try:
         applied = bool(hook(session, conv, op))
         session.flush()
         if not _retry_applied(session, conversation_id, op_id):
@@ -951,8 +970,39 @@ def _apply_hook(session: Session, conversation_id: str, op_id: int) -> bool:
             session.rollback()
         except Exception:  # noqa: BLE001
             pass
-        log.error("retry hook error conversation=%s op=%s error_id=%s %s", conversation_id, op_id, new_error_id(), describe(e))
+        eid = new_error_id()
+        log.error("retry hook error conversation=%s op=%s error_id=%s %s", conversation_id, op_id, eid, describe(e))
+        _record_hook_failure(session, shipment_id, conversation_id, op_id, eid)
         return False
+
+
+def _record_hook_failure(session: Session, shipment_id: int, conversation_id: str, op_id: int, error_id: str) -> None:
+    """Commit a `retry_hook_failed` event in a new transaction. Never raises."""
+    try:
+        add_event(session, shipment_id, RETRY_HOOK_FAILED, {"op_id": op_id, "error_id": error_id}, conversation_id)
+        session.commit()
+        if _hook_failures(session, conversation_id, op_id) >= RETRY_HOOK_MAX_FAILURES:
+            log.error("retry hook gave up conversation=%s op=%s failures=%d", conversation_id, op_id, RETRY_HOOK_MAX_FAILURES)
+    except Exception as e:  # noqa: BLE001
+        try:
+            session.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        log.error("retry hook failure not recorded error_id=%s %s", error_id, describe(e))
+
+
+def _hook_failures(session: Session, conversation_id: str, op_id: int) -> int:
+    """Number of `retry_hook_failed` events for this op in the conversation."""
+    rows = session.exec(select(TimelineEvent.detail_json).where(
+        TimelineEvent.conversation_id == conversation_id, TimelineEvent.type == RETRY_HOOK_FAILED)).all()
+    n = 0
+    for raw in rows:
+        try:
+            if json.loads(raw or "{}").get("op_id") == op_id:
+                n += 1
+        except (TypeError, ValueError, AttributeError):
+            continue
+    return n
 
 
 def _retry_applied(session: Session, conversation_id: str, op_id: int) -> bool:
@@ -994,6 +1044,8 @@ def _unapplied_retry_ops(session: Session, since: datetime, op_ids: list[int] | 
             continue
         if _retry_applied(session, cid, op.id):
             continue
+        if _hook_failures(session, cid, op.id) >= RETRY_HOOK_MAX_FAILURES:
+            continue  # R-06 F8: the console shows it as "conversation not updated"
         skip.add(op.id)
         out.append((op.id, cid))
         if len(out) >= limit:

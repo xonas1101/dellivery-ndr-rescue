@@ -901,3 +901,91 @@ def test_n3_reconcile_with_the_real_orchestrator_sets_booked(mock_tms, monkeypat
     assert conv.state == "RESOLVED" and conv.outcome == "reattempt"
     assert ctx.get("booked") == {"date": D1["date"], "slot": D1["slot"]}
     assert len(applied) == 1
+
+
+# ------------------------------------------------------------------ R-06 F8: hook retry cap and marker re-check
+
+def test_f8_a_hook_that_always_raises_is_tried_at_most_three_times(mock_tms, monkeypatch):
+    """Each failure leaves a `retry_hook_failed` event {op_id, error_id} in its own commit; after
+    RETRY_HOOK_MAX_FAILURES of them the op is skipped (the console shows it under `retry`)."""
+    srv, http, key, client = _setup(mock_tms)
+    calls = []
+
+    def hook(session, conv, op):
+        calls.append(op.id)
+        conv.state = "BROKEN"
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(outbox, "_retry_success_hook", lambda: hook)
+    with session_scope() as s:
+        sh = _shipment(s, client)
+        cid = _conversation(s, sh, key=key, outcome="handoff")
+        first = _resumable_reattempt(s, srv, client, sh, cid, monkeypatch)
+        for _ in range(6):
+            stats = outbox.retry_failed(s, client_for=lambda o, x: client, op_ids=[first.op_id])
+            assert stats["errors"] == 0
+        failed = _events(s, sh.id, outbox.RETRY_HOOK_FAILED)
+        conv = _conv(s, cid)
+        assert outbox._unapplied_retry_ops(s, _now() - timedelta(hours=1), [first.op_id], 10, set()) == []
+    assert calls == [first.op_id] * outbox.RETRY_HOOK_MAX_FAILURES == [first.op_id] * 3
+    assert len(failed) == 3
+    for d in failed:
+        assert set(d) == {"op_id", "error_id"} and d["op_id"] == first.op_id
+        assert len(d["error_id"]) == 12 and int(d["error_id"], 16) >= 0
+    assert conv.state == "HANDOFF" and conv.outcome == "reattempt"  # hook changes rolled back
+
+
+def test_f8_hook_failure_event_survives_the_rollback(mock_tms, monkeypatch):
+    srv, http, key, client = _setup(mock_tms)
+    from app.timeline import add_event
+
+    def hook(session, conv, op):
+        add_event(session, conv.shipment_id, "retry_applied", {"action": op.action, "op_id": op.id, "recorded": True}, conv.id)
+        session.flush()
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(outbox, "_retry_success_hook", lambda: hook)
+    with session_scope() as s:
+        sh = _shipment(s, client)
+        cid = _conversation(s, sh, key=key, outcome="handoff")
+        first = _resumable_reattempt(s, srv, client, sh, cid, monkeypatch)
+        outbox.retry_failed(s, client_for=lambda o, x: client, op_ids=[first.op_id])
+        failed = _events(s, sh.id, outbox.RETRY_HOOK_FAILED)
+        applied = _events(s, sh.id, "retry_applied")
+    assert applied == []  # the hook's marker was rolled back with it
+    assert len(failed) == 1 and failed[0]["op_id"] == first.op_id
+
+
+def test_f8_marker_is_rechecked_under_the_lock_before_the_hook(mock_tms, monkeypatch):
+    """A `retry_applied` written after selection (another pass, or the orchestrator) stops the
+    hook from running a second time."""
+    srv, http, key, client = _setup(mock_tms)
+    from app.timeline import add_event
+    calls = []
+    monkeypatch.setattr(outbox, "_retry_success_hook", lambda: None)
+    with session_scope() as s:
+        sh = _shipment(s, client)
+        cid = _conversation(s, sh, key=key, outcome="handoff")
+        first = _resumable_reattempt(s, srv, client, sh, cid, monkeypatch)
+        outbox.retry_failed(s, client_for=lambda o, x: client, op_ids=[first.op_id])
+        add_event(s, sh.id, "retry_applied", {"action": "reattempt", "op_id": first.op_id, "recorded": True}, cid)
+        s.commit()
+        monkeypatch.setattr(outbox, "_retry_success_hook", lambda: _marking_hook(calls))
+        out = outbox.update_conversation(s, cid, first.op_id, _now())
+        applied = _events(s, sh.id, "retry_applied")
+    assert calls == [] and out == "unchanged" and len(applied) == 1
+
+
+def test_f8_hook_failures_are_counted_per_op(mock_tms, monkeypatch):
+    srv, http, key, client = _setup(mock_tms)
+    from app.timeline import add_event
+    with session_scope() as s:
+        sh = _shipment(s, client)
+        cid = _conversation(s, sh, key=key, outcome="handoff")
+        for _ in range(3):
+            add_event(s, sh.id, outbox.RETRY_HOOK_FAILED, {"op_id": 999, "error_id": "0" * 12}, cid)
+        add_event(s, sh.id, outbox.RETRY_HOOK_FAILED, {"op_id": 7, "error_id": "0" * 12}, cid)
+        s.commit()
+        assert outbox._hook_failures(s, cid, 999) == 3
+        assert outbox._hook_failures(s, cid, 7) == 1
+        assert outbox._hook_failures(s, cid, 8) == 0
