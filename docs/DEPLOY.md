@@ -47,7 +47,7 @@ Set them in Render → the service → **Environment**. Names are exact.
 | `CONSOLE_USER` | the ops console user name, e.g. `ops`. It is shown as "taken over by" in the console | **yes** |
 | `CONSOLE_PASSWORD` | a password of **at least 12 characters**, e.g. the output of `python -c "import secrets; print(secrets.token_urlsafe(18))"`. If either console variable is missing, or the password is shorter, the console and every page except `/health` and `/api/eval/*` answer **503 `console_auth_not_configured`** (never open), and `/health` shows `"console_auth": false`. The organisers' eval hooks keep working either way | **yes** |
 | `FORWARDED_ALLOW_IPS` | `*` (preset by `render.yaml`). uvicorn then takes the `https` scheme from Render's proxy, which the console's CSRF check and HSTS need. Without it every console write (takeover, hand-back, send) is refused with 403 `csrf_rejected` | no |
-| `AUTH_TRUSTED_PROXY_HOPS` | `1` (preset by `render.yaml`). Failed console logins are counted per client IP: the last `X-Forwarded-For` entry, the one Render's proxy appended. 10 wrong passwords from one IP within 60 s give 429 for the rest of the minute | no |
+| `AUTH_TRUSTED_PROXY_HOPS` | `1` (preset by `render.yaml`). Failed console logins are counted per client IP: the last `X-Forwarded-For` entry, the one Render's proxy appended. 10 wrong passwords from one IP within 60 s give 429 to further wrong guesses for the rest of the minute; the right password still gets in. Check the hop count with the `xff_shape` log line (§5) | no |
 | `WEBHOOK_SECRET` | leave it **empty until task B-15** registers the TMS webhook. When set (at least 16 characters, e.g. `python -c "import secrets; print(secrets.token_urlsafe(32))"`; URL-safe characters only, since it goes in the webhook URL), the webhook is mounted at `/api/webhooks/tms/<secret>/ndr`; a wrong secret is 404. Shorter or empty: not mounted | **yes** |
 | `TMS_API_KEY` | our own TMS sandbox key, **for the demo tenant only** (decision D1(c), CONTRACTS C8). It is used only by `/api/demo/*` (fresh `POST /v1/sandbox/ndr` NDRs, paced at `DEMO_BUDGET_PER_MIN` = 12 requests per minute) and by the retry job resuming demo write-backs. It starts no background TMS traffic by itself. Never printed, logged or committed | **yes** |
 | `ENABLE_DEMO` | `true` to turn on the demo (customer chat, demo panel); `false` turns every `/api/demo/*` route into 404. See the rule below for when it must be `false` | no |
@@ -103,6 +103,18 @@ curl -s -o /dev/null -w "%{http_code}\n" -X POST https://<host>/api/eval/convers
 The two eval checks mean something only once the hooks are deployed (task B-04). Before B-04, every `/api/eval/*` path returns 404 because the routes don't exist yet, so the first check passes trivially. After B-04, the 422 on an empty body to `/api/eval/conversations` shows the route is mounted.
 
 Render's **Logs** tab should show `Application startup complete` and no tracebacks. The **Events** tab shows which commit is live.
+
+**Check the proxy hop count (`AUTH_TRUSTED_PROXY_HOPS`).** Failed console logins are counted per client IP, taken as the `AUTH_TRUSTED_PROXY_HOPS`-th `X-Forwarded-For` entry from the right. After each start (deploy, restart, wake from sleep), the first request that comes through Render's proxy writes one line to the **Logs** tab. No IP address is ever logged:
+```
+... INFO app.api.auth auth xff_shape entries=1 trusted_hops=1 chosen_equals_other=False
+```
+To trigger it, run `curl -s https://<host>/health` (or open the console) once after the deploy, then search the logs for `xff_shape`. For a test with a forged entry, run `curl -s -H "X-Forwarded-For: 203.0.113.7" https://<host>/health` straight after a restart, before any other request reaches the app.
+- `entries` is how many addresses the header had. With a plain `curl` and no header of your own, it is the number of proxies that appended an address. **`entries=1`: keep `AUTH_TRUSTED_PROXY_HOPS=1`.** With the forged-entry `curl`, expect `entries=2`: your entry plus the one Render appended.
+- `entries=2` or more from a plain `curl` means Render chains more than one proxy. Set `AUTH_TRUSTED_PROXY_HOPS` to that number, so the limiter counts the address the outermost proxy saw rather than an internal hop that every visitor shares. Redeploy and check again.
+- `chosen_equals_other=True` means the chosen entry also appears elsewhere in the header. That happens when a client forged an entry equal to its real address (harmless), or when the chosen entry is a shared internal hop repeated in the chain (wrong hop count, see above).
+- The line is written once per process. You won't see it again until the next restart.
+
+A wrong hop count can no longer lock anyone out: the right console password is always accepted, even when the IP it comes from is over the failure limit (CONTRACTS C6.0, R-05 M2). Only bots' wrong guesses get 429. A wrong hop count just makes the limiter less precise: all visitors who share the hop also share one failure budget.
 
 ## 6. Database reset policy
 Tables are created at startup with `create_all`, which creates missing tables but **never alters an existing one**. There are no migrations.

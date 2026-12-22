@@ -232,10 +232,80 @@ def test_eleventh_failure_from_one_ip_is_429():
     r = c.get("/api/console/conversations", headers=_basic(USER, "wrong-password-xx"))
     assert r.status_code == 429 and r.json() == {"detail": "too_many_auth_failures"}
     assert 1 <= int(r.headers["retry-after"]) <= 60
-    # checked before the credentials: even the right password waits out the window
-    assert c.get("/api/console/conversations", headers=_basic()).status_code == 429
+    # R-05 M2: the right password still gets in while the IP is over the limit
+    assert c.get("/api/console/conversations", headers=_basic()).status_code == 200
+    # ... wrong, malformed or missing credentials keep getting 429
+    assert c.get("/api/console/conversations", headers=_basic(USER, "wrong-password-xx")).status_code == 429
+    assert c.get("/api/console/conversations", headers=_basic("intruder", PASSWORD)).status_code == 429
+    assert c.get("/api/console/conversations", headers={"Authorization": "Basic !!!"}).status_code == 429
+    assert c.get("/api/console/conversations").status_code == 429
     # the allow-list is never limited
     assert c.get("/health").status_code == 200
+
+
+def test_blocked_ip_does_not_extend_its_window_and_lets_the_right_password_through():
+    """R-05 M2: while blocked, wrong guesses are refused without being counted again, so the
+    window still ends on time; the right password is never refused for the IP's failures."""
+    t = [1000.0]
+    c = TestClient(create_app(_cfg()))
+    c.get("/health")  # builds the middleware stack
+    mw = _auth_middleware(c.app)
+    mw.limiter.clock = lambda: t[0]
+    assert _fail(c, 10) == [401] * 10
+    t[0] += 30
+    assert _fail(c, 5) == [429] * 5
+    assert c.get("/api/console/me", headers=_basic()).status_code == 200
+    t[0] += 30.5  # 60 s after the first failure: the window is over despite the 429s in it
+    assert _fail(c, 1) == [401]
+
+
+def test_shared_proxy_hop_cannot_lock_out_the_ops_user():
+    """Bots and the ops user behind one shared rightmost X-Forwarded-For hop (a misconfigured
+    AUTH_TRUSTED_PROXY_HOPS): the bots get 429, the ops user still signs in."""
+    c = _client(auth_trusted_proxy_hops=1)
+    shared = {"X-Forwarded-For": "203.0.113.9"}
+    assert _fail(c, 12, shared)[-1] == 429
+    assert c.get("/api/console/conversations", headers={**_basic(), **shared}).status_code == 200
+
+
+def _auth_middleware(app):
+    """The ConsoleAuthMiddleware instance of a built app (the stack is built on first request)."""
+    node = app.middleware_stack
+    while node is not None and not isinstance(node, ConsoleAuthMiddleware):
+        node = getattr(node, "app", None)
+    assert node is not None
+    return node
+
+
+def _xff_logs(caplog):
+    return [r.getMessage() for r in caplog.records if "xff_shape" in r.getMessage()]
+
+
+def test_forwarded_for_shape_is_logged_once_without_addresses(caplog):
+    """R-05 M2 diagnostic: the first request with X-Forwarded-For logs the entry count and
+    whether the chosen entry repeats elsewhere, once per process, never an address."""
+    caplog.set_level(logging.INFO, logger="app.api.auth")
+    c = _client(auth_trusted_proxy_hops=1)
+    c.get("/health")  # no header: nothing logged yet
+    assert _xff_logs(caplog) == []
+    c.get("/health", headers={"X-Forwarded-For": "198.51.100.23, 10.44.0.17"})
+    c.get("/health", headers={"X-Forwarded-For": "192.0.2.1"})
+    msgs = _xff_logs(caplog)
+    assert msgs == ["auth xff_shape entries=2 trusted_hops=1 chosen_equals_other=False"]
+    for ip in ("198.51.100.23", "10.44.0.17", "192.0.2.1", "198", "10.44"):
+        assert ip not in caplog.text
+
+
+def test_forwarded_shape_reports_a_repeated_chosen_entry():
+    def scope(xff):
+        return {"headers": [(b"x-forwarded-for", xff.encode())], "client": ("127.0.0.1", 1)}
+
+    assert auth_mod.forwarded_shape({"headers": []}, 1) is None
+    assert auth_mod.forwarded_shape(scope("1.1.1.1, 2.2.2.2"), 1) == (2, False)
+    assert auth_mod.forwarded_shape(scope("2.2.2.2, 1.1.1.1, 2.2.2.2"), 1) == (3, True)
+    assert auth_mod.forwarded_shape(scope("2.2.2.2, 1.1.1.1, 2.2.2.2"), 2) == (3, False)
+    assert auth_mod.forwarded_shape(scope("1.1.1.1"), 2) == (1, False)  # fewer entries than hops
+    assert auth_mod.forwarded_shape(scope("1.1.1.1, 1.1.1.1"), 0) == (2, False)  # hops 0: peer used
 
 
 def test_missing_credentials_are_not_counted():
@@ -295,7 +365,8 @@ def test_behind_a_proxy_a_forged_forwarded_for_does_not_escape_the_limit():
 def test_health_and_eval_hooks_need_no_credentials(monkeypatch):
     c = _client(enable_eval_hooks=False)
     assert c.get("/health").status_code == 200
-    assert c.head("/health").status_code in (200, 405)  # never 401
+    r = c.head("/health")  # R-05 L1: HEAD is served, not 405
+    assert r.status_code == 200 and r.content == b""
     assert c.post("/health").status_code == 401  # only GET/HEAD are open
     # hooks off: the routes say 404 themselves (not 401), so the hooks are not behind auth
     assert c.post("/api/eval/conversations", json={"awb": "X", "tms_api_key": "k"}).status_code == 404

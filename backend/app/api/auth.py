@@ -21,6 +21,7 @@ import base64
 import binascii
 import hashlib
 import json
+import logging
 import math
 import posixpath
 import secrets
@@ -29,6 +30,8 @@ import time
 from collections import deque
 
 from fastapi import HTTPException, Request
+
+log = logging.getLogger(__name__)
 
 WWW_AUTHENTICATE = 'Basic realm="dellivery-console", charset="UTF-8"'
 CONSOLE_PASSWORD_MIN = 12
@@ -104,6 +107,24 @@ def parse_basic(value: bytes | None) -> tuple[str, str] | None:
     return user, password
 
 
+def _forwarded_entries(scope) -> list[str]:
+    values = [v.decode("latin-1") for k, v in scope.get("headers", []) if k == b"x-forwarded-for"]
+    return [e.strip() for e in ",".join(values).split(",") if e.strip()]
+
+
+def forwarded_shape(scope, trusted_hops: int) -> tuple[int, bool] | None:
+    """R-05 M2 diagnostic: (number of `X-Forwarded-For` entries, whether the entry
+    `AUTH_TRUSTED_PROXY_HOPS` picks equals any other entry). None without the header. Never
+    returns an address, so it is safe to log."""
+    entries = _forwarded_entries(scope)
+    if not entries:
+        return None
+    if trusted_hops <= 0 or len(entries) < trusted_hops:
+        return len(entries), False
+    i = len(entries) - trusted_hops
+    return len(entries), any(e == entries[i] for j, e in enumerate(entries) if j != i)
+
+
 def client_ip(scope, trusted_hops: int) -> str:
     """The address the auth-failure limiter counts against.
 
@@ -115,8 +136,7 @@ def client_ip(scope, trusted_hops: int) -> str:
     peer = (scope.get("client") or ("unknown", 0))[0] or "unknown"
     if trusted_hops <= 0:
         return peer
-    values = [v.decode("latin-1") for k, v in scope.get("headers", []) if k == b"x-forwarded-for"]
-    entries = [e.strip() for e in ",".join(values).split(",") if e.strip()]
+    entries = _forwarded_entries(scope)
     if len(entries) >= trusted_hops:
         return entries[-trusted_hops][:64]
     return peer
@@ -182,12 +202,15 @@ class ConsoleAuthMiddleware:
         self.settings = settings
         self.webhook_mounted = webhook_mounted
         self.limiter = AuthFailureLimiter(settings.auth_fail_max, settings.auth_fail_window_s, clock=clock)
+        self._xff_logged = False  # R-05 M2: the one-time X-Forwarded-For shape log
 
     async def __call__(self, scope, receive, send):
         kind = scope["type"]
         if kind not in ("http", "websocket"):
             return await self.app(scope, receive, send)
         method = scope.get("method", "GET") if kind == "http" else "GET"
+        if not self._xff_logged:
+            self._log_forwarded_shape(scope)
         state = scope.setdefault("state", {})
         state.pop("console_user", None)  # only this middleware ever sets it
         if is_open(scope.get("path", ""), method, webhook_mounted=self.webhook_mounted):
@@ -201,30 +224,51 @@ class ConsoleAuthMiddleware:
             return
         await _send_json(send, status, detail, extra)
 
+    def _log_forwarded_shape(self, scope) -> None:
+        """R-05 M2: once per process, on the first request carrying `X-Forwarded-For`, log at INFO
+        how many entries it had and whether the entry AUTH_TRUSTED_PROXY_HOPS picks is repeated
+        elsewhere in it. Counts and a boolean only: never an address (docs/DEPLOY.md)."""
+        try:
+            shape = forwarded_shape(scope, self.settings.auth_trusted_proxy_hops)
+        except Exception:  # noqa: BLE001  (a diagnostic must never fail a request)
+            self._xff_logged = True
+            return
+        if shape is None:
+            return
+        self._xff_logged = True
+        entries, dup = shape
+        log.info("auth xff_shape entries=%d trusted_hops=%d chosen_equals_other=%s",
+                 entries, self.settings.auth_trusted_proxy_hops, dup)
+
     def _check(self, scope):
-        """(None, user, []) when authenticated, else (status, detail, extra headers)."""
+        """(None, user, []) when authenticated, else (status, detail, extra headers).
+
+        R-05 M2: a correct credential is let through even while its IP is over the failure limit,
+        so a shared proxy hop can never lock the ops user out; passwords are at least
+        CONSOLE_PASSWORD_MIN characters, so guessing stays infeasible. A blocked IP gets 429 for
+        anything else (no credentials or wrong ones), and those are not counted again."""
         cfg = self.settings
         if not auth_configured(cfg):
             return 503, "console_auth_not_configured", []
-        ip = client_ip(scope, cfg.auth_trusted_proxy_hops)
-        wait = self.limiter.retry_after(ip)
-        if wait:
-            return 429, "too_many_auth_failures", [(b"retry-after", str(wait).encode())]
         header = None
         for k, v in scope.get("headers", []):
             if k == b"authorization":
                 header = v
                 break
+        creds = parse_basic(header) if header is not None else None
+        if creds is not None and credentials_match(cfg, *creds):
+            return None, creds[0], []
+        ip = client_ip(scope, cfg.auth_trusted_proxy_hops)
+        wait = self.limiter.retry_after(ip)
+        if wait:
+            return 429, "too_many_auth_failures", [(b"retry-after", str(wait).encode())]
         unauthorized = (401, "unauthorized", [(b"www-authenticate", WWW_AUTHENTICATE.encode())])
         if header is None:
             # No credentials at all: the browser's first request before its login prompt. Not a
             # guess, so it is not counted (a page load must not use up the ops user's budget).
             return unauthorized
-        creds = parse_basic(header)
-        if creds is None or not credentials_match(cfg, *creds):
-            self.limiter.record(ip)
-            return unauthorized
-        return None, creds[0], []
+        self.limiter.record(ip)
+        return unauthorized
 
 
 SECURITY_HEADERS = (
