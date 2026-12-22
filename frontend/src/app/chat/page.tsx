@@ -1,19 +1,13 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
-import { AppHeader } from "@/components/AppHeader";
-import { ChatView } from "@/components/ChatView";
+import { DemoView } from "@/components/DemoView";
 
-export const metadata: Metadata = { title: "Customer chat" };
+export const metadata: Metadata = { title: "Customer chat demo" };
 
 export default function ChatPage() {
   return (
-    <div className="app app--page">
-      <AppHeader current="chat" />
-      <main className="page page--chat">
-        <Suspense fallback={null}>
-          <ChatView />
-        </Suspense>
-      </main>
-    </div>
+    <Suspense fallback={null}>
+      <DemoView />
+    </Suspense>
   );
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { C6_4_DETAIL, C6_5_MESSAGES, C6_6_TIMELINE } from "./api/fixtures";
-import { buildTrace, categoryOf, describeEvent, isConfirmedWrite, mergeThread, payloadSummary, type WriteChain } from "./trace";
+import { buildTrace, categoryOf, chaosNote, describeEvent, isConfirmedWrite, mergeThread, payloadSummary, type WriteChain } from "./trace";
 import { TIMELINE_EVENT_TYPES, type TimelineItem } from "./types";
 
 let seq = 0;
@@ -138,5 +138,44 @@ describe("mergeThread (C6.6: created_at, then message before event, then id)", (
     expect(at1940.map((x) => (x.kind === "message" ? `m${x.message.id}` : `e${x.event.id}`))).toEqual(["m119", "e333", "e334", "e335"]);
     expect(merged[0]).toMatchObject({ kind: "event", event: { id: 331 } });
     expect(merged[merged.length - 1]).toMatchObject({ kind: "message", message: { id: 120 } });
+  });
+});
+
+describe("demo chaos in the trace (C8.5 chaos_lost_response)", () => {
+  const K = "ndr-chaoskey";
+  const base = { action: "reattempt", payload: { date: "2026-12-24", slot: "morning" }, idempotency_key: K, op_id: 7 };
+
+  it("a replayed recovery is done, flagged as chaos, and says one booking", () => {
+    const entries = buildTrace([
+      ev("writeback_requested", base),
+      ev("writeback_succeeded", { ...base, attempts: 2, replayed: true, chaos_lost_response: true }),
+    ]);
+    const c = entries.find((x) => x.kind === "chain");
+    expect(c?.kind).toBe("chain");
+    if (c?.kind !== "chain") return;
+    expect(c.chain.chaos).toBe(true);
+    expect(c.chain.status).toBe("done");
+    expect(chaosNote(c.chain)).toMatch(/same key.*replayed.*one booking/);
+  });
+
+  it("a verified recovery names the read-back", () => {
+    const [c] = buildTrace([ev("writeback_verified", { ...base, attempts: 1, chaos_lost_response: true })]);
+    if (c?.kind !== "chain") throw new Error("chain expected");
+    expect(chaosNote(c.chain)).toMatch(/read-back found the booking/);
+  });
+
+  it("an unconfirmed chaos chain never reads as done", () => {
+    const [c] = buildTrace([ev("writeback_unconfirmed", { ...base, attempts: 2, chaos_lost_response: true, landed: "unknown" })]);
+    if (c?.kind !== "chain") throw new Error("chain expected");
+    expect(c.chain.status).toBe("pending");
+    expect(chaosNote(c.chain)).toMatch(/Not confirmed yet/);
+  });
+
+  it("no flag, no note; a standalone write event lists the chaos field", () => {
+    const [c] = buildTrace([ev("writeback_succeeded", { ...base, attempts: 1 })]);
+    if (c?.kind !== "chain") throw new Error("chain expected");
+    expect(chaosNote(c.chain)).toBeNull();
+    const step = describeEvent(ev("writeback_succeeded", { ...base, attempts: 2, chaos_lost_response: true }));
+    expect(step.fields.some((f) => f.label === "Chaos")).toBe(true);
   });
 });

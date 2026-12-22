@@ -45,7 +45,7 @@ export function TracePane({
   );
 }
 
-function TraceBody({ bundle, onShowMessage, hrefFor }: { bundle: ConversationBundle; onShowMessage: (id: number) => void; hrefFor: (id: string) => string }) {
+export function TraceBody({ bundle, onShowMessage, hrefFor }: { bundle: ConversationBundle; onShowMessage: (id: number) => void; hrefFor: (id: string) => string }) {
   const { detail: d, timeline } = bundle;
   const sh = d.shipment;
   const rescued = isRescueOutcome(d.outcome);

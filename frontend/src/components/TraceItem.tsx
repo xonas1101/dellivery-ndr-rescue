@@ -1,5 +1,5 @@
 import { formatTimeIST, shortKey } from "@/lib/format";
-import { CATEGORY_LABEL, actionName, describeEvent, payloadSummary, type TraceStep, type TraceTone, type WriteChain } from "@/lib/trace";
+import { CATEGORY_LABEL, actionName, chaosNote, describeEvent, payloadSummary, type TraceStep, type TraceTone, type WriteChain } from "@/lib/trace";
 import type { TimelineCategory, TimelineItem } from "@/lib/types";
 import { MaskedText } from "./MaskedText";
 
@@ -69,6 +69,7 @@ export function WriteChainItem({ chain }: { chain: WriteChain }) {
   const summary = payloadSummary(chain.action, chain.payload);
   const hookFailed = chain.retryNotes.filter((n) => n.type === "retry_hook_failed");
   const applied = chain.retryNotes.some((n) => n.type === "retry_applied");
+  const chaos = chaosNote(chain);
   return (
     <li className={`stop stop--${tone} stop--chain`}>
       <span className="stop__node" aria-hidden="true" />
@@ -111,6 +112,12 @@ export function WriteChainItem({ chain }: { chain: WriteChain }) {
             <div className="stop__field">
               <dt>Replay</dt>
               <dd>TMS answered with an idempotent replay (same key, one booking)</dd>
+            </div>
+          ) : null}
+          {chaos ? (
+            <div className="stop__field stop__field--chaos">
+              <dt>Chaos</dt>
+              <dd>{chaos}</dd>
             </div>
           ) : null}
           {chain.viaRetry ? (

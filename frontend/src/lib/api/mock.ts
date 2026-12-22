@@ -6,9 +6,11 @@ import type {
   InboxItem,
   InboxPage,
   InboxQuery,
+  Message,
   MessagesPage,
   MetricsResponse,
   OpsSendResponse,
+  TimelineItem,
   TimelinePage,
 } from "../types";
 import { categoryOf } from "../trace";
@@ -272,6 +274,49 @@ export class MockConsoleApi implements ConsoleApi {
     const booked = d.ops.some((o) => o.status === "succeeded" || o.status === "verified");
     const warnings = !booked && mockClaimsBooking(body) ? ["booking_claim_without_confirmed_op"] : [];
     return { message, delivered: demo, warnings };
+  }
+
+  // ---- Mock-only hooks for MockDemoApi (C8 simulated on this instance's data) --------------
+
+  /** Adds a conversation at the top of the sample data. */
+  insertRecord(r: MockRecord): void {
+    this.data.unshift(r);
+  }
+
+  /** The record for an id; ApiError 404 `conversation_not_found` when unknown. */
+  record(id: string): MockRecord {
+    return this.find(id);
+  }
+
+  /** The next mock timestamp (frozen clock, one tick per write). */
+  timestamp(): string {
+    return this.stamp();
+  }
+
+  nextMessageId(): number {
+    return Math.max(0, ...this.data.flatMap((x) => x.messages.map((m) => m.id))) + 1;
+  }
+
+  nextOpId(): number {
+    return Math.max(0, ...this.data.flatMap((x) => x.detail.ops.map((o) => o.id))) + 1;
+  }
+
+  /** Stores a message the way the server would and updates the inbox fields it drives. */
+  appendMessage(r: MockRecord, role: Message["role"], text: string, language: Message["language"], delivered = true): Message {
+    const created_at = this.stamp();
+    const m: Message = { id: this.nextMessageId(), role, text, language, created_at, author: null, delivered };
+    r.messages.push(m);
+    const d = r.detail;
+    d.last_message = { role, text: text.length > 140 ? `${text.slice(0, 140)}…` : text, created_at };
+    d.last_activity_at = created_at;
+    if (role === "customer") d.last_customer_at = created_at;
+    if (role === "agent" && !d.first_contact_at) d.first_contact_at = created_at;
+    return m;
+  }
+
+  appendEvent(r: MockRecord, type: string, detail: Record<string, unknown>): TimelineItem {
+    this.addEvent(r, type, detail);
+    return r.timeline[r.timeline.length - 1]!;
   }
 
   async getMetrics(): Promise<MetricsResponse> {

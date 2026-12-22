@@ -140,6 +140,7 @@ function writeFields(d: Record<string, unknown>): TraceField[] {
   const attempts = num(d.attempts);
   if (attempts != null) out.push({ label: "Attempts", value: String(attempts) });
   if (d.replayed === true) out.push({ label: "Replay", value: "TMS returned idempotent replay" });
+  if (d.chaos_lost_response === true) out.push({ label: "Chaos", value: "demo dropped the TMS response on purpose" });
   if (d.via === "retry") out.push({ label: "By", value: "resumed by the retry job" });
   const landed = str(d.landed);
   if (landed) out.push({ label: "Landed", value: LANDED[landed] ?? landed });
@@ -323,6 +324,8 @@ export interface WriteChain {
   statusWord: string;
   attempts: number | null;
   replayed: boolean;
+  /** C8.5: the demo dropped a 2xx on purpose in this chain (`chaos_lost_response: true`). */
+  chaos: boolean;
   landed: string | null;
   viaRetry: boolean;
   lastError: string | null;
@@ -401,6 +404,7 @@ export function buildTrace(events: readonly TimelineItem[], ops: readonly OpView
           statusWord: "Not confirmed yet",
           attempts: null,
           replayed: false,
+          chaos: false,
           landed: null,
           viaRetry: false,
           lastError: null,
@@ -419,6 +423,7 @@ export function buildTrace(events: readonly TimelineItem[], ops: readonly OpView
       if (num(d.op_id) != null) c.opId = num(d.op_id);
       if (num(d.attempts) != null) c.attempts = num(d.attempts);
       if (d.replayed === true) c.replayed = true;
+      if (d.chaos_lost_response === true) c.chaos = true;
       if (d.via === "retry") c.viaRetry = true;
       if (str(d.landed)) c.landed = str(d.landed);
       if (e.type === "writeback_succeeded" || e.type === "writeback_verified") c.landed = null;
@@ -444,6 +449,21 @@ export function buildTrace(events: readonly TimelineItem[], ops: readonly OpView
     [c.status, c.statusWord] = chainStatus(c.steps);
   }
   return out;
+}
+
+/**
+ * How a chaos-hit write recovered, in words (C8.5 as built): verified by the interim read-back,
+ * or re-sent under the same key and replayed. Never says "done" unless the chain is done.
+ */
+export function chaosNote(c: Pick<WriteChain, "chaos" | "status" | "replayed" | "steps">): string | null {
+  if (!c.chaos) return null;
+  if (c.status === "done") {
+    const verified = c.steps.some((s) => s.type === "writeback_verified");
+    if (verified) return "Demo dropped the TMS response on purpose. The read-back found the booking: verified, one booking.";
+    if (c.replayed) return "Demo dropped the TMS response on purpose. Re-sent under the same key; the TMS replayed it: one booking.";
+    return "Demo dropped the TMS response on purpose. Recovered under the same key.";
+  }
+  return "Demo dropped the TMS response on purpose. Not confirmed yet; the same key is kept for the retry.";
 }
 
 // ---------------------------------------------------------------------------------------------
