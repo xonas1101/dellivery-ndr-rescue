@@ -1,6 +1,6 @@
 # Dellivery NDR Rescue: interface contracts
 
-**v1.3.1 (C1–C5), R-04 N1–N3 fix round, Tue 22 Dec 2026**: never auto-retry a write that never reached the TMS (`outbox.cancel_unsent`), the retry job's `apply_retry_success` hook, the shared 429 pause and the conditional start headroom (C1.2, C1.3 rule 14, C2.2, C2.3, C3.4, C3.5, C4.3). **v1.3 (C1–C5), tasks B-fix4 + B-05, Tue 22 Dec 2026** (v1.2 by B-04, reviewed at gate R-04; v1.1 by B-01, approved on the R-01 re-check). Owner: backend-engineer. Status: **v1.3 records the R-04 / silent-failure fixes, B-05 (retry job, rate headroom, pincode cache, stand-in removal) and the lead's decisions from the conversation-side fix round, pending gate R-05**. Two status-code changes are flagged in C4.3 and C4.4; the `tms_state_unknown` start keyword (C1.1) is new. See the change log.
+**v2.0 (C6–C8 added) + v1.3.2 (C1–C5), task B-09 + the R-04 N3 follow-up, Wed 23 Dec 2026**: C6 console API, C7 SSE and polling fallback, C8 demo, written for D5 option A (HTTP Basic, decided by the user) and D1(c) option (i) (demo on the real sandbox key, held on the host for the demo only, paced; amends D1(e)), pending gate R-06. v1.3.2: the retry job runs `apply_retry_success` exactly once per op (`retry_applied` marker, `via: "retry"` on resumed ok events; C1.2, C3.4, C3.5). **v1.3.1 (C1–C5), R-04 N1–N3 fix round, Tue 22 Dec 2026**: never auto-retry a write that never reached the TMS (`outbox.cancel_unsent`), the retry job's `apply_retry_success` hook, the shared 429 pause and the conditional start headroom (C1.2, C1.3 rule 14, C2.2, C2.3, C3.4, C3.5, C4.3). **v1.3 (C1–C5), tasks B-fix4 + B-05, Tue 22 Dec 2026** (v1.2 by B-04, reviewed at gate R-04; v1.1 by B-01, approved on the R-01 re-check). Owner: backend-engineer. Status: **v1.3 records the R-04 / silent-failure fixes, B-05 (retry job, rate headroom, pincode cache, stand-in removal) and the lead's decisions from the conversation-side fix round, pending gate R-05**. Two status-code changes are flagged in C4.3 and C4.4; the `tms_state_unknown` start keyword (C1.1) is new. See the change log.
 
 v1.1 was written from `main` at `04961fc`, plus C-01 (`d1d39d8`) and C-02 (`f3e3dd5`); B-03 and B-06a have merged since, so the "(B-03)" markers below now name code on `main`. Sources: `HANDOFF.md` ("Since the handoff" wins), `docs/PLAN.md` v2, `docs/reviews/R-00.md`, `backend/tests/fixtures/tms/FINDINGS.md`, R-01's findings F1–F13.
 
@@ -95,7 +95,13 @@ Locks live in `app.locks` (B-04). They are process-local (single instance, D2) a
 
 **Retry job and conversations (B-05, built).** The retry job updates a conversation (C3.6) only **after** `resume` has returned and the shipment lock is released, inside `conversation_lock(id, timeout=0)` (`outbox.update_conversation`). If the conversation is busy, it skips it; every pass then reconciles ops that are `ok`, were updated in the last 24 h, and whose conversation `outcome` is still null, `handoff` or `no_reply` (`outbox.reconcile_conversations`). It sets only `outcome`, `outcome_json` and `resolved_at`; it never changes `state` or `context_json` itself and sends no message.
 
-**Retry success hook (v1.3.1, R-04 N3).** After that, still under the same `conversation_lock(timeout=0)`, `update_conversation` calls `app.agent.orchestrator.apply_retry_success(session, conv, op)` **if that function exists** (lazy import, `getattr`; without it the step is skipped). `conv` and `op` are freshly read; `op.status` is `succeeded`/`verified`. It is called whatever the conversation's outcome (the hook decides what to record; it may change `state`/`context_json`). It **must not send a message**; it flushes and `update_conversation` commits. If it raises, its changes are rolled back (the outcome set before it stays committed), the error is logged with an error id and the pass continues. `update_conversation` returns `"updated"` when it set the outcome or the hook returned `True`. A conversation that is busy is reconciled later only while its outcome is still null/`handoff`/`no_reply` (then the hook runs on that pass).
+**Retry success hook (v1.3.1, R-04 N3).** After that, still under the same `conversation_lock(timeout=0)`, `update_conversation` calls `app.agent.orchestrator.apply_retry_success(session, conv, op)` **if that function exists** (lazy import, `getattr`; without it the step is skipped). `conv` and `op` are freshly read; `op.status` is `succeeded`/`verified`. It is called whatever the conversation's outcome (the hook decides what to record; it may change `state`/`context_json`). It **must not send a message**; it flushes and `update_conversation` commits. If it raises, its changes are rolled back (the outcome set before it stays committed), the error is logged with an error id and the pass continues. `update_conversation` returns `"updated"` when it set the outcome or the hook returned `True`.
+
+**Changed in v1.3.2 (R-04 N3 follow-up): the hook runs exactly once per op, even when the conversation was busy or the hook raised.**
+- **Marker.** A `retry_applied` event (C3.5) for the op in that conversation means the hook has run. The orchestrator's hook writes it; if a hook returns without writing one, `update_conversation` adds it (`"source": "outbox"`) in the same commit as the hook's changes. A hook that raises is rolled back with its marker, so it runs again on a later pass.
+- **Retry-job successes are tagged.** While `outbox.resume` runs, the `writeback_succeeded`/`writeback_verified` event it writes carries `"via": "retry"`. Successes the orchestrator got itself through `execute` never carry it, so the hook is never called for them.
+- **`reconcile_conversations`** (every retry pass) selects (1) as before: `ok` ops updated in the last 24 h whose conversation outcome is null/`handoff`/`no_reply` (sets the outcome, then the hook), and (2) **when `apply_retry_success` exists**: ops whose `via: "retry"` ok event is from the last 24 h and whose conversation has no `retry_applied` event for the op, **whatever the outcome is now** (the outcome is left alone; only the hook runs). Ops the same pass already handled in `_retry_one` wait for the next pass. Both go through `update_conversation`, so both use the lazy `getattr` lookup, `conversation_lock(timeout=0)`, rollback and error-id logging.
+- Without the hook, branch (2) is skipped and the behaviour is the v1.3.1 one.
 
 ### C1.3 Rules every implementation follows
 
@@ -493,6 +499,7 @@ A `duplicate_blocked` result on `resume` (another booking for the NDR exists) ma
 - **Never auto-retry a write that never reached the TMS (v1.3.1, lead decision, R-04 N1).** When an execution ends `failed` or `unconfirmed` with `landed="no"` and the action is not `opt_out`, `next_retry_at` is set to null and `last_error` is prefixed with `outbox.NOT_SENT` (`"not_sent: "`; `outbox.is_unsent(op)` tests it). `due_ops` never selects such an op, and `_retry_one` skips one passed in anyway (counted `skipped`). The mark is cleared by a later execution whose result is `landed="unknown"` (that op is scheduled as usual). Only the customer's own "yes" re-sends a marked op (`execute` with the same payload, same key; C1.3 rule 14). This covers a re-attempt whose pre-check read failed, a write that found no limiter slot, a 401/403/404 or code-less 4xx that was not uncertain, and a not-landed read-back after a non-retryable error. **`opt_out` is exempt** (silent-failure H3: the customer's STOP must reach the TMS; it has no slot to double-book), including the H3 lock-timeout intent.
 - **`outbox.cancel_unsent(session, shipment, *, reason: str) -> int | bool`** (new in v1.3.1, called by the orchestrator on decline, a new proposal, STOP and abuse). It commits the caller's session, then takes `shipment_lock(tenant, awb, timeout=CANCEL_LOCK_TIMEOUT_S = 2.0)`. Under the lock, every op with this `shipment_id`, the shipment's **current** `ndr_id`, status `pending` or `failed`, action other than `opt_out`, and the not-sent mark becomes `rejected` with `next_retry_at = null`, `last_error = reason`, and a `writeback_cancelled` event; it commits and returns the count (0 when there is none). Ops that may have been sent (`landed="unknown"`) are never touched. **Lock busy: returns `False`** and changes nothing (logged at warning). Since `0 == False`, callers test `result is False`. A cancelled op has `attempts <= 1` in practice, so it does not block a different re-attempt (re-attempt guard, local rule). A later "yes" to the same payload re-runs `execute` under the same key as before.
 - Per op, in order: the D9 window for an `eval` conversation's op (`eval_key_window`) → the cap (`max_retries`, C2.4) → the client (the op's own key: `Conversation.tms_api_key` for `eval`, else `TMS_API_KEY`; none → skipped, not given up) → `resume(..., lock_timeout=0)` → on `ok`, the conversation update (C1.2). One op's exception never stops the pass. The pass returns counts `selected, ok, failed, gave_up, busy, skipped, errors, reconciled`. `client_for(op, shipment)` and `op_ids` are test seams.
+- **Reconcile (v1.3.2).** `outbox.reconcile_conversations(session, now, *, op_ids=None, window_h=24.0, exclude=None) -> int` ends every pass. It catches conversations the job could not update at success time: soft outcome (as before), **and** retry-job successes (`"via": "retry"` on the ok event) whose `apply_retry_success` hook never ran (no `retry_applied` event for the op), whatever the outcome is now. `exclude` is the set of op ids handled earlier in the same pass. Details in C1.2 ("Retry success hook").
 - **Give-up** (`outbox.give_up(session, op, reason, *, landed="unknown", error=None)`) means: status `failed`, `next_retry_at = null`, and a `writeback_gave_up` event with `reason` `max_retries`, `eval_key_window`, `slot_expired` or `superseded_ndr`.
 
 **WritebackOp fields:**
@@ -512,7 +519,7 @@ A `duplicate_blocked` result on `resume` (another booking for the NDR exists) ma
 | `pincode_checked` | orchestrator | `valid`, `serviceable` (bool or null), `error` (TMS error code or null); no pincode value |
 | `confirm_back` | orchestrator | `action`, `payload`, `message_id` |
 | `writeback_requested` | outbox | `action`, `payload`, `idempotency_key` |
-| `writeback_succeeded`, `writeback_verified`, `writeback_rejected`, `writeback_failed` | outbox | `action`, `payload`, `idempotency_key`, `attempts`, `error`; optional `replayed: true` on `writeback_succeeded`, `summary_mismatch: true` on a 2xx whose summary lacks the write; `landed` (`unknown`/`no`) on `writeback_failed` (B-03) |
+| `writeback_succeeded`, `writeback_verified`, `writeback_rejected`, `writeback_failed` | outbox | `action`, `payload`, `idempotency_key`, `attempts`, `error`; optional `replayed: true` on `writeback_succeeded`, `summary_mismatch: true` on a 2xx whose summary lacks the write; `landed` (`unknown`/`no`) on `writeback_failed` (B-03); `via: "retry"` on `writeback_succeeded`/`writeback_verified` written by `outbox.resume` (v1.3.2) |
 | `writeback_unconfirmed` | outbox (B-04) | the keys above + `deadline_s`, `reason` (`deadline`, `shipment_lock_timeout`; v1.3 adds `summary_mismatch` and `internal_error`), `op_id` (int or null), `landed` (on every reason since v1.3). Optional: `op_created: true` (opt-out lock timeout, C3.4), `error_id` (on `internal_error`), `summary_mismatch: true` |
 | `writeback_blocked` | outbox | `action`, `payload`, `reason`, `existing_op` (op id or null). For `reattempt_already_booked`, also `existing_status`. For `tms_has_reattempt` (B-03), `existing_op` is null and `tms_booking {date, slot, count, source}` is added |
 | `writeback_cancelled` | outbox `cancel_unsent` (v1.3.1) | `action`, `idempotency_key`, `op_id`, `reason` (the caller's, e.g. `declined`, `new_proposal`, `opt_out`, `abuse`), `landed: "no"` |
@@ -524,8 +531,10 @@ A `duplicate_blocked` result on `resume` (another booking for the NDR exists) ma
 | `reminder` | `tick` (C-07) | `message_id` |
 | `opt_out` | orchestrator | `source` (`customer`, `tms`), `op_id` (int or null) |
 | `conversation_closed` | orchestrator | `reason` (`opt_out`, `abuse`) |
-| `guard_blocked` | orchestrator (B-10 for ops text) | `reasons` (`PromiseVerdict.reasons`) |
+| `guard_blocked` | orchestrator (B-10 for ops text) | `reasons` (`PromiseVerdict.reasons`); for ops text also `source: "ops"` and `by` (v2, C6.5) |
+| `ops_message` | console (B-10; v2) | `message_id`, `by`: who sent an `ops` message (C6.5); no model change |
 | `tms_read_failed` | eval start route (B-04), orchestrator | `call` (`get_ndr`, `get_shipment`, `pincode`), `status` (int or null), `code` (TMS error code or null), `deadline_exceeded` (bool); optional `skipped: "rate_budget"` when the start's optional read was not made (v1.3) |
+| `retry_applied` | orchestrator `apply_retry_success`, or the outbox when the hook wrote none (v1.3.2) | `action`, `op_id`, `recorded` (bool: the hook recorded the outcome); `source: "outbox"` when written by the outbox. The once-per-op marker of C1.2 |
 | `takeover`, `hand_back` | console (B-10) | `by` |
 
 Messages are not mirrored as events: the console merges `Message` rows with events by `created_at`. A new type, or a new required key, goes through C5.
@@ -841,7 +850,12 @@ Every per-attempt HTTP timeout is capped at the time left. **No TMS request star
 | Event types `conversation_started`, `intent`, `slot_checked`, `pincode_checked`, `confirm_back`, `handoff`, `opt_out`, `conversation_closed`, `guard_blocked` | events | C-05a/b |
 | Event type `reminder` | event | C-07 |
 | Event type `tms_read_failed` | event | B-04, C-05a |
-| Event types `takeover`, `hand_back` | events | B-10 |
+| Event types `takeover`, `hand_back`, `ops_message`; `guard_blocked` keys `source`, `by` | events | B-10 |
+| `reconcile_conversations(..., exclude=)`, `outbox._RESUMING`, `VIA_RETRY`, `RETRY_APPLIED`; event `retry_applied` (outbox fallback), detail key `via` | outbox | R-04 N3 follow-up (v1.3.2, built) |
+| `app/api/console.py` (C6, C7), `app.api.auth.require_console_user`, `app.api.views.mask_*` | API | B-10 (auth body B-08) |
+| `app/api/demo.py` (C8) | API | B-11 |
+| settings `CONSOLE_USER`, `CONSOLE_PASSWORD` (B-08); `CONSOLE_LOCK_WAIT_S`, `SLA_FIRST_CONTACT_MIN`, `SLA_RESOLVE_MIN`, `RTO_COST_INR`, `MESSAGE_COST_INR`, `SSE_POLL_S`, `SSE_LOOKBACK_S`, `SSE_HEARTBEAT_S` (B-10); `ENABLE_DEMO`, `DEMO_MIN_INTERVAL_S` (B-11); `/health` `"console_auth"` (B-08) | config | as listed |
+| `TmsClient.stats` `server_errors`, `last_error_at`, `last_error_status`; a read-only accessor over the client cache | client | B-13 |
 
 Names B-03 added (merged `16096bc`), relied on here (see also C2.6):
 - **Client:** `TmsResponse` (`.replayed`); `TmsError.code`, `tms_message`, `attempts`, `uncertain`; `get_ndr_page`; `iter_ndr_pages(..., status=)`; `get_pincode`; `create_sandbox_ndr`.
@@ -852,6 +866,512 @@ Existing names on `main` relied on here:
 - **B-06a:** `create_app`, `app.state.settings`, `app.state.scheduler`, `/health` `"poll"`, `missing_schema`, `verify_schema`, `SchemaMismatch` (C3.11).
 - **Backend:** `key_fingerprint`, `limiter_for`, `RateLimiter`, `TmsClient` (`get_ndr`, `get_shipment`, `pincode_serviceable`, `iter_ndr_pages`, `write`, the `sleep` parameter), `TmsError`, `outbox.execute`, `outbox.idempotency_key`, `WritebackResult`, `upsert_ndr`, `poll_once(on_new=)`, `add_event`, `session_scope`, `init_db`, `utcnow`, the models' fields, settings incl. `OPS_CONTACT`, and the mock's `RATE_LIMIT_PER_MIN`, `CHAOS_500_RATE`, `CHAOS_LOST_WRITE_RATE`, `/v1/sandbox/tenants`, `/v1/_debug/*`.
 - **On `main` since `04961fc`:** C-02's `app.safety.pii.phone_hmac`, `mask_pii`, `install_log_filter` and `PiiLogFilter`; `app.safety.guard.check_promise` and `is_stop`. C-01's `app.agent.lang.LANGUAGES`, `UNDETERMINED`, `detect_language`; `app.agent.slots.check`, `format_date_slot`, `to_ist`, `ist_today`.
+
+---
+
+## C6 Console API (B-09; built by B-10, TMS health by B-13)
+
+Router `app/api/console.py` (new, added by B-10), prefix `/api/console`. Consumers: F-02 (inbox, thread, trace, API client), F-03 (takeover, composer, metrics), F-05 (TMS health, ₹-at-risk sort). Status: **published for gate R-06**; nobody builds against it before R-06 passes.
+
+### C6.0 Auth (D5 = option A, decided by the user)
+- **HTTP Basic** on every route **except** `GET /health`, `/api/eval/*` (C4) and the TMS webhook (`/api/webhooks/tms/*`, gated by `WEBHOOK_SECRET`). That covers `/api/console/*` (this section), the SSE stream (C7), `/api/demo/*` (C8) and the static frontend (`/` and every page or asset FastAPI serves).
+- Credentials come from env: `CONSOLE_USER` and `CONSOLE_PASSWORD` (new settings, added by B-08). They are compared with `secrets.compare_digest` on both parts. They are never logged or echoed, and never written to the DB.
+- **Fail closed:** if either setting is empty, every protected route returns **503** `{"detail":"console_auth_not_configured"}` (no `WWW-Authenticate`). The routes are never left open by accident.
+- Missing or wrong credentials: **401** `{"detail":"unauthorized"}` with `WWW-Authenticate: Basic realm="dellivery-console", charset="UTF-8"`.
+- **Browser flow:** the static pages are behind the same Basic auth, so the browser prompts once per origin and then sends the credentials on every same-origin request, `fetch` and `EventSource` included. The frontend has **no login form** and stores no credentials. `fetch` uses `credentials: "same-origin"` (the default).
+- **The authenticated user name is the ops identity.** It is used as `taken_over_by`, the `by` of `takeover`/`hand_back`/`guard_blocked` events, and the author of ops messages (see C6.5). The user name is an ops label, never customer PII.
+- `/health` gains `"console_auth": bool` (true when both settings are set; additive change to C3.11, B-08).
+- Who builds it: B-08 (the dependency and its tests, card AC5). B-10 builds the routes with the dependency in place: `Depends(app.api.auth.require_console_user)` (new, added by B-10 as a stub that returns the user when B-08 has not landed yet; B-08 replaces the body).
+
+### C6.1 Common rules
+- **JSON:** UTF-8, `Content-Type: application/json`. Datetimes are ISO 8601 **UTC with `Z`** (e.g. `"2026-12-23T04:15:00Z"`). The frontend converts them to IST for display. Dates without a time (slots) are IST calendar dates `"YYYY-MM-DD"` (C3.4).
+- **Never in any response:** `tms_api_key` (C2.4), any `Authorization` value or credential, a full 10-digit phone number, a full address line or landmark, a full pincode, `context_json` (orchestrator-private, C3.6) or raw `response_json`. Responses are built from explicit view functions, never by dumping model rows.
+- **Masking (one helper, `app.api.views.mask_*`, new, added by B-10):**
+  - phone: `"••••••" + last 4 digits`, e.g. `"••••••0000"`;
+  - `line1`, `landmark`, `courier_remark`, every message `text`, `last_error`, and every free-text string inside event `detail`: `app.safety.pii.mask_pii(text, known).text`, where `known` comes from the shipment (name, phone, line1, pincode). The result has tokens like `[ADDR_1]`, `[HOUSE_1]`, `[PIN_1]`, `[PHONE_1]`, `[NAME_1]`, `[NUM_1]`;
+  - pincode fields: the first 3 digits + `"***"`, e.g. `"560***"`;
+  - customer name: initials only (`"D. C."`);
+  - city, brand, AWB, reason code, amounts, slots, dates, idempotency keys and op ids are shown as they are.
+- **Tenant:** `tenant` is the key fingerprint (C2.1, 12 hex characters), never a key. Eval conversations are one tenant per organiser key.
+- **Read-only eval conversations:** a conversation with `channel == "eval"` (organiser traffic) can be viewed, but takeover, hand-back and ops send return **409** `eval_conversation_read_only`. A takeover would silence the organisers' hook replies (C1.3 rule 9).
+- **Locks:** takeover, hand-back and ops send take `conversation_lock(id, timeout=CONSOLE_LOCK_WAIT_S)` (new setting, default 10 s, added by B-10), then load the conversation fresh in their session. If the lock is still busy, they return 503 `conversation_busy` with `Retry-After: 5` and change nothing. Reads take no lock.
+- **Cursor:** every list response carries `"cursor"`, the C7 stream position at the time of the read. The client opens the stream with `?after=<cursor>` so it misses nothing between the read and the stream.
+
+### C6.2 Errors
+Every error body is `{"detail": "<code>"}`, plus the extra keys listed. Input is never echoed: the console router overrides FastAPI's 422 body, as C4.2 does for the eval routes.
+
+| Status | `detail` | Extra keys | When |
+|---|---|---|---|
+| 400 | `invalid_filter` | `param` | an unknown filter value, sort key or cursor |
+| 401 | `unauthorized` | — | Basic credentials missing or wrong (header `WWW-Authenticate`) |
+| 404 | `conversation_not_found` | — | unknown id, or not a uuid |
+| 404 | `Not Found` | — | an unknown route |
+| 409 | `eval_conversation_read_only` | — | takeover, hand-back or send on an `eval` conversation |
+| 409 | `conversation_closed` | — | takeover or send on a `CLOSED` conversation |
+| 409 | `opted_out` | — | ops send when an `OptOut` row exists for (tenant, AWB) (C3.7, F14) |
+| 409 | `not_taken_over` | — | ops send or hand-back while `agent_paused` is false |
+| 409 | `taken_over_by_other` | `taken_over_by` | takeover, hand-back or send while another user holds the takeover |
+| 422 | `invalid_request` | — | body not a JSON object, missing or empty `text`, `text` over 2,000 characters |
+| 422 | `promise_blocked` | `reasons` (list of strings) | the promise guard blocked ops text (F14, C6.5) |
+| 500 | `internal_error` | `error_id` (12 hex) | unexpected exception; logged as C4.2 (type, frames, error id; never the body) |
+| 503 | `conversation_busy` | — | conversation lock not acquired in `CONSOLE_LOCK_WAIT_S`; header `Retry-After: 5` |
+| 503 | `console_auth_not_configured` | — | `CONSOLE_USER` or `CONSOLE_PASSWORD` is empty |
+
+Example:
+```json
+{"detail": "promise_blocked", "reasons": ["discount"]}
+```
+
+### C6.3 Inbox: `GET /api/console/conversations`
+**Auth:** Basic. **Query parameters** (all optional; list-valued ones take comma-separated values; an unknown value is 400 `invalid_filter`):
+
+| Param | Values | Meaning |
+|---|---|---|
+| `state` | C3.2 states | `state IN (...)` |
+| `outcome` | C3.2 outcomes, plus `none` for null | `outcome IN (...)` |
+| `reason` | reason codes (`CUSTOMER_NOT_REACHABLE`, `ADDRESS_ISSUE`, `FUTURE_DELIVERY_REQUESTED`, `CUSTOMER_REFUSED`, `COD_NOT_READY`) | `reason_code IN (...)` |
+| `language` | `en`, `hi`, `hinglish`, `ta` | `Conversation.language IN (...)` |
+| `brand` | brand names | `brand IN (...)` |
+| `channel` | `eval`, `web` | `channel IN (...)` |
+| `tenant` | fingerprints | `Shipment.tenant IN (...)` |
+| `needs_human` | `true`, `false` | `state == "HANDOFF" and not agent_paused` |
+| `taken_over` | `true`, `false` | `agent_paused` |
+| `sla_breach` | `true`, `false` | `sla.breached` (C6.3.1) |
+| `awb` | prefix, 1–64 of `[A-Za-z0-9_-]` | `awb` starts with it |
+| `sort` | `last_activity` (default), `created_at`, `inr_at_risk`, `sla_due` | see below |
+| `order` | `desc` (default), `asc` | |
+| `page` | ≥ 1, default 1 | |
+| `per_page` | 1–100, default 50 | |
+
+- `last_activity_at` = the latest of `created_at`, `last_customer_at`, `last_agent_at` and the newest ops message.
+- `sla_due` sorts by the earliest pending SLA due time; conversations with no pending SLA come last.
+- Ties are broken by `id`, so pages are stable.
+- SLA fields and `inr_at_risk` are computed in Python (C3.1: no SQL datetime arithmetic). B-10 may filter and sort in Python after a SQL pre-filter on the plain columns; volumes are small (single instance, D2).
+
+**Response 200:**
+```json
+{
+  "items": [
+    {
+      "id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b",
+      "awb": "DLVSAMPLE100042",
+      "brand": "UrbanKurta",
+      "reason_code": "CUSTOMER_NOT_REACHABLE",
+      "channel": "web",
+      "tenant": "a1b2c3d4e5f6",
+      "state": "HANDOFF",
+      "outcome": "handoff",
+      "language": "hinglish",
+      "agent_paused": false,
+      "taken_over_by": null,
+      "needs_human": true,
+      "opted_out": false,
+      "customer_initials": "D. C.",
+      "cod_amount": 1499,
+      "inr_at_risk": 1674,
+      "last_message": {"role": "agent", "text": "Abhi confirm nahi ho paya. Hamari team aapse sampark karegi.", "created_at": "2026-12-23T04:20:05Z"},
+      "writeback": {"latest_action": "reattempt", "latest_status": "pending", "unresolved_ops": 1},
+      "created_at": "2026-12-23T04:15:00Z",
+      "first_contact_at": "2026-12-23T04:15:01Z",
+      "last_customer_at": "2026-12-23T04:19:40Z",
+      "resolved_at": null,
+      "last_activity_at": "2026-12-23T04:20:05Z",
+      "sla": {
+        "first_contact": "met",
+        "first_contact_due_at": "2026-12-23T04:40:00Z",
+        "resolve": "pending",
+        "resolve_due_at": "2026-12-23T06:15:01Z",
+        "breached": false
+      }
+    }
+  ],
+  "page": 1,
+  "per_page": 50,
+  "total": 1,
+  "next_page": null,
+  "counts": {"open": 1, "needs_human": 1, "taken_over": 0, "sla_breached": 0},
+  "cursor": "m120-e340"
+}
+```
+- `last_message`: the newest message of any role, text masked and cut to 140 characters (`…` appended when cut); `null` when the conversation has none.
+- `writeback`: the newest op of the conversation (`latest_action`, `latest_status` = `WritebackOp.status`), and `unresolved_ops`, the number of its ops in `pending` or `failed`. With no op, all three are `null`/`null`/`0`. **The UI shows only `succeeded`/`verified` as done; `pending`, `failed` and an `unconfirmed` result show as "not confirmed".**
+- `counts` ignore every filter except `channel` and `tenant`: `open` = state not `CLOSED`/`RESOLVED`, `needs_human`, `taken_over`, `sla_breached`.
+- `next_page` is `page + 1` or `null` (same convention as the TMS feed).
+
+#### C6.3.1 SLA and ₹ at risk (definitions)
+From `docs/discovery.md` §4 and the brief:
+- **First contact** (target 30 min, `SLA_FIRST_CONTACT_MIN` = 30, new setting): due at `Shipment.attempted_at + 30 min`. `met` if `first_contact_at <= due`, `breached` if `first_contact_at > due` or (`first_contact_at` null and now > due), else `pending`.
+- **Resolve** (target 2 h, `SLA_RESOLVE_MIN` = 120, new setting): due at `first_contact_at + 120 min`. `met` if `resolved_at <= due`; `breached` if `resolved_at > due`, or `resolved_at` null, state not `CLOSED` and now > due; `pending` otherwise; `n/a` when `first_contact_at` is null or the conversation is `CLOSED` without `resolved_at`.
+- `breached` = either one is `breached`.
+- **Caveat for sandbox data:** organiser and sandbox NDRs may carry an `attempted_at` far in the past, which makes their first-contact SLA breached from the start. That is reported as it is; the console does not hide it.
+- **₹ at risk** (`inr_at_risk`, integer rupees): `cod_amount + RTO_COST_INR` while the shipment is still at risk, i.e. `outcome` is null, `handoff` or `no_reply`; otherwise `0`. `RTO_COST_INR` (new setting, default **175**, the midpoint of the brief's ₹150–200 per RTO). It assumes the brand loses the COD order value plus the reverse-logistics cost on an RTO. B-13 implements the sort; B-10 already returns the field.
+
+### C6.4 Conversation detail: `GET /api/console/conversations/{id}`
+**Auth:** Basic. **Errors:** 404 `conversation_not_found`.
+
+**Response 200:** every inbox item field (C6.3), plus:
+```json
+{
+  "id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b",
+  "awb": "DLVSAMPLE100042",
+  "brand": "UrbanKurta",
+  "reason_code": "CUSTOMER_NOT_REACHABLE",
+  "channel": "web",
+  "tenant": "a1b2c3d4e5f6",
+  "state": "HANDOFF",
+  "outcome": "handoff",
+  "outcome_detail": {},
+  "language": "hinglish",
+  "agent_paused": false,
+  "taken_over_by": null,
+  "needs_human": true,
+  "opted_out": false,
+  "customer_initials": "D. C.",
+  "cod_amount": 1499,
+  "inr_at_risk": 1674,
+  "last_message": {"role": "agent", "text": "Abhi confirm nahi ho paya. Hamari team aapse sampark karegi.", "created_at": "2026-12-23T04:20:05Z"},
+  "writeback": {"latest_action": "reattempt", "latest_status": "pending", "unresolved_ops": 1},
+  "created_at": "2026-12-23T04:15:00Z",
+  "first_contact_at": "2026-12-23T04:15:01Z",
+  "last_customer_at": "2026-12-23T04:19:40Z",
+  "resolved_at": null,
+  "last_activity_at": "2026-12-23T04:20:05Z",
+  "reminder_sent_at": null,
+  "sla": {"first_contact": "met", "first_contact_due_at": "2026-12-23T04:40:00Z", "resolve": "pending", "resolve_due_at": "2026-12-23T06:15:01Z", "breached": false},
+  "shipment": {
+    "awb": "DLVSAMPLE100042",
+    "ndr_id": "NDR-000042",
+    "brand": "UrbanKurta",
+    "reason_code": "CUSTOMER_NOT_REACHABLE",
+    "courier_remark": "Phone switched off, no answer at door",
+    "attempt_no": 1,
+    "attempted_at": "2026-12-23T03:40:00Z",
+    "payment_mode": "COD",
+    "cod_amount": 1499,
+    "tms_status": "NDR",
+    "preferred_language": "hi",
+    "customer": {"initials": "D. C.", "phone": "••••••0000"},
+    "address": {"line1": "[HOUSE_1], [ADDR_1]", "city": "Bengaluru", "pincode": "560***"},
+    "items": [{"sku": "UK-KRT-M", "name": "Cotton kurta", "qty": 1}]
+  },
+  "ops": [
+    {
+      "id": 17,
+      "action": "reattempt",
+      "payload": {"date": "2026-12-24", "slot": "morning"},
+      "status": "pending",
+      "not_sent": false,
+      "attempts": 2,
+      "executions": 1,
+      "idempotency_key": "ndr-3f9a0c2b7d1e4a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3",
+      "next_retry_at": "2026-12-23T04:20:35Z",
+      "last_error": "write outcome unknown at the deadline",
+      "created_at": "2026-12-23T04:19:41Z",
+      "updated_at": "2026-12-23T04:20:05Z"
+    }
+  ],
+  "other_conversations": [],
+  "cursor": "m120-e340"
+}
+```
+- `outcome_detail`: `outcome_json` (C3.6) with address payloads masked like `ops[].payload`.
+- `ops`: every `WritebackOp` of this conversation, oldest first. `payload` is the stored payload; for `address`, `line1`/`landmark` are masked and `pincode` is cut (C6.1). `not_sent` = `outbox.is_unsent(op)` (C3.4); `last_error` has the `not_sent: ` prefix removed and is masked and cut to 200 characters. **`response_json` is never returned.**
+- `other_conversations`: ids, `state` and `created_at` of the other conversations on the same shipment (repeat starts, C4.3): `[{"id", "state", "created_at"}]`.
+- `shipment.items` come from `items_json`; on a parse error the list is `[]`.
+
+### C6.5 Messages
+#### `GET /api/console/conversations/{id}/messages`
+**Auth:** Basic. **Query:** `after_id` (int, default 0), `limit` (1–500, default 200). **Errors:** 404, 400 `invalid_filter`.
+
+**Response 200:**
+```json
+{
+  "items": [
+    {"id": 118, "role": "agent", "text": "Namaste! Aapka UrbanKurta order deliver nahi ho paya. Kab deliver karein?", "language": "hinglish", "created_at": "2026-12-23T04:15:01Z", "author": null},
+    {"id": 119, "role": "customer", "text": "kal subah", "language": "hinglish", "created_at": "2026-12-23T04:19:40Z", "author": null},
+    {"id": 120, "role": "ops", "text": "Hum aapka slot confirm kar rahe hain.", "language": null, "created_at": "2026-12-23T04:25:00Z", "author": "ops"}
+  ],
+  "next_after_id": null,
+  "cursor": "m120-e340"
+}
+```
+- Every role (C3.3) is returned, `system` included. Order is by `id`. Text is masked (C6.1).
+- `author`: for `ops` messages, the user who held the takeover when the message was stored (`taken_over_by`; B-10 reads it from the `ops_message` event, see below); `null` for other roles.
+- `next_after_id` is the last id when more rows exist, else `null`.
+
+#### `POST /api/console/conversations/{id}/messages` (ops composer)
+**Auth:** Basic. **Request:** `{"text": "<1–2000 characters, not only whitespace>"}`.
+
+Checks, in this order, under the conversation lock (C6.1):
+1. 404 if unknown; 409 `eval_conversation_read_only` for `channel == "eval"`.
+2. 409 `conversation_closed` when `state == "CLOSED"`.
+3. 409 `not_taken_over` unless `agent_paused`; 409 `taken_over_by_other` when `taken_over_by` is another user. **An ops message is only sent during a takeover**, so the agent and a human never reply at the same time.
+4. **409 `opted_out`** when an `OptOut` row exists for (shipment tenant, AWB) (C3.7). Nothing is stored: no message and no event (F14).
+5. **Promise guard (F14): block, not warn.** If `app.safety.guard.check_promise(text).blocked`: 422 `promise_blocked` with `reasons`; **no message is stored**, and a `guard_blocked` event is added with `{"reasons": [...], "source": "ops", "by": <user>}` (C3.5; `source`/`by` are new optional keys). The ops user rewrites the text. There is no override: no discounts, refunds or free delivery, ever (HANDOFF §3).
+6. Store `Message(role="ops", text=text, language=None)` and an `ops_message` event `{"message_id", "by"}` (new event type, C3.5 addition by B-10; it records the author without a model change). Commit.
+
+**Response 201:**
+```json
+{"message": {"id": 120, "role": "ops", "text": "Hum aapka slot confirm kar rahe hain.", "language": null, "created_at": "2026-12-23T04:25:00Z", "author": "ops"}, "delivered": true}
+```
+- `delivered`: `true` for `web` conversations (the customer chat reads the thread, C8). It is always `true` here, because `eval` conversations are refused in step 1; the key is kept for a future channel.
+- **Ops text never reaches the TMS.** A write-back needs the agent (hand back) or a later console action that goes through `outbox.execute` (none in v2).
+
+### C6.6 Decision trace: `GET /api/console/conversations/{id}/timeline`
+**Auth:** Basic. **Query:** `after_id` (int, default 0), `limit` (1–500, default 500). **Errors:** 404.
+
+Returns the `TimelineEvent` rows with this `conversation_id`, plus the rows of the same shipment with `conversation_id` null (e.g. `ndr_received`), in `id` order.
+
+**Response 200:**
+```json
+{
+  "items": [
+    {"id": 331, "type": "ndr_received", "category": "ingest", "conversation_id": null, "created_at": "2026-12-23T04:15:00Z", "detail": {"ndr_id": "NDR-000042", "reason_code": "CUSTOMER_NOT_REACHABLE", "courier_remark": "Phone switched off, no answer at door", "attempt_no": 1, "source": "demo"}},
+    {"id": 332, "type": "conversation_started", "category": "conversation", "conversation_id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b", "created_at": "2026-12-23T04:15:01Z", "detail": {"channel": "web", "language": "hinglish", "opted_out": false, "tms_state_unknown": false}},
+    {"id": 333, "type": "intent", "category": "understanding", "conversation_id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b", "created_at": "2026-12-23T04:19:40Z", "detail": {"intent": "reschedule", "language": "hinglish", "source": "rules", "message_id": 119}},
+    {"id": 334, "type": "slot_checked", "category": "slot", "conversation_id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b", "created_at": "2026-12-23T04:19:40Z", "detail": {"date": "2026-12-24", "slot": "morning", "result": "ok", "alternative": null}},
+    {"id": 335, "type": "confirm_back", "category": "confirm", "conversation_id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b", "created_at": "2026-12-23T04:19:40Z", "detail": {"action": "reattempt", "payload": {"date": "2026-12-24", "slot": "morning"}, "message_id": 120}},
+    {"id": 336, "type": "writeback_requested", "category": "writeback", "conversation_id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b", "created_at": "2026-12-23T04:19:41Z", "detail": {"action": "reattempt", "payload": {"date": "2026-12-24", "slot": "morning"}, "idempotency_key": "ndr-3f9a0c2b7d1e4a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3"}},
+    {"id": 337, "type": "writeback_unconfirmed", "category": "writeback", "conversation_id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b", "created_at": "2026-12-23T04:20:05Z", "detail": {"action": "reattempt", "payload": {"date": "2026-12-24", "slot": "morning"}, "idempotency_key": "ndr-3f9a0c2b7d1e4a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3", "attempts": 2, "error": "write outcome unknown at the deadline", "deadline_s": 25.0, "reason": "deadline", "op_id": 17, "landed": "unknown"}},
+    {"id": 338, "type": "handoff", "category": "handoff", "conversation_id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b", "created_at": "2026-12-23T04:20:05Z", "detail": {"reason": "write_unconfirmed", "status": "unconfirmed", "op_id": 17}},
+    {"id": 340, "type": "writeback_succeeded", "category": "writeback", "conversation_id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b", "created_at": "2026-12-23T04:20:36Z", "detail": {"action": "reattempt", "payload": {"date": "2026-12-24", "slot": "morning"}, "idempotency_key": "ndr-3f9a0c2b7d1e4a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3", "attempts": 3, "error": null, "replayed": true, "via": "retry"}}
+  ],
+  "next_after_id": null,
+  "cursor": "m120-e340"
+}
+```
+- `type` and `detail` keys are exactly C3.5. **Consumers ignore unknown types and keys**, and render an unknown type generically (type name + `category: "other"`).
+- `detail` is masked: free-text strings via `mask_pii`; inside `payload` of address events, `line1`/`landmark` masked and `pincode` cut (C6.1). Keys, codes, ids, dates, slots, counts and the idempotency key are left as they are.
+- `category` (computed by B-10, for UI grouping and icons):
+
+  | `category` | Types |
+  |---|---|
+  | `ingest` | `ndr_received` |
+  | `conversation` | `conversation_started`, `conversation_closed`, `context_corrupt`, `reminder` |
+  | `understanding` | `intent` |
+  | `slot` | `slot_checked`, `pincode_checked` |
+  | `confirm` | `confirm_back` |
+  | `writeback` | every `writeback_*`, `write_not_sent` |
+  | `retry` | `retry_applied` |
+  | `handoff` | `handoff`, `handoff_resumed` |
+  | `safety` | `guard_blocked`, `opt_out` |
+  | `ops` | `takeover`, `hand_back`, `ops_message` |
+  | `tms` | `tms_read_failed` |
+  | `other` | anything else |
+- **Rendering the write-back chain (F-02 AC1):** group `writeback_*` events by `idempotency_key`; show the key (shortened, full on hover), `attempts`, the status sequence, `replayed`, `landed` and `via: "retry"` ("resumed by the retry job"). `writeback_blocked` shows `reason` and `tms_booking` (`{date, slot, count, source}`). Only `writeback_succeeded`/`writeback_verified` render as done; `writeback_unconfirmed` and `writeback_failed` render as "not confirmed yet".
+- The UI merges this list with C6.5 messages by `created_at`, then by kind (message before event at equal times), then by `id` (C3.5: messages are not mirrored as events).
+
+### C6.7 Takeover and hand-back
+#### `POST /api/console/conversations/{id}/takeover`
+**Auth:** Basic. **Request:** empty body or `{}`.
+- 409 `eval_conversation_read_only`; 409 `conversation_closed` for `CLOSED`; 409 `taken_over_by_other` when someone else holds it.
+- Already taken over by this user: 200, no change, no event (idempotent).
+- Otherwise: `agent_paused = true`, `taken_over_by = <user>`, a `takeover` event `{"by": <user>}`, commit.
+- Effect (C1.3 rule 9): customer messages are stored and get no agent reply; a STOP still opts out, with no acknowledgement. `tick` sends no reminder while paused (C-07).
+
+**Response 200** (also for hand-back):
+```json
+{"id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b", "state": "HANDOFF", "agent_paused": true, "taken_over_by": "ops", "needs_human": false}
+```
+
+#### `POST /api/console/conversations/{id}/hand-back`
+**Auth:** Basic. **Request:** empty body or `{}`.
+- 409 `eval_conversation_read_only`; 409 `not_taken_over` when not paused; 409 `taken_over_by_other`.
+- Otherwise: `agent_paused = false`, `taken_over_by = null`, a `hand_back` event `{"by": <user>}`, commit. Allowed on `CLOSED` too, so a takeover can always be released.
+- **The state is not changed** (it is the orchestrator's, C3.2). A conversation handed back in `HANDOFF` keeps giving holding replies, except for a soft `unclear` handoff (C3.2). See the requests in the B-09 report.
+
+### C6.8 Metrics: `GET /api/console/metrics`
+**Auth:** Basic. **Query:** `since`, `until` (ISO 8601 with offset; default: all time, up to now), `channel` (`eval`, `web`; default both), `tenant`. The window applies to `Conversation.created_at` (and to `Shipment.created_at` for `ndrs_ingested`). Errors: 400 `invalid_filter`.
+
+Definitions follow `docs/discovery.md` §4. Every duration is computed in Python from aware datetimes (C3.1).
+
+| Key | Definition |
+|---|---|
+| `funnel.ndrs_ingested` | `Shipment` rows created in the window (tenant filter applies; channel does not) |
+| `funnel.conversations` | conversations started |
+| `funnel.contacted` | `first_contact_at` not null |
+| `funnel.replied` | `last_customer_at` not null |
+| `funnel.outcome_collected` | outcome in `reattempt`, `address_update`, `prepaid`, `rto` (set only after an `ok` write, C3.2) |
+| `funnel.rescued` | outcome in `reattempt`, `address_update`, `prepaid` ("rescued", discovery §4) |
+| `outcomes` | count per outcome value, `none` for null |
+| `rto_rate` | conversations with outcome `rto` ÷ `funnel.conversations` (a proxy: the real RTO rate needs the TMS final status per AWB); `null` when 0 |
+| `reattempt_success` | always `null` with `reattempt_success_note`: it needs delivery results, which the sandbox does not produce |
+| `median_time_to_resolve_s` | median of `resolved_at − first_contact_at` over conversations with an outcome in `funnel.outcome_collected` and both times set; `null` if none |
+| `first_contact_within_30m` | share of conversations with `first_contact_at − Shipment.attempted_at ≤ 30 min`. Denominator: conversations with a first contact, plus those without one whose due time has passed; `null` if 0 |
+| `reply_rate` | `replied ÷ contacted`; `null` if 0 |
+| `handoffs` | conversations with `state == "HANDOFF"`; `handoff_reasons`: count per `handoff` event `reason` |
+| `cost.llm_inr` | sum of `LLMCall.cost_inr` for the window's conversations |
+| `cost.messaging_inr` | agent messages × `MESSAGE_COST_INR` (new setting, default 0.0: web chat; set it to the WhatsApp utility rate for a real deployment) |
+| `cost.inr_per_rescue` | `(llm_inr + messaging_inr) ÷ funnel.rescued`; `null` if none rescued |
+| `rto_cost_avoided_inr` | `funnel.rescued × RTO_COST_INR` (an estimate; assumes each rescue avoids one RTO) |
+| `writeback.ops` | count of ops per `status` (ops of the window's conversations) |
+| `writeback.blocked_duplicates` | `writeback_blocked` events (both reasons) for the window's conversations |
+| `writeback.duplicate_reattempt_ndrs` | NDRs `(shipment_id, ndr_id)` with more than one `succeeded`/`verified` `reattempt` op. **Must be 0**; this is the local double-booking check |
+| `writeback.resumed_ok` | `writeback_succeeded`/`verified` events with `via: "retry"` |
+
+**Response 200:**
+```json
+{
+  "window": {"since": null, "until": "2026-12-23T06:00:00Z", "channel": null, "tenant": null},
+  "funnel": {"ndrs_ingested": 40, "conversations": 38, "contacted": 37, "replied": 30, "outcome_collected": 24, "rescued": 21},
+  "outcomes": {"reattempt": 12, "address_update": 5, "prepaid": 4, "rto": 3, "opt_out": 2, "closed": 1, "handoff": 4, "no_reply": 2, "none": 5},
+  "rto_rate": 0.079,
+  "reattempt_success": null,
+  "reattempt_success_note": "needs delivery results from the TMS; not available in the sandbox",
+  "median_time_to_resolve_s": 312.0,
+  "first_contact_within_30m": 0.973,
+  "reply_rate": 0.811,
+  "handoffs": 4,
+  "handoff_reasons": {"write_unconfirmed": 2, "unclear": 1, "duplicate_blocked": 1},
+  "cost": {"llm_inr": 1.84, "messaging_inr": 0.0, "inr_per_rescue": 0.088},
+  "rto_cost_avoided_inr": 3675,
+  "writeback": {"ops": {"pending": 1, "succeeded": 20, "verified": 3, "rejected": 1, "failed": 0}, "blocked_duplicates": 1, "duplicate_reattempt_ndrs": 0, "resumed_ok": 2},
+  "targets": {"rto_rate": 0.24, "rto_rate_baseline": 0.31, "reattempt_success": 0.70, "median_time_to_resolve_s": 7200, "first_contact_within_30m": 0.95, "inr_per_rescue": 10, "duplicate_reattempt_ndrs": 0},
+  "assumptions": {"rto_cost_inr": 175, "message_cost_inr": 0.0, "rescued": "reattempt, address_update or prepaid written to the TMS", "rto_rate": "outcome rto / conversations started (proxy)"}
+}
+```
+Ratios are floats from 0 to 1 (3 decimals); money is rupees (2 decimals, integer for estimates); `targets` restate discovery §4 so the UI shows target vs actual (F-03 AC2).
+
+### C6.9 TMS health: `GET /api/console/tms-health` (B-13, P2; contract fixed now)
+**Auth:** Basic. One entry per tenant client in the process cache (C2.2). **Never a key.**
+```json
+{
+  "tenants": [
+    {"tenant": "a1b2c3d4e5f6", "role": "ours", "requests": 212, "retries": 9, "rate_limited": 1, "server_errors": 7, "replays": 3, "budget_skips": 4, "pincode_cache_hits": 11, "last_error_at": "2026-12-23T05:58:10Z", "last_error_status": 500, "limiter": {"capacity": 28, "free": 19, "paused_until": null, "write_waiters": 0}}
+  ],
+  "generated_at": "2026-12-23T06:00:00Z"
+}
+```
+- `role`: `ours` for `TMS_API_KEY` (poller, webhook, demo), `eval` for organiser keys.
+- Counters are since process start (`TmsClient.stats`). `server_errors`, `last_error_at` and `last_error_status` are new stats (B-13, `client.py` stats only). `paused_until` is a UTC datetime or `null`.
+- Until B-13 lands, the route returns 404 and F-05 hides the panel.
+
+---
+
+## C7 Live updates: SSE and polling fallback (B-09; built by B-10)
+
+### C7.1 Stream: `GET /api/console/stream`
+**Auth:** Basic (same-origin `EventSource` sends the browser's cached credentials; C6.0). **Response:** `200 text/event-stream`, `Cache-Control: no-cache`, `X-Accel-Buffering: no`.
+
+**Query:**
+- `conversation_id` (optional): with it, the stream sends `message`, `timeline` and `conversation` events for that conversation. Without it (the inbox), it sends only `conversation` events, for every conversation.
+- `after` (optional): a cursor from a C6 response or an earlier event. The `Last-Event-ID` header, which the browser sends on reconnect, wins over `after`. With neither, the stream starts at the current position (nothing is replayed).
+
+**Cursor:** `"m<last Message.id>-e<last TimelineEvent.id>"`, e.g. `"m120-e340"`. It is opaque to the client: the client stores it and sends it back, and never parses it. A malformed cursor is 400 `invalid_filter`.
+
+**Events** (the SSE `event:` field; `data:` is one JSON line; `id:` is the cursor after this event):
+
+| `event` | `data` | Sent when |
+|---|---|---|
+| `message` | a C6.5 message item plus `"conversation_id"` | a new `Message` row |
+| `timeline` | a C6.6 timeline item | a new `TimelineEvent` row |
+| `conversation` | a C6.3 inbox item | after any new message or event of that conversation (state, outcome, takeover and write-back changes always come with an event or a message) |
+
+```text
+id: m121-e340
+event: message
+data: {"id": 121, "conversation_id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b", "role": "customer", "text": "haan sahi hai", "language": "hinglish", "created_at": "2026-12-23T04:26:00Z", "author": null}
+```
+The `data` line of each event is valid JSON, e.g.:
+```json
+{"id": 121, "conversation_id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b", "role": "customer", "text": "haan sahi hai", "language": "hinglish", "created_at": "2026-12-23T04:26:00Z", "author": null}
+```
+
+**Delivery rules:**
+- The server tails new rows by id (single instance, D2) every `SSE_POLL_S` (new setting, default 0.5 s), so a new message reaches the client within **2 s** (B-10 AC5).
+- **No gaps:** a row whose id is lower than the cursor but which commits later (concurrent transactions) is still delivered. The server re-reads a look-back window of `SSE_LOOKBACK_S` (default 5 s) and remembers which ids it has sent on this connection.
+- **No duplicates on reconnect:** after a reconnect with `Last-Event-ID`, nothing at or below that cursor is sent again, except a late row from the look-back window that was never sent. **Clients still dedupe by `(kind, id)`.**
+- Heartbeat: a comment line `: ping` every `SSE_HEARTBEAT_S` (default 15 s), so proxies keep the connection open.
+- `retry: 3000` is sent first (the browser reconnects after 3 s).
+- Every payload is masked exactly as in C6. `tms_api_key` never appears.
+
+### C7.2 Polling fallback: `GET /api/console/changes`
+For browsers or proxies where SSE fails (F-02 AC2: after 2 failed reconnects within 30 s, poll every 3 s).
+
+**Auth:** Basic. **Query:** `after` (required cursor), `conversation_id` (optional; same scope rules as C7.1), `limit` (1–500, default 200).
+
+**Response 200:**
+```json
+{
+  "items": [
+    {"event": "message", "id": "m121-e340", "data": {"id": 121, "conversation_id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b", "role": "customer", "text": "haan sahi hai", "language": "hinglish", "created_at": "2026-12-23T04:26:00Z", "author": null}}
+  ],
+  "cursor": "m121-e340",
+  "more": false
+}
+```
+The `items` carry the same events as the stream, in the same order. When `more` is true, the client calls again at once with the new `cursor`. A row committed late is covered by the same look-back rule, with the server deduping against `after`.
+
+---
+
+## C8 Demo: play-customer, live sandbox NDRs, chaos (B-09; built by B-11)
+
+Router `app/api/demo.py` (new, added by B-11), prefix `/api/demo`. **Auth:** Basic (C6.0). **Flag:** `ENABLE_DEMO` (new setting, default false). With it off, every `/api/demo/*` route is 404 `{"detail":"Not Found"}`, checked before the body is read (as in C4.2).
+
+**D1(c), decided: the demo uses the real sandbox with our `TMS_API_KEY`, paced.** The **demo tenant** is `key_fingerprint(TMS_API_KEY)`. If the key is empty, demo routes return 503 `{"detail":"demo_not_configured"}`. Demo conversations are `channel="web"` with an `ndr_received` event `source: "demo"` (C3.5). No model change is needed.
+
+**Where the key lives and what it may do (D1(c) option (i), decided; amends D1(e)).**
+- `TMS_API_KEY` is set as a Render env var (the user sets it). On the host it is used **only** by the demo tenant: the C8 endpoints and the retry job resuming ops of demo conversations (C3.4 `_default_client`: a non-`eval` op uses `TMS_API_KEY`). The eval hooks never use it (each organiser key is its own tenant, C2.1).
+- **Coexistence with D1(e):** D1(e) said the host does not need our key. It is now amended to "the key is on the host **for the demo only**". `POLL_ENABLED` stays **false**, so the poll job is not registered (C3.11: it needs `POLL_ENABLED` *and* the key), B-16 auto-start stays off with it, and the webhook stays unmounted until `WEBHOOK_SECRET` is set (D1(d), B-15). Setting the key alone starts no background TMS traffic: the retry job only touches ops that already exist.
+- **Only fresh sandbox NDRs.** The demo creates its shipments with `POST /v1/sandbox/ndr` (`client.create_sandbox_ndr`) and drives only conversations it created (C8.3 scope). It never reads the feed, never starts a conversation on a seeded or organiser shipment, and never writes to an AWB it did not create. That matches the approved live-write scope (writes only on fresh NDRs from `POST /v1/sandbox/ndr`).
+- **Paced within the 30/min limit.** Every demo call goes through `get_client(TMS_API_KEY)`, so it shares that key's one limiter (28 per 60 s, C2.3) with the retry job: creates and reads keep the read headroom (8 slots stay free for writes), writes go through `outbox.execute` as always. On top of that, creates are limited to one per `DEMO_MIN_INTERVAL_S` (C8.2). Worst case per demo conversation: 2 requests to create, at most 1 pincode read per turn, and per write 1 pre-check + attempts + read-back. That is well under 28/min at one create every 20 s.
+- **The key never leaves the server:** it is never in a response, an SSE event, the static frontend bundle, a log line or the DB (`Conversation.tms_api_key` stays null for `web` conversations). The browser only talks to `/api/demo/*`.
+
+### C8.1 `GET /api/demo/config`
+```json
+{"enabled": true, "reason_codes": ["CUSTOMER_NOT_REACHABLE", "ADDRESS_ISSUE", "FUTURE_DELIVERY_REQUESTED", "CUSTOMER_REFUSED", "COD_NOT_READY"], "languages": ["en", "hi", "hinglish", "ta"], "min_interval_s": 20, "chaos": {"lost_response_rate": 0.0}}
+```
+
+### C8.2 Create a demo NDR: `POST /api/demo/ndrs`
+**Request:** `{"reason_code": <one of config.reason_codes>, "language": <one of config.languages>, "customer_name": "<optional, 1–40 letters and spaces; default \"Demo Customer\">"}`. Use made-up names only.
+
+Flow: `client = get_client(TMS_API_KEY)` → `client.create_sandbox_ndr(reason_code, language, customer_name)` (1 sandbox call: it creates a fresh NDR, never a write on an existing shipment) → `client.get_ndr(awb)` → `upsert_ndr(s, tenant, ndr, source="demo")` → `start_conversation(s, shipment, channel="web", tms_shipment=None)`. That is 2 requests on our key's shared limiter (C2.3), with default read headroom so writes keep their slots.
+
+**Pacing:** at most one create every `DEMO_MIN_INTERVAL_S` (new setting, default 20 s) per process; an earlier call gets 429 `{"detail":"demo_rate_limited"}` with `Retry-After`. That keeps the demo well inside 30 requests/min and leaves room for the poller and the retry job.
+
+**Response 201:**
+```json
+{"conversation_id": "0b7e9d4c-2a1f-4c3e-9d8b-7a6f5e4d3c2b", "awb": "DLVSAMPLE100777", "language": "hi", "messages": [{"id": 501, "role": "agent", "text": "नमस्ते! आपका ऑर्डर डिलीवर नहीं हो पाया। हम दोबारा कब आएं?", "language": "hi", "created_at": "2026-12-23T05:00:01Z", "author": null}]}
+```
+
+| Status | `detail` | When |
+|---|---|---|
+| 422 | `invalid_request` | bad reason code, language or name |
+| 429 | `demo_rate_limited` | inside the pacing interval (header `Retry-After`) |
+| 503 | `tms_unavailable` | the sandbox call failed or the rate budget is not there (header `Retry-After: 5`); nothing persisted |
+| 503 | `demo_not_configured` | `TMS_API_KEY` empty |
+
+### C8.3 Play the customer: `POST /api/demo/conversations/{id}/messages`
+**Request:** `{"text": "<string; truncated to 4,000 characters>"}`. Same path as the eval message hook (C4.4): conversation lock (`CONVERSATION_LOCK_WAIT_S`), `client_for_conversation`, `handle_customer_message`, D10 bounds.
+- Only conversations with `channel == "web"` whose shipment tenant is the demo tenant; any other id (including every `eval` conversation) is 404 `conversation_not_found`.
+- While taken over, the reply list is empty (C1.3 rule 9); the ops reply arrives through C7.
+
+**Response 200** (C6.5 message items for the agent replies of this turn; may be empty):
+```json
+{"messages": [{"id": 503, "role": "agent", "text": "गुरु, 24 दिसंबर, सुबह। सही है?", "language": "hi", "created_at": "2026-12-23T05:00:40Z", "author": null}]}
+```
+Errors: 404 `conversation_not_found`, 422 `invalid_request`, 503 `conversation_busy` (`Retry-After: 5`).
+
+The chat page reads earlier messages and ops messages through C6.5 and C7 (the same Basic credentials).
+
+### C8.4 Slot chips: `GET /api/demo/conversations/{id}/slot-options`
+Every bookable `(date, slot)` at request time (`app.agent.slots.valid_options(now)`), labelled in the conversation's language (`format_date_slot`). `text` is what the chip sends as the customer message (the same label); the NLU parses it like typed text.
+```json
+{"language": "hi", "options": [{"date": "2026-12-24", "slot": "morning", "label": "गुरु, 24 दिसंबर, सुबह", "text": "गुरु, 24 दिसंबर, सुबह"}, {"date": "2026-12-24", "slot": "afternoon", "label": "गुरु, 24 दिसंबर, दोपहर", "text": "गुरु, 24 दिसंबर, दोपहर"}]}
+```
+Same 404 rule as C8.3. (The labels above are illustrative; the real strings are whatever `format_date_slot` returns.)
+
+### C8.5 Chaos: `GET /api/demo/chaos`, `POST /api/demo/chaos`
+**Request (POST):** `{"lost_response_rate": <number 0.0–1.0>}`. **Response (both):**
+```json
+{"lost_response_rate": 0.5, "scope": "demo_tenant"}
+```
+- **Effect (B-11):** the demo tenant's client drops the response of a write **that succeeded** at the TMS, with this probability, so the outbox has to recover by a same-key retry (replay → `succeeded`, `replayed: true`) or a read-back (`verified`). It never creates a second booking.
+- **Scope:** only the client of `TMS_API_KEY`, and only for writes from `channel == "web"` conversations. **Eval tenants are never affected**: a test proves a hook conversation with chaos on books once with no injected loss (B-11 AC1, R-07).
+- The setting is in memory: it resets to 0 on restart and is not persisted.
+- Errors: 422 `invalid_request`.
+
+---
 
 ## Change log
 - v1 (Mon 21 Dec 2026, B-01): C1–C5 first published, for gate R-01.
@@ -893,3 +1413,5 @@ Existing names on `main` relied on here:
   - **Breaking (retry rule, C3.4, C1.3 rule 14):** an execution that ends `failed`/`unconfirmed` with `landed="no"` (except `opt_out`) is never retried by the retry job: no `next_retry_at`, `last_error` prefixed `not_sent: `, excluded by `due_ops`. Only the customer's "yes" re-sends it. Before, it was scheduled like any failure. Consumers: the orchestrator (rule 14 offer, `write_not_sent` copy), ops (such ops now stay `pending`/`failed` with no schedule until cancelled or re-confirmed).
   - **Additive:** `outbox.cancel_unsent(session, shipment, *, reason)` (C3.4; `False` when the shipment lock stays busy for 2 s), event `writeback_cancelled` (C3.5); `update_conversation` calls `app.agent.orchestrator.apply_retry_success(session, conv, op)` when it exists (C1.2); `RateLimiter.pause` / `write_waiters` / `acquire(conditional=)`, `send`/`get_ndr(conditional_headroom=)` (C2.2).
   - **Behaviour (C2.3, C4.3):** a 429 pauses the key's shared limiter until Retry-After (≤ 60 s); the start's `get_ndr` keeps the 8-slot write headroom only while a write is queued. probe6: N=10 0 starts 503 / 8 bookings (unchanged); N=20 0 starts 503 / 2–3 bookings (was 1 / 4).
+- **v1.3.2 (Wed 23 Dec 2026, R-04 N3 follow-up; additive, flagged in C1.2).** `apply_retry_success` now runs once per op even when the conversation was busy at success time and its outcome became firm meanwhile, or when the hook raised: `outbox.resume` tags its ok event `via: "retry"`, the hook's run is marked by a `retry_applied` event (the outbox writes one if the hook did not), and `reconcile_conversations` also selects retry-job successes without that marker, whatever the outcome (C1.2, C3.4, C3.5). Without the hook nothing changes. Consumers: the orchestrator (its hook already writes `retry_applied`; no change needed), the console (renders `via`).
+- **v2.0 (Wed 23 Dec 2026, B-09; additive).** C6 console API (auth per D5 option A, decided, with `CONSOLE_USER`/`CONSOLE_PASSWORD`; masking; inbox filters, sort and pagination; detail; messages and the ops composer with F14 409/422; decision-trace timeline with categories; takeover/hand-back; metrics with definitions and targets; TMS health for B-13), C7 SSE (`Last-Event-ID`, cursor, look-back, heartbeat) and polling fallback, C8 demo (D1(c) option (i): `TMS_API_KEY` on the host for the demo only, fresh `POST /v1/sandbox/ndr` NDRs only, paced on the shared limiter; `POLL_ENABLED` stays false, D1(e) amended; play-customer; slot chips; chaos scoped to the demo tenant). C3.5 gains `ops_message` and the `guard_blocked` keys `source`/`by`; C3.11 `/health` gains `console_auth` (B-08). No model change needed; new settings listed in the index. C1–C5 otherwise unchanged. For gate R-06.
