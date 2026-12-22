@@ -1,0 +1,71 @@
+import { LANGUAGE_LABEL, LANGUAGE_SHORT } from "@/lib/format";
+import { STATE_DESCRIPTION, STATE_LABEL, type SlaStatus } from "@/lib/sla";
+import type { ConversationState, Language } from "@/lib/types";
+
+const STATE_TONE: Record<ConversationState, string> = {
+  OPENED: "quiet",
+  COLLECTING: "agent",
+  AWAITING_CONFIRMATION: "pending",
+  RESOLVED: "done",
+  HANDOFF: "human",
+  CLOSED: "quiet",
+};
+
+/** Conversation state: a shape glyph + a word, so colour is never the only signal. */
+export function StateBadge({ state }: { state: ConversationState }) {
+  return (
+    <span className={`badge badge--${STATE_TONE[state]}`} title={STATE_DESCRIPTION[state]}>
+      <span className={`glyph glyph--${STATE_TONE[state]}`} aria-hidden="true" />
+      {STATE_LABEL[state]}
+    </span>
+  );
+}
+
+export function SlaBadge({ sla }: { sla: SlaStatus }) {
+  return (
+    <span className={`sla sla--${sla.tone}`} title={sla.description}>
+      <span className="sr-only">{sla.description}</span>
+      <span aria-hidden="true">{sla.label}</span>
+    </span>
+  );
+}
+
+export function LangTag({ lang }: { lang: Language }) {
+  return (
+    <span className="langtag" title={LANGUAGE_LABEL[lang]}>
+      <span aria-hidden="true">{LANGUAGE_SHORT[lang]}</span>
+      <span className="sr-only">{LANGUAGE_LABEL[lang]}</span>
+    </span>
+  );
+}
+
+/** Who is in control of the conversation. */
+export function ControlBadge({ takenOverBy, state }: { takenOverBy: string | null; state?: ConversationState }) {
+  if (takenOverBy)
+    return (
+      <span className="control control--ops">
+        <span className="glyph glyph--human" aria-hidden="true" />
+        {takenOverBy} has control
+      </span>
+    );
+  if (state === "HANDOFF")
+    return (
+      <span className="control control--waiting">
+        <span className="glyph glyph--quiet" aria-hidden="true" />
+        Waiting for the desk
+      </span>
+    );
+  if (state === "CLOSED")
+    return (
+      <span className="control control--closed">
+        <span className="glyph glyph--quiet" aria-hidden="true" />
+        Closed, no messages go out
+      </span>
+    );
+  return (
+    <span className="control control--agent">
+      <span className="glyph glyph--agent" aria-hidden="true" />
+      Agent replying
+    </span>
+  );
+}

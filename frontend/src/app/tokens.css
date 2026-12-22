@@ -1,0 +1,93 @@
+/*
+ * Dellivery NDR desk: design tokens.
+ *
+ * Direction: a dispatch ledger. Cool, slightly green-grey paper surfaces, slate ink, one
+ * dispatch-teal accent for the agent, violet for a human on the desk, and status colours
+ * that are never the only signal (every status also has a shape and a word).
+ *
+ * Light and dark come from one set of tokens via light-dark(); the theme toggle only sets
+ * color-scheme on <html data-theme>. "system" follows prefers-color-scheme.
+ */
+
+:root {
+  color-scheme: light dark;
+
+  /* Surfaces */
+  --bg: light-dark(#e6e9e4, #0d1215);
+  --surface: light-dark(#f6f7f4, #151b1f);
+  --raised: light-dark(#ffffff, #1b2227);
+  --sunken: light-dark(#eef0ec, #11171a);
+  --line: light-dark(#d3d8d0, #283137);
+  --line-strong: light-dark(#b3bab0, #3b464d);
+
+  /* Ink */
+  --ink: light-dark(#17202a, #e3e7e9);
+  --ink-2: light-dark(#475260, #aab3b9);
+  --ink-3: light-dark(#5f6a75, #8a949b);
+
+  /* Agent (dispatch teal) */
+  --agent: light-dark(#0a675f, #62c3b6);
+  --agent-ink: light-dark(#ffffff, #07211e);
+  --agent-weak: light-dark(#dcece8, #15332f);
+
+  /* Human on the desk (violet) */
+  --ops: light-dark(#5a3ea3, #b9a6f0);
+  --ops-ink: light-dark(#ffffff, #1b1430);
+  --ops-weak: light-dark(#ebe6f6, #262040);
+
+  /* Status */
+  --done: light-dark(#1f6c44, #72cc98);
+  --done-weak: light-dark(#dcefe3, #15301f);
+  --pending: light-dark(#2b5b9a, #93b8ec);
+  --pending-weak: light-dark(#e1e9f5, #182840);
+  --warn: light-dark(#8a4f00, #e8aa57);
+  --warn-weak: light-dark(#f9e8cf, #36280f);
+  --breach: light-dark(#ad2318, #f38c80);
+  --breach-weak: light-dark(#f9e1dd, #3b1b18);
+
+  --focus: light-dark(#1d5fd0, #8ab4ff);
+
+  /* Type */
+  --font-sans: var(--font-noto-latin), var(--font-noto-deva), var(--font-noto-tamil), system-ui, sans-serif;
+  --wdth-condensed: 80;
+  --wdth-semi: 90;
+
+  --fs-11: 0.6875rem;
+  --fs-12: 0.75rem;
+  --fs-13: 0.8125rem;
+  --fs-14: 0.875rem;
+  --fs-16: 1rem;
+  --fs-20: 1.25rem;
+  --fs-28: 1.75rem;
+
+  --lh-tight: 1.25;
+  --lh-ui: 1.4;
+  --lh-text: 1.5;
+  --lh-indic: 1.7;
+
+  /* Space: 4px grid */
+  --s-1: 0.25rem;
+  --s-2: 0.5rem;
+  --s-3: 0.75rem;
+  --s-4: 1rem;
+  --s-5: 1.25rem;
+  --s-6: 1.5rem;
+  --s-8: 2rem;
+
+  /* Shape: small radii on controls, larger only on chat bubbles. */
+  --r-1: 3px;
+  --r-2: 6px;
+  --r-bubble: 12px;
+
+  --header-h: 48px;
+  --pane-inbox: 22rem;
+  --pane-trace: 23rem;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
