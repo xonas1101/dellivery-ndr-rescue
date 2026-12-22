@@ -74,7 +74,9 @@ jobs:
           cat health.json; echo
           python3 -c "import json; b = json.load(open('health.json')); assert b['ok'] is True and b['eval_hooks'] is True and b['poll'] is False, b"
           code=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://localhost:8000/api/webhooks/tms/ndr -H "content-type: application/json" -d '{}')
-          echo "webhook without secret: $code"; test "$code" = "404"
+          # No WEBHOOK_SECRET: the webhook is not mounted, so its path falls under console auth
+          # (503 with no console credentials configured, 401 with them); never 2xx (B-08, C6.0.1).
+          echo "webhook without secret: $code"; case "$code" in 401|404|503) ;; *) exit 1;; esac
           docker exec ndr sh -c 'test ! -e /app/backend/.env && test "$(id -u)" != "0"'
       - name: Container logs
         if: always()
