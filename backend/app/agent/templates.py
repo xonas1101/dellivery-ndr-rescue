@@ -672,16 +672,19 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "hinglish": "Theek hai. Is order ke baare mein ab aapko humse koi message nahi aayega.",
         "ta": "சரி. இந்த ஆர்டர் பற்றி இனி உங்களுக்கு எங்களிடமிருந்து செய்திகள் வராது.",
     },
-    # The single no-reply reminder.
+    # The single no-reply reminder (C-07): the explicit dates of the re-attempt window, no yes/no question.
     "reminder": {
-        "en": "Reminder from Dellivery: your {brand} order is still waiting. Please reply here so we "
-              "can deliver it. Reply STOP to stop messages.",
-        "hi": "Dellivery से याद दिलाना: आपका {brand} ऑर्डर अभी भी इंतज़ार में है। कृपया यहाँ जवाब दें "
-              "ताकि हम इसे डिलीवर कर सकें। मैसेज बंद करने के लिए STOP लिखें।",
-        "hinglish": "Dellivery se reminder: aapka {brand} order abhi bhi wait kar raha hai. Please yahan "
-                    "reply karein taaki hum ise deliver kar sakein. Messages band karne ke liye STOP "
-                    "likhein.",
-        "ta": "Dellivery நினைவூட்டல்: உங்கள் {brand} ஆர்டர் இன்னும் காத்திருக்கிறது. டெலிவரி செய்ய "
+        "en": "Reminder from Dellivery: your {brand} order is still waiting for delivery. We can deliver "
+              "it on a day from {first_date} to {last_date} (not Sunday). Please reply here to arrange "
+              "it. Reply STOP to stop messages.",
+        "hi": "Dellivery से याद दिलाना: आपका {brand} ऑर्डर अभी भी डिलीवरी के इंतज़ार में है। हम इसे "
+              "{first_date} से {last_date} के बीच किसी दिन (रविवार नहीं) डिलीवर कर सकते हैं। कृपया "
+              "यहाँ जवाब दें। मैसेज बंद करने के लिए STOP लिखें।",
+        "hinglish": "Dellivery se reminder: aapka {brand} order abhi bhi delivery ka wait kar raha hai. "
+                    "Hum ise {first_date} se {last_date} ke beech kisi din (Sunday nahi) deliver kar "
+                    "sakte hain. Please yahan reply karein. Messages band karne ke liye STOP likhein.",
+        "ta": "Dellivery நினைவூட்டல்: உங்கள் {brand} ஆர்டர் இன்னும் டெலிவரிக்காக காத்திருக்கிறது. "
+              "{first_date} முதல் {last_date} வரை ஒரு நாளில் (ஞாயிறு தவிர) டெலிவரி செய்யலாம். "
               "இங்கே பதில் அனுப்புங்கள். செய்திகளை நிறுத்த STOP என்று அனுப்புங்கள்.",
     },
     "handoff": {

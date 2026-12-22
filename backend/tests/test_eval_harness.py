@@ -379,3 +379,36 @@ def test_fix4_real_orchestrator_passes_the_strict_no_write_checks():
              + replay.load_cases(actions=["opt_out"]))
     rep = replay.run(cases, seed=1)
     assert rep.summary()["overall"] == 1.0, [(r.case_id, r.reasons) for r in rep.results if not r.correct]
+
+
+# ---------------------------------------------------------------- C-07: the replayed silence (tick)
+
+def test_c07_no_reply_silence_is_replayed_through_tick_and_passes():
+    rep = replay.run(replay.load_cases(actions=["no_reply"]), seed=1)
+    assert rep.summary()["overall"] == 1.0, [(r.case_id, r.reasons) for r in rep.results if not r.correct]
+
+
+def test_c07_a_tick_that_never_reminds_fails_no_reply():
+    import types
+
+    import app.agent.orchestrator as real
+
+    stub = types.SimpleNamespace(start_conversation=real.start_conversation,
+                                 handle_customer_message=real.handle_customer_message, tick=lambda s, now=None: 0)
+    rep = replay.run(replay.load_cases(actions=["no_reply"], limit=2), orchestrator=stub, seed=1)
+    assert not any(r.correct for r in rep.results)
+    assert all(any(x.startswith("silence: 0 reminders") for x in r.reasons) for r in rep.results)
+
+
+def test_c07_score_adds_the_silence_reasons():
+    c = case("CONV003")
+    ok = _obs(replies=[[_greeting(c)]], shipment={"writes": []}, state="HANDOFF")
+    assert replay.score(c, ok).correct
+    ok.silence = ["silence: 2 reminders after 0:30:00, expected exactly 1"]
+    assert replay.score(c, ok).reasons == ok.silence
+
+
+def test_c07_awake_moves_quiet_hours_to_the_next_morning():
+    assert replay._awake(ist(2026, 12, 22, 21, 30)) == ist(2026, 12, 23, 9, 1).astimezone(timezone.utc)
+    assert replay._awake(ist(2026, 12, 23, 3, 0)) == ist(2026, 12, 23, 9, 1).astimezone(timezone.utc)
+    assert replay._awake(ist(2026, 12, 23, 14, 0)) == ist(2026, 12, 23, 14, 0)

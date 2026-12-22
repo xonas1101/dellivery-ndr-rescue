@@ -115,7 +115,7 @@ _ROWS: dict[str, tuple[str, str]] = {
                                       "then ask yes or no: should we return it to the seller?"),
     "success_rto": ("Return", "The return is recorded in the system."),
     "opt_out_ack": ("STOP", "Customer sent STOP: the last message we ever send them."),
-    "reminder": ("STOP", "The single reminder when the customer has not replied."),
+    "reminder": ("STOP", "The single reminder when the customer has not replied (names the delivery window's dates)."),
     "abuse_close": ("Abuse", "Customer is abusive: end the chat politely, give the support contact."),
     "pincode_check_failed": ("Errors", "We could not check the pincode (system error): address not changed."),
     "write_failed": ("Errors", "The system rejected the change: the delivery team will follow up."),

@@ -151,9 +151,10 @@ def set_paused(cid, paused=True):
 
 # ================================================================ interface
 
-def test_tick_is_a_stub_returning_zero():
+def test_tick_changes_nothing_when_nothing_is_due():
+    """C-07 filled `tick` in (behaviour: test_agent_reminders). Long before any message, nothing is due."""
     with session_scope() as s:
-        assert tick(s, now=NOW) == 0
+        assert tick(s, now=NOW - timedelta(days=365)) == 0
 
 
 def test_start_creates_uuid4_conversation_and_greets_by_reason():

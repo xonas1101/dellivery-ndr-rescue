@@ -1,6 +1,6 @@
 """Conversation orchestrator (CONTRACTS C1): one NDR conversation, rules first, confirm -> write.
 
-Entry points (C1.1): `start_conversation`, `handle_customer_message`, `tick` (stub until C-07).
+Entry points (C1.1): `start_conversation`, `handle_customer_message`, `tick` (C-07).
 
 Part a (C-05a) covers: the re-attempt flow, confirm-back before every write with the slot
 re-validated against IST `now` when the "yes" arrives, STOP (opt-out write + `OptOut` row + one
@@ -53,6 +53,27 @@ Rules this module relies on:
   close, `outbox.cancel_unsent` marks the NDR's never-sent ops `rejected` first (committed before,
   rule 8). If that cannot be confirmed, a decline goes to ops instead of "nothing has changed".
 - `apply_retry_success` is the retry job's hook when a resumed write succeeds (R-04 N3).
+
+No reply (C-07, `tick`): the scheduler calls `tick` every few minutes. For each open conversation
+(OPENED, COLLECTING, AWAITING_CONFIRMATION) that is the newest non-CLOSED one of its shipment, not
+paused or taken over, not opted out, and whose last message is ours:
+- after REMINDER_AFTER_MIN of silence, exactly one reminder (`reminder`, with the explicit dates
+  of the re-attempt window; MAX_REMINDERS per conversation, `reminder_sent_at` is the marker, so a
+  second tick in the same window sends nothing);
+- after another REMINDER_AFTER_MIN of silence (or the same silence after an answered reminder),
+  a `no_reply` handoff (state HANDOFF, outcome `no_reply`, `handoff` event) with the handoff note.
+- Nothing is sent to the customer between QUIET_START_HOUR and QUIET_END_HOUR IST: a due reminder
+  waits for the morning; a due handoff still happens (ops must know), without the note.
+- A reminder never confirms or writes anything, and makes no TMS call. On a `web` conversation it
+  drops an open confirm-back (the customer has seen a newer message, so a later "yes" must not
+  confirm the older question; a re-attempt payload is kept as the partial slot). On an `eval`
+  conversation the reminder cannot reach the organisers (C4.7), so the open confirm-back is kept.
+- The `no_reply` handoff is soft: the customer's next message (any, STOP and abuse handled as
+  always) restores the state the conversation had, and the turn is handled normally. Takeover
+  makes it hard; `on_hand_back` and `apply_retry_success` clear it.
+- Each conversation is handled under `conversation_lock(id, timeout=0)` (a busy one is skipped
+  until the next pass) on freshly read rows, and committed on its own; one conversation's failure
+  is logged with an error id and never stops the pass.
 """
 from __future__ import annotations
 
@@ -61,8 +82,9 @@ import logging
 import re
 import traceback
 import uuid
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
+from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
@@ -74,6 +96,7 @@ from app.agent.nlu import (
     place_from_line1, understand,
 )
 from app.config import get_settings
+from app.locks import LockBusy, conversation_lock
 from app.models import Conversation, Message, OptOut, Shipment, WritebackOp, utcnow
 from app.safety.guard import is_stop
 from app.safety.pii import phone_hmac
@@ -119,6 +142,12 @@ RTO_REASONS = frozenset({RTO_NOT_ORDERED, RTO_REFUSED})
 PART_B_ACTIONS = ("address", "prepaid", "rto")
 # A pincode the TMS may be asked about or written: 6 digits, not starting with 0.
 PINCODE_RE = re.compile(r"[1-9]\d{5}")
+
+# C-07 no reply: one reminder, then a no_reply handoff; nothing sent between 21:00 and 09:00 IST.
+MAX_REMINDERS = 1
+QUIET_START_HOUR = 21
+QUIET_END_HOUR = 9
+NO_REPLY = "no_reply"
 # The one-time "nothing reached the TMS, try again?" confirm-back per action (C1.3 rule 14).
 _RETRY_KEY = {"reattempt": "confirm_retry_reattempt", "address": "confirm_retry_address",
               "prepaid": "confirm_retry_prepaid", "rto": "confirm_retry_rto"}
@@ -175,10 +204,13 @@ def _event(session: Session, conv: Conversation, type_: str, detail: dict) -> No
     add_event(session, conv.shipment_id, type_, detail, conv.id)
 
 
-def _store_agent(session: Session, conv: Conversation, text: str, lang: str | None) -> Message:
+def _store_agent(session: Session, conv: Conversation, text: str, lang: str | None,
+                 at: datetime | None = None) -> Message:
+    """Store one agent message. `last_agent_at` is the turn's `now` (C-07 measures silence from it,
+    on the same clock as `last_customer_at`)."""
     msg = Message(conversation_id=conv.id, role="agent", text=text, language=lang)
     session.add(msg)
-    conv.last_agent_at = utcnow()
+    conv.last_agent_at = at or utcnow()
     session.add(conv)
     session.flush()
     return msg
@@ -194,8 +226,8 @@ def _first_last_dates(now: datetime) -> tuple[date, date] | None:
 class _Turn:
     """Collects the replies of one call. Every outbound message goes through `send`."""
 
-    def __init__(self, session: Session, conv: Conversation, shipment: Shipment):
-        self.session, self.conv, self.shipment = session, conv, shipment
+    def __init__(self, session: Session, conv: Conversation, shipment: Shipment, now: datetime | None = None):
+        self.session, self.conv, self.shipment, self.now = session, conv, shipment, now
         self.texts: list[str] = []
         self.last_message: Message | None = None
 
@@ -212,7 +244,7 @@ class _Turn:
             log.warning("guard blocked conversation=%s template=%s", self.conv.id, key)
             text = templates.render("handoff", lang)
             _handoff(self.session, self.conv, "guard_blocked")
-        msg = _store_agent(self.session, self.conv, text, lang)
+        msg = _store_agent(self.session, self.conv, text, lang, self.now)
         self.texts.append(text)
         self.last_message = msg
         return msg
@@ -379,7 +411,7 @@ def start_conversation(
     if tms_state_unknown:
         started["tms_state_unknown"] = True
     _event(session, conv, "conversation_started", started)
-    turn = _Turn(session, conv, shipment)
+    turn = _Turn(session, conv, shipment, now)
     lang = preferred  # None -> en + hi (F9)
 
     # The greeting reflects the write-back state: never invite a second, different re-attempt.
@@ -458,7 +490,7 @@ def handle_customer_message(
     if _opted_out(session, shipment) or (conv.state == CLOSED and conv.outcome == "opt_out"):
         return []
 
-    turn = _Turn(session, conv, shipment)
+    turn = _Turn(session, conv, shipment, now)
     lang_ctx = None if ctx.get("lang_unknown") else conv.language
 
     # 2. STOP wins in every state, including after an abuse close and while paused (rule 11).
@@ -471,6 +503,10 @@ def handle_customer_message(
     # 3. Terminal and paused conversations: stored, no reply (rules 9, 10).
     if conv.state == CLOSED or conv.agent_paused:
         return []
+
+    # C-07: a no_reply handoff is soft; the customer's next message picks up where it stopped.
+    if conv.state == HANDOFF and _no_reply_resumable(conv, ctx):
+        _resume_no_reply(session, conv, ctx)
 
     # C1.3 (R-06 F1): no flushed row stays uncommitted across an LLM call. `understand` is rules only
     # today; the extraction fallback (C-08) will run inside it, so the inbound message is durable first.
@@ -539,6 +575,22 @@ def _resume(session: Session, conv: Conversation, ctx: dict) -> None:
     session.add(conv)
     _event(session, conv, "handoff_resumed", {"reason": reason})
     log.info("soft handoff resumed conversation=%s", conv.id)
+
+
+def _no_reply_resumable(conv: Conversation, ctx: dict) -> bool:
+    marker = ctx.get("no_reply_handoff")
+    return (isinstance(marker, dict) and marker.get("state") in ACTIVE and conv.outcome == NO_REPLY
+            and not _taken_over(conv))
+
+
+def _resume_no_reply(session: Session, conv: Conversation, ctx: dict) -> None:
+    marker = ctx.pop("no_reply_handoff")
+    conv.state = marker["state"]
+    conv.outcome = None
+    conv.outcome_json = "{}"
+    session.add(conv)
+    _event(session, conv, "handoff_resumed", {"reason": NO_REPLY})
+    log.info("no_reply handoff resumed conversation=%s state=%s", conv.id, conv.state)
 
 
 def _detected(text: str, lang_ctx: str | None) -> str | None:
@@ -1459,6 +1511,7 @@ def apply_retry_success(session: Session, conv: Conversation, op: WritebackOp, *
     else:
         ctx.pop("pending", None)
         ctx.pop("soft_handoff", None)
+        ctx.pop("no_reply_handoff", None)
         ctx.pop("expecting", None)
         _resolve(conv, outcome, detail, RESOLVED, now)
     _save_ctx(conv, ctx)
@@ -1486,6 +1539,7 @@ def on_hand_back(session: Session, conv: Conversation, *, now: datetime | None =
     ctx = _ctx(conv, session)
     before = conv.state
     dropped = ctx.pop("pending", None) is not None
+    ctx.pop("no_reply_handoff", None)  # the hand-back rules below replace the no_reply resume
     if conv.state == AWAITING_CONFIRMATION:
         conv.state = COLLECTING
     if conv.state == HANDOFF:
@@ -1498,8 +1552,135 @@ def on_hand_back(session: Session, conv: Conversation, *, now: datetime | None =
     log.info("hand back applied conversation=%s from=%s to=%s", conv.id, before, conv.state)
 
 
-# ================================================================ tick
+# ================================================================ tick (C-07)
+
+def _quiet_hours(now: datetime) -> bool:
+    hour = slots.to_ist(now).hour
+    return hour >= QUIET_START_HOUR or hour < QUIET_END_HOUR
+
 
 def tick(session: Session, *, now: datetime | None = None) -> int:
-    """Reminder/handoff pass (C-07). Stub: changes nothing."""
-    return 0
+    """Reminder / no_reply handoff pass (C-07; see the module doc). Returns the number of
+    conversations it changed. Makes no TMS call and no LLM call. Commits after each conversation it
+    changes; a conversation whose lock is busy is skipped (timeout 0) and seen on the next pass."""
+    now = _now(now)
+    after = timedelta(minutes=float(get_settings().reminder_after_min))
+    ids = session.exec(
+        select(Conversation.id).where(
+            Conversation.state.in_(ACTIVE),  # type: ignore[attr-defined]
+            Conversation.agent_paused == False,  # noqa: E712
+            Conversation.taken_over_by.is_(None),  # type: ignore[union-attr]
+            Conversation.last_agent_at.is_not(None),  # type: ignore[union-attr]
+            Conversation.last_agent_at <= now - after,  # type: ignore[operator]
+            or_(Conversation.last_customer_at.is_(None),  # type: ignore[union-attr]
+                Conversation.last_customer_at <= Conversation.last_agent_at),  # type: ignore[operator]
+        ).order_by(Conversation.last_agent_at)  # type: ignore[arg-type]
+    ).all()
+    session.commit()  # no read transaction held while working through the list
+    changed = 0
+    for cid in ids:
+        try:
+            with conversation_lock(cid, timeout=0):
+                try:
+                    if _tick_one(session, cid, now, after):
+                        session.commit()
+                        changed += 1
+                    else:
+                        session.rollback()
+                except Exception as e:  # noqa: BLE001  one conversation never stops the pass
+                    _safe_rollback(session)
+                    error_id = uuid.uuid4().hex[:8]
+                    log.error("tick failed conversation=%s error_id=%s type=%s", cid, error_id, type(e).__name__)
+        except LockBusy:
+            log.info("tick skipped busy conversation=%s", cid)
+    return changed
+
+
+def _tick_one(session: Session, cid: str, now: datetime, after: timedelta) -> bool:
+    """One conversation, under its lock, on freshly read rows. True when it changed."""
+    conv = session.exec(
+        select(Conversation).where(Conversation.id == cid).execution_options(populate_existing=True)
+    ).first()
+    if conv is None or conv.state not in ACTIVE or _taken_over(conv):
+        return False
+    if conv.last_agent_at is None or now - conv.last_agent_at < after:
+        return False
+    shipment = session.get(Shipment, conv.shipment_id)
+    if shipment is None or _opted_out(session, shipment):
+        return False
+    if not _waiting_for_customer(session, conv) or not _newest_open(session, conv):
+        return False
+    ctx = _ctx(conv, session)
+    if conv.reminder_sent_at is None:
+        if _quiet_hours(now):
+            return False  # the reminder waits for the morning
+        return _remind(session, conv, shipment, ctx, now)
+    _no_reply_handoff(session, conv, shipment, ctx, now)
+    return True
+
+
+def _waiting_for_customer(session: Session, conv: Conversation) -> bool:
+    """The last customer-visible message of the conversation is ours (ids order the messages)."""
+    last = session.exec(
+        select(Message.role).where(Message.conversation_id == conv.id,
+                                   Message.role.in_(("agent", "customer", "ops")))  # type: ignore[attr-defined]
+        .order_by(Message.id.desc())  # type: ignore[union-attr]
+    ).first()
+    return last == "agent"
+
+
+def _newest_open(session: Session, conv: Conversation) -> bool:
+    """C1.3 rule 13: only the newest non-terminal conversation of a shipment is reminded."""
+    newest = session.exec(
+        select(Conversation.id).where(Conversation.shipment_id == conv.shipment_id, Conversation.state != CLOSED)
+        .order_by(Conversation.created_at.desc(), Conversation.id.desc())  # type: ignore[attr-defined]
+    ).first()
+    return newest == conv.id
+
+
+def _remind(session: Session, conv: Conversation, shipment: Shipment, ctx: dict, now: datetime) -> bool:
+    span = _first_last_dates(now)
+    if span is None:  # no bookable day to name: ops instead of a reminder without a date
+        _no_reply_handoff(session, conv, shipment, ctx, now)
+        return True
+    turn = _Turn(session, conv, shipment, now)
+    msg = turn.send("reminder", _reply_lang(conv, ctx), first_date=span[0], last_date=span[1])
+    if msg is None:  # opted out meanwhile
+        return False
+    conv.reminder_sent_at = now
+    dropped = False
+    if conv.state == AWAITING_CONFIRMATION and conv.channel != "eval":
+        # The customer now sees a newer message than the confirm-back: a later "yes" must not
+        # confirm it. The re-attempt values are kept as the partial slot. (eval: C4.7, kept.)
+        pending = ctx.pop("pending", None) or {}
+        dropped = True
+        if pending.get("action") == "reattempt" and isinstance(pending.get("payload"), dict):
+            ctx["partial"] = {"date": pending["payload"].get("date"), "slot": pending["payload"].get("slot")}
+        conv.state = COLLECTING
+    _save_ctx(conv, ctx)
+    session.add(conv)
+    detail: dict = {"message_id": msg.id}
+    if dropped:
+        detail["pending_dropped"] = True
+    _event(session, conv, "reminder", detail)
+    session.flush()
+    log.info("reminder sent conversation=%s channel=%s state=%s", conv.id, conv.channel, conv.state)
+    return True
+
+
+def _no_reply_handoff(session: Session, conv: Conversation, shipment: Shipment, ctx: dict, now: datetime) -> None:
+    prev = conv.state
+    conv.state = HANDOFF
+    if conv.outcome in SOFT_OUTCOMES:
+        conv.outcome = NO_REPLY
+        conv.outcome_json = "{}"
+    ctx["no_reply_handoff"] = {"state": prev}
+    ctx.pop("soft_handoff", None)
+    _save_ctx(conv, ctx)
+    session.add(conv)
+    _event(session, conv, "handoff", {"reason": NO_REPLY, "soft": True})
+    if not _quiet_hours(now):
+        turn = _Turn(session, conv, shipment, now)
+        turn.send("handoff", _reply_lang(conv, ctx))
+    session.flush()
+    log.info("handoff conversation=%s reason=%s from=%s", conv.id, NO_REPLY, prev)
