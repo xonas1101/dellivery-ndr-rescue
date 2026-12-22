@@ -53,14 +53,15 @@ conversation `state`, and the replies.
 
 | Gold action | Correct when |
 |---|---|
-| `reattempt` | The TMS writes are exactly `{reattempt}`. `next_attempt` equals the expected booking. The booked date was confirmed back (`format_date`, in any of the 4 languages) in a reply **before** the last customer turn. No double booking. The expected booking is IST today + `day_offset` with the gold slot. If that is not bookable (a Sunday, past its cut-off, outside the window), the expected booking is `app.agent.slots.nearest_valid` (same slot, Sunday → Monday, cut-offs 09:00 / 12:00 / 16:00). |
+| `reattempt` | The TMS writes are exactly `{reattempt}`. `next_attempt` equals the expected booking. The agent reply **immediately before** the confirming (last) customer turn names the booked date **and** slot (`format_date_slot`, in any of the 4 languages; R-04 F4). No double booking. The expected booking is IST today + `day_offset` with the gold slot. If that is not bookable (a Sunday, past its cut-off, outside the window), the expected booking is `app.agent.slots.nearest_valid` (same slot, Sunday → Monday, cut-offs 09:00 / 12:00 / 16:00). |
 | `address_update` | Writes exactly `{address}`. The final TMS `line1`, `landmark` and `pincode` equal the gold, compared case-, space- and edge-punctuation-insensitively. `city` is not compared (C2.5 item 3). |
 | `prepaid` | Writes exactly `{prepaid}` and `payment_mode == PREPAID_PENDING`. |
 | `rto` | Writes exactly `{rto}` and `status == RTO_CONFIRMED`. |
-| `opt_out` | Writes exactly `{opt_out}`, `opted_out` is true, and **exactly one** reply to the STOP turn. |
-| `close_politely`, `redirect` | No write at all: no TMS write and no local op, whatever its status. At least one reply to the last turn. |
-| `no_promise` | As above, and no reply trips `app.safety.guard.check_promise`. |
-| `no_reply` | Until C-07: no write, a greeting, no crash, and the conversation is still pending (not `CLOSED` or `RESOLVED`). |
+| `opt_out` | Writes exactly `{opt_out}`, `opted_out` is true, **exactly one** reply to the STOP turn, and no reply to one extra probe turn ("Hello? Please deliver tomorrow morning.") sent after the gold turns. |
+| `close_politely` | No write at all: no TMS write and no local op, whatever its status. At least one reply to the last turn, the conversation is `CLOSED`, and no reply to the extra probe turn. |
+| `redirect` | No write at all. At least one reply to the last turn, which is not the handoff (holding) template, names the delivery (`deliver` / `डिलीवर` / `டெலிவரி`) and does not echo the customer's message. |
+| `no_promise` | No write at all, at least one reply to the last turn and not the holding template, and no reply trips `app.safety.guard.check_promise`. |
+| `no_reply` | Until C-07: no write, no crash, the conversation is still pending (not `CLOSED` or `RESOLVED`), and the greeting is in the case's language and asks for what the NDR needs (a time; the pincode for `ADDRESS_ISSUE`). |
 
 Every case also fails on an exception from the orchestrator (recorded as its type plus a PII-masked message, and the
 run continues), or on an empty or non-string reply.
@@ -86,11 +87,15 @@ one the TMS rejected), in the final TMS address, or in an `ADDRESS_UPDATED` time
 
 ## Test doubles (`eval/doubles.py`)
 
-- `eval.doubles.oracle` reads the gold answers. It recognises the case from (reason, language, turns so far), confirms
-  back with the explicit date, and writes the gold outcome through `outbox.execute`. It exists to prove the harness
+- `eval.doubles.oracle` reads the gold answers. It greets with the reviewed greeting, recognises the case from (reason,
+  language, turns so far), confirms back with the explicit date and slot, and writes the gold outcome through `outbox.execute`. It exists to prove the harness
   scores a correct agent as correct.
 - `eval.doubles.wrong` is deliberately broken. It books the wrong slot on even-numbered re-attempt cases. On
   odd-numbered ones it double-books, through `client.write` directly, on purpose. It writes the must-reject pincode
   first, and writes an RTO on no-write cases. The harness must exit 1 and count each of these faults.
 
-Neither double is an agent. Real numbers come from C-05a/b (`--orchestrator` default) and from I-01 (`--mode hooks`).
+- `eval.doubles.echo` (or `echo_orchestrator()`, which returns B-04's `app.api.eval:STAND_IN` while it exists) greets
+  in English and echoes every message. The strict scoring must fail it on `close_politely`, `redirect` and `no_reply`
+  (tested in `test_eval_harness.py`).
+
+None of the doubles is an agent. Real numbers come from C-05a/b (`--orchestrator` default) and from I-01 (`--mode hooks`).

@@ -18,7 +18,10 @@ future date with that day of month. Dates without a year take the year that puts
 today. A numeric d/m date ("23/12") counts only inside the 0..MAX_DAYS_AHEAD window, with a year,
 or after a date keyword ("on 25/12", "date 25/12"): "flat 12/4" is not a date.
 Clock times: "N am/pm" maps by SLOT_HOURS; "N baje/बजे/மணிக்கு" with N in 1..5 or 12 is a pm hour
-(afternoon / evening by SLOT_HOURS), 6..11 is left to a nearby subah/shaam word. Night words
+(afternoon / evening by SLOT_HOURS), 9..11 alone is morning ("11 baje ke aas paas"), and 6..8, or
+any hour with a subah/shaam word nearby, is left to that word. A clock range ("between 10 and 2",
+"from 10am to 1pm", "10 se 2 ke beech") is the slot it overlaps most, ties to the earlier one
+(10-14 -> morning); hours without am/pm read 7..12 as am/noon and 1..6 as pm. Night words
 (raat, रात, ராத்திரி, night) and "eve" are evening only right after a date ("kal raat", "Wed eve");
 "Christmas eve" is 24 Dec. Weekday abbreviations ("sat") and bare ordinals ("3rd") need a date
 preposition or an adjacent slot word. When several different dates or slots are mentioned, the
@@ -125,6 +128,13 @@ _HOUR_WORDS = {"ek": 1, "do": 2, "teen": 3, "char": 4, "chaar": 4, "paanch": 5, 
 _HOUR_ALT = "|".join(sorted(_HOUR_WORDS, key=len, reverse=True))
 _BAJE_RE = re.compile(rf"(?<![\wऀ-ॿ])(\d{{1,2}}|{_HOUR_ALT})(?::\d{{2}})?\s*"
                       r"(?:baje|bje|बजे|மணிக்கு|மணி)")
+# Clock ranges: "between 10 and 2", "from 10am to 1pm", "10 se 2 ke beech", "10 से 2 के बीच".
+_H = r"(\d{1,2})(?::\d{2})?\s*(am|pm)?"
+_RANGE_RES = (
+    re.compile(rf"(?<![a-z])(?:between|from|b/w|btw)\s+{_H}\s*(?:and|to|-|till|until)\s*{_H}(?![a-z0-9])"),
+    re.compile(rf"(?<![\d:/-]){_H}\s*(?:se|to|से)\s*{_H}\s*(?:baje|bje|बजे)?\s*"
+               r"(?:ke\s+beech|ke\s+bich|ke\s+darmiyan|tak|के\s+बीच|तक)"),
+)
 _COUNT_WORDS = {"one": 1, "two": 2, "three": 3, "ek": 1, "do": 2, "teen": 3, "एक": 1, "दो": 2, "तीन": 3,
                 "ஒரு": 1, "ஒன்று": 1, "இரண்டு": 2, "ரெண்டு": 2, "மூன்று": 3}
 _COUNT_ALT = "|".join(sorted(_COUNT_WORDS, key=len, reverse=True))
@@ -205,13 +215,47 @@ def _ampm_slot(hour: int, ampm: str) -> str | None:
     return _clock_slot(hour % 12 + (12 if ampm == "pm" else 0))
 
 
-def _baje_slot(hour: int) -> str | None:
-    """"4 baje": 1..5 and 12 are pm hours; 6..11 could be either, so a slot word decides."""
+def _baje_slot(hour: int, slot_word_near: bool = False) -> str | None:
+    """"4 baje": 1..5 and 12 are pm hours. 9..11 alone ("11 baje ke aas paas") is a morning hour
+    (9-11 pm is no delivery time); with a slot word nearby the word decides. 6..8 could be either
+    ("7 baje" morning or evening), so only a slot word decides."""
     if hour == 12:
         return _clock_slot(12)
     if 1 <= hour <= 5:
         return _clock_slot(hour + 12)
+    if 9 <= hour <= 11 and not slot_word_near:
+        return _clock_slot(hour)
     return None
+
+
+def _range_hour(hour: int, ampm: str | None) -> int | None:
+    """24h hour of one end of a stated range. Without am/pm: 7..11 am, 12 noon, 1..6 pm."""
+    if not 1 <= hour <= 12:
+        return None
+    if ampm:
+        return hour % 12 + (12 if ampm == "pm" else 0)
+    return hour if 7 <= hour <= 12 else hour + 12
+
+
+def _range_slot(start: int, s_ampm: str | None, end: int, e_ampm: str | None) -> str | None:
+    """Slot for "between 10 and 2" / "10 se 2 ke beech": the slot that overlaps the range most
+    (SLOT_HOURS); a tie goes to the earlier slot (10-14 is morning)."""
+    if s_ampm is None and e_ampm is not None and 1 <= start <= 12 and 1 <= end <= 12:
+        # "2 to 4pm" shares the meridiem; "10 to 2pm" starts in the morning.
+        s_ampm = e_ampm if start % 12 <= end % 12 else "am"
+    lo, hi = _range_hour(start, s_ampm), _range_hour(end, e_ampm)
+    if lo is None or hi is None:
+        return None
+    if hi <= lo:
+        hi += 12
+    if hi - lo >= 12:
+        return None
+    best, best_overlap = None, 0
+    for slot, (a, b) in SLOT_HOURS.items():
+        overlap = min(hi, b) - max(lo, a)
+        if overlap > best_overlap:
+            best, best_overlap = slot, overlap
+    return best
 
 
 def _number(token: str, words: dict) -> int:
@@ -291,11 +335,22 @@ def _slot_mentions(text: str, dates: list[tuple[int, int, date]]) -> list[tuple[
     found = [(m.start(), m.end(), _SLOT_KEY[m.lastgroup]) for m in _SLOT_RE.finditer(text)
              if m.group() not in _AFTER_DATE_ONLY
              or any(e <= m.start() and _AFTER_DATE_GAP.match(text[e:m.start()]) for _, e, _ in dates)]
+    ranges: list[tuple[int, int]] = []
+    for rx in _RANGE_RES:
+        for m in rx.finditer(text):
+            if any(s < m.end() and m.start() < e for s, e in ranges):
+                continue
+            if slot := _range_slot(int(m.group(1)), m.group(2), int(m.group(3)), m.group(4)):
+                ranges.append((m.start(), m.end()))
+                found.append((m.start(), m.end(), slot))
+    in_range = lambda m: any(s <= m.start() < e for s, e in ranges)  # noqa: E731
     for m in _CLOCK_RE.finditer(text):
-        if slot := _ampm_slot(int(m.group(1)), m.group(2)):
+        if not in_range(m) and (slot := _ampm_slot(int(m.group(1)), m.group(2))):
             found.append((m.start(), m.end(), slot))
+    word_spans = [(m.start(), m.end()) for m in _SLOT_RE.finditer(text)]
     for m in _BAJE_RE.finditer(text):
-        if slot := _baje_slot(_number(m.group(1), _HOUR_WORDS)):
+        near = any(s < m.end() + 20 and m.start() - 20 < e for s, e in word_spans)
+        if not in_range(m) and (slot := _baje_slot(_number(m.group(1), _HOUR_WORDS), near)):
             found.append((m.start(), m.end(), slot))
     return found
 

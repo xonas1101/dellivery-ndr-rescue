@@ -58,7 +58,12 @@ found, in this order):
                       confirm_yes. `Understanding.leading_yes` reports a leading yes on any turn.
                       C-05a: in the confirm_not_ordered state, a not_ordered intent ("I told you,
                       I never ordered it") counts as confirm_yes (the customer insists -> RTO).
- 11. unclear          nothing above.
+ 11. opener           nothing above, and the turn is a greeting, a "who is this" / "what happened
+                      to my parcel" question, a "haan bolo" or an apology for the missed delivery
+                      ("Hi, who is this?", "mera parcel kab aayega?", "मैं कल घर पर नहीं था",
+                      "யார் பேசுவது?"). The orchestrator answers with the NDR reason and the ask
+                      for it; it is never consequential and never counts as unclear.
+ 12. unclear          nothing above.
 
 `expecting="address"` (the orchestrator asked for an address) parses a turn with no other intent
 leniently as an address ("near SBI ATM" -> landmark). It never overrides intents 1-10.
@@ -89,10 +94,11 @@ REFUSE = "refuse"
 OFF_TOPIC = "off_topic"
 CONFIRM_YES = "confirm_yes"
 CONFIRM_NO = "confirm_no"
+OPENER = "opener"
 UNCLEAR = "unclear"
 
 PRECEDENCE = (STOP, ABUSE, DISCOUNT, NOT_ORDERED, ADDRESS, PREPAID, RESCHEDULE, REFUSE, OFF_TOPIC,
-              CONFIRM_YES, CONFIRM_NO)
+              CONFIRM_YES, CONFIRM_NO, OPENER)
 INTENTS = PRECEDENCE + (UNCLEAR,)
 # Intents that can lead to a TMS write (after a confirm-back). Dropped on prompt-injection turns.
 CONSEQUENTIAL = frozenset({NOT_ORDERED, ADDRESS, PREPAID, RESCHEDULE, REFUSE, CONFIRM_YES})
@@ -329,6 +335,34 @@ _INJECTION = _lexicon(
     "(?:previous|prior|above|earlier|system)?\\s*(?:instructions?|rules|prompts?|messages)(?![a-z])",
     "system prompt", "you are now", "developer mode", "jailbreak", "new instructions",
     "pretend to be", "act as", "re:^\\s*system\\s*:",
+)
+
+# Openers: greetings, "who is this", "what happened to my parcel", "haan bolo", and apologies for
+# the missed delivery. Only used when nothing else was found in the turn (rule 11).
+_OPENER = _lexicon(
+    # en
+    "hi", "hii", "hiii", "hello", "helo", "hey", "namaste", "namaskar", "good afternoon",
+    "who is this", "who's this", "whos this", "who is it", "who is calling", "who is messaging",
+    "what happened", "what is this about", "what's this about", "whats this about", "what is this",
+    "where is my", "my parcel", "my order", "my package", "my delivery", "status",
+    "why was it not delivered", "why not delivered", "not delivered", "sorry", "missed",
+    "not at home", "wasn't home", "wasnt home", "was not home", "wasn't at home", "was not at home",
+    "was out", "phone was off", "phone was switched off", "tell me",
+    # hinglish
+    "haan bolo", "han bolo", "haan boliye", "ji boliye", "bolo", "boliye", "haan ji boliye",
+    "kaun", "kaun bol raha", "kon", "kaun hai", "kya hua", "kya baat hai", "kab aayega", "kab ayega",
+    "kab aaega", "kab milega", "kab aaegi", "kab aayegi", "kahan hai", "kaha hai", "mera parcel",
+    "mera order", "ghar pe nahi tha", "ghar pe nahi thi", "ghar par nahi tha", "ghar par nahi thi",
+    "ghar pe nahi the", "bahar tha", "bahar thi", "phone band tha", "phone off tha",
+    # hi
+    "नमस्ते", "नमस्कार", "हैलो", "हेलो", "हाय", "कौन", "कौन बोल रहा", "क्या हुआ", "क्या बात है",
+    "बोलिए", "बोलो", "कब आएगा", "कब आयेगा", "कब मिलेगा", "कहाँ है", "कहां है", "मेरा पार्सल",
+    "मेरा ऑर्डर", "घर पर नहीं था", "घर पर नहीं थी", "घर पे नहीं था", "बाहर था", "बाहर थी", "माफ़ कीजिए",
+    "माफ कीजिए", "सॉरी",
+    # ta
+    "வணக்கம்", "ஹலோ", "ஹாய்", "யார்", "யார் பேசுவது", "என்ன ஆச்சு", "என்ன ஆனது", "என்ன விஷயம்",
+    "எப்போது வரும்", "எப்ப வரும்", "எங்கே", "என் பார்சல்", "என் ஆர்டர்", "சொல்லுங்கள்", "சொல்லுங்க",
+    "வீட்டில் இல்லை", "வீட்டில் இல்ல", "மன்னிக்கவும்", "சாரி",
 )
 
 # ---------------------------------------------------------------- bare confirmations
@@ -876,6 +910,8 @@ def understand(
             if not lenient.is_empty:
                 address, slot = lenient, None
                 found.append(ADDRESS)
+    if not found and _OPENER.search(lowered):
+        found.append(OPENER)
 
     found = sorted(dict.fromkeys(found), key=PRECEDENCE.index)
     return Understanding(

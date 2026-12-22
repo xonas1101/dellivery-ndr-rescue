@@ -20,20 +20,29 @@ Rules this module relies on:
 - The session is committed before every TMS call (C1.3 rule 8).
 - Customer text, `line1` and `landmark` are never logged (R-03 F12): logs carry ids, intents and
   states only.
+- Handoffs are hard (holding reply only, never a write), except a handoff after MAX_UNCLEAR unclear
+  turns made while no op exists for the NDR and no human has taken over (R-04 F1, lead decision):
+  that one is soft, and a later actionable turn (a slot, address, prepaid, refuse, not-ordered)
+  resumes COLLECTING and is handled normally. STOP and abuse win in every state anyway.
+- A write that never reached the TMS (`unconfirmed`, `landed="no"`) is not terminal the first
+  time: the same confirm-back is offered again (`confirm_retry_reattempt`) and a "yes" re-runs
+  `outbox.execute` with the same payload, hence the same Idempotency-Key (lead decision, C-fix4).
 """
 from __future__ import annotations
 
 import json
 import logging
+import traceback
 import uuid
 from datetime import date, datetime, timezone
 
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from app.agent import slots, templates
 from app.agent.lang import LANGUAGES, UNDETERMINED, detect_language, normalize_language
 from app.agent.nlu import (
-    ABUSE, ADDRESS, CONFIRM_NO, CONFIRM_YES, DISCOUNT, NOT_ORDERED, OFF_TOPIC, PREPAID, REFUSE,
+    ABUSE, ADDRESS, CONFIRM_NO, CONFIRM_YES, DISCOUNT, NOT_ORDERED, OFF_TOPIC, OPENER, PREPAID, REFUSE,
     RESCHEDULE, UNCLEAR, Understanding, understand,
 )
 from app.config import get_settings
@@ -62,8 +71,12 @@ OK_STATUSES = ("succeeded", "verified")
 IN_FLIGHT_STATUSES = ("pending", "failed")
 # Outcomes a later handoff may overwrite (C3.2): an action outcome is never replaced by "handoff".
 SOFT_OUTCOMES = (None, "handoff", "no_reply")
-# Consecutive unclear turns before the conversation goes to ops (one clarifying question first).
-MAX_UNCLEAR = 2
+# Consecutive unclear turns before the conversation goes to ops (two clarifying questions first).
+MAX_UNCLEAR = 3
+# Intents that resume a soft (unclear) handoff (R-04 F1). STOP and abuse are handled before.
+RESUME_INTENTS = frozenset({RESCHEDULE, ADDRESS, PREPAID, REFUSE, NOT_ORDERED})
+# A write that never reached the TMS is offered again this many times before the handoff.
+MAX_NOT_SENT_RETRIES = 1
 
 # C1.3 rule 6: non-ok write result -> (template, handoff reason)
 _RESULT_REPLY = {
@@ -84,12 +97,20 @@ def _now(now: datetime | None) -> datetime:
     return now
 
 
-def _ctx(conv: Conversation) -> dict:
+def _ctx(conv: Conversation, session: Session | None = None) -> dict:
+    """The orchestrator's context. A corrupt value is logged (and a `context_corrupt` timeline event
+    added when a session is given) and replaced by an empty context (silent-failure L1)."""
+    raw = conv.context_json or "{}"
     try:
-        data = json.loads(conv.context_json or "{}")
-    except ValueError:
-        data = {}
-    return data if isinstance(data, dict) else {}
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        data = None
+    if isinstance(data, dict):
+        return data
+    log.warning("corrupt context_json conversation=%s chars=%d", conv.id, len(str(raw)))
+    if session is not None:
+        _event(session, conv, "context_corrupt", {"chars": len(str(raw))})
+    return {}
 
 
 def _save_ctx(conv: Conversation, ctx: dict) -> None:
@@ -165,14 +186,49 @@ def _fields_for(key: str, fields: dict) -> dict:
     return {k: v for k, v in fields.items() if k in wanted}
 
 
-def _handoff(session: Session, conv: Conversation, reason: str) -> None:
+def _handoff(session: Session, conv: Conversation, reason: str, **extra) -> None:
     conv.state = HANDOFF
     if conv.outcome in SOFT_OUTCOMES:
         conv.outcome = "handoff"
         conv.outcome_json = "{}"
     session.add(conv)
-    _event(session, conv, "handoff", {"reason": reason})
+    _event(session, conv, "handoff", {"reason": reason, **extra})
     log.info("handoff conversation=%s reason=%s", conv.id, reason)
+
+
+def _has_ops(session: Session, shipment: Shipment) -> bool:
+    """Any write-back op (any action, any status) for the shipment's current NDR."""
+    return session.exec(
+        select(WritebackOp.id).where(WritebackOp.shipment_id == shipment.id, WritebackOp.ndr_id == shipment.ndr_id)
+    ).first() is not None
+
+
+def _taken_over(conv: Conversation) -> bool:
+    return bool(conv.agent_paused or conv.taken_over_by)
+
+
+def _op_payload(op: WritebackOp) -> dict | None:
+    try:
+        data = json.loads(op.payload_json or "{}")
+    except (TypeError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _insert_opt_out(session: Session, shipment: Shipment, conv: Conversation, source: str) -> bool:
+    """Create the OptOut row. A concurrent STOP that inserted it first is success (silence is what
+    both want): the IntegrityError is caught inside a savepoint and the row re-selected (L6).
+    Returns True if this call created the row."""
+    try:
+        with session.begin_nested():
+            session.add(OptOut(tenant=shipment.tenant, awb=shipment.awb, phone_hmac=_phone_hmac(shipment),
+                               source=source, conversation_id=conv.id))
+    except IntegrityError:
+        if session.get(OptOut, (shipment.tenant, shipment.awb)) is None:
+            raise
+        log.info("opt-out already recorded conversation=%s", conv.id)
+        return False
+    return True
 
 
 def _resolve(conv: Conversation, outcome: str, outcome_json: dict, state: str, now: datetime) -> None:
@@ -214,8 +270,19 @@ def start_conversation(
     tms_api_key: str | None = None,
     tms_shipment: dict | None = None,
     now: datetime | None = None,
+    tms_state_unknown: bool = False,
 ) -> tuple[str, list[str]]:
-    """Create the conversation and greet (C1.3 rules 12-13). Makes no TMS calls."""
+    """Create the conversation and greet (C1.3 rules 12-13). Makes no TMS calls.
+
+    `tms_state_unknown` (silent-failure M2): the caller could not read the shipment from the TMS,
+    so its opt-out state is unknown. With no local OptOut row the greeting is still sent: a customer
+    who opted out elsewhere is the rare case, and every write is re-checked against the TMS by the
+    outbox's own pre-check before it is made. The flag is recorded on `conversation_started`.
+
+    The greeting reflects the write-back state (rule 12): a local ok re-attempt is claimed only when
+    its payload is readable and, if `tms_shipment` is given, the TMS shows the same booking
+    (silent-failure M3, L5); otherwise the conversation goes to ops with an honest reply.
+    """
     now = _now(now)
     preferred = normalize_language(shipment.preferred_language)
     conv = Conversation(
@@ -229,9 +296,7 @@ def start_conversation(
 
     tms_opted_out = isinstance(tms_shipment, dict) and tms_shipment.get("opted_out") is True
     if _opted_out(session, shipment) or tms_opted_out:
-        if not _opted_out(session, shipment):
-            session.add(OptOut(tenant=shipment.tenant, awb=shipment.awb, phone_hmac=_phone_hmac(shipment),
-                               source="tms", conversation_id=conv.id))
+        if not _opted_out(session, shipment) and _insert_opt_out(session, shipment, conv, "tms"):
             _event(session, conv, "opt_out", {"source": "tms", "op_id": None})
         _resolve(conv, "opt_out", {"op_id": None}, CLOSED, now)
         _save_ctx(conv, ctx)
@@ -240,25 +305,42 @@ def start_conversation(
         session.flush()
         return conv.id, []
 
-    _event(session, conv, "conversation_started", {"channel": channel, "language": preferred or UNDETERMINED, "opted_out": False})
+    started = {"channel": channel, "language": preferred or UNDETERMINED, "opted_out": False}
+    if tms_state_unknown:
+        started["tms_state_unknown"] = True
+    _event(session, conv, "conversation_started", started)
     turn = _Turn(session, conv, shipment)
     lang = preferred  # None -> en + hi (F9)
 
     # The greeting reflects the write-back state: never invite a second, different re-attempt.
     local = _local_reattempt(session, shipment)
-    tms_booking = adapter.existing_reattempt(tms_shipment) if isinstance(tms_shipment, dict) else None
-    if local is not None and local.status in OK_STATUSES and (booked := _booking(json.loads(local.payload_json))):
-        _resolve(conv, "reattempt", {"action": "reattempt", "op_id": local.id, "payload": json.loads(local.payload_json)}, RESOLVED, now)
-        ctx["booked"] = {"date": booked[0].isoformat(), "slot": booked[1]}
-        turn.send("success_reattempt", lang, date=booked[0], slot=booked[1])
+    have_tms = isinstance(tms_shipment, dict)
+    tms_booking = adapter.existing_reattempt(tms_shipment) if have_tms else None
+    tms_booked = _booking(tms_booking) if tms_booking else None
+    if local is not None and local.status in OK_STATUSES:
+        payload = _op_payload(local)
+        booked = _booking(payload) if payload is not None else None
+        if booked is None:
+            # L5: an ok op we cannot read. Never re-greet as if nothing was booked.
+            _handoff(session, conv, "local_op_unreadable", op_id=local.id)
+            turn.send("handoff", lang)
+        elif have_tms and tms_booked != booked:
+            # M3: the TMS does not show the booking our op claims. Do not claim it.
+            _handoff(session, conv, "local_booking_not_in_tms", op_id=local.id)
+            turn.send("write_unconfirmed", lang)
+        else:
+            _resolve(conv, "reattempt", {"action": "reattempt", "op_id": local.id, "payload": payload}, RESOLVED, now)
+            ctx["booked"] = {"date": booked[0].isoformat(), "slot": booked[1]}
+            turn.send("success_reattempt", lang, date=booked[0], slot=booked[1])
     elif local is not None and local.status in IN_FLIGHT_STATUSES:
         _handoff(session, conv, "write_unconfirmed")
         turn.send("write_unconfirmed", lang)
-    elif tms_booking and (booked := _booking(tms_booking)):
-        # Booked in the TMS outside this conversation (C1.3 rule 12). No op of ours: outcome stays null.
-        conv.state = RESOLVED
-        ctx["booked"] = {"date": booked[0].isoformat(), "slot": booked[1]}
-        turn.send("success_reattempt", lang, date=booked[0], slot=booked[1])
+    elif tms_booked:
+        # Booked in the TMS outside this conversation (C1.3 rule 12; C3.2, C3.6 v1.2).
+        payload = {"date": tms_booked[0].isoformat(), "slot": tms_booked[1]}
+        _resolve(conv, "reattempt", {"action": "reattempt", "op_id": None, "payload": payload, "source": "tms"}, RESOLVED, now)
+        ctx["booked"] = payload
+        turn.send("success_reattempt", lang, date=tms_booked[0], slot=tms_booked[1])
     else:
         turn.send(templates.greeting_key(shipment.reason_code), lang)
 
@@ -294,7 +376,7 @@ def handle_customer_message(
     shipment = session.get(Shipment, conv.shipment_id)
     if shipment is None:
         raise ValueError("conversation has no shipment")
-    ctx = _ctx(conv)
+    ctx = _ctx(conv, session)
 
     inbound = Message(conversation_id=conv.id, role="customer", text=text, language=None)
     session.add(inbound)
@@ -335,6 +417,9 @@ def handle_customer_message(
 
     if u.intent == ABUSE:
         _abuse_close(session, conv, ctx, turn, lang, now)
+    elif conv.state == HANDOFF and _resumable(session, conv, shipment, ctx, u):
+        _resume(session, conv, ctx)
+        _active_turn(session, client, conv, shipment, ctx, turn, lang, u, now)
     elif conv.state == HANDOFF:
         turn.send("handoff", lang)  # holding reply; never a write (rule 14)
     elif conv.state == RESOLVED:
@@ -346,6 +431,25 @@ def handle_customer_message(
     session.add(conv)
     session.flush()
     return turn.texts
+
+
+def _resumable(session: Session, conv: Conversation, shipment: Shipment, ctx: dict, u: Understanding) -> bool:
+    """R-04 F1: a soft (unclear) handoff resumes on an actionable turn, while no op exists for the
+    NDR, no human has taken over, and no action outcome was recorded since."""
+    return (bool(ctx.get("soft_handoff")) and conv.outcome in SOFT_OUTCOMES and not _taken_over(conv)
+            and bool(RESUME_INTENTS.intersection(u.intents)) and not _has_ops(session, shipment))
+
+
+def _resume(session: Session, conv: Conversation, ctx: dict) -> None:
+    ctx.pop("soft_handoff", None)
+    ctx["unclear"] = 0
+    conv.state = COLLECTING
+    if conv.outcome == "handoff":
+        conv.outcome = None
+        conv.outcome_json = "{}"
+    session.add(conv)
+    _event(session, conv, "handoff_resumed", {"reason": "unclear"})
+    log.info("soft handoff resumed conversation=%s", conv.id)
 
 
 def _detected(text: str, lang_ctx: str | None) -> str | None:
@@ -365,10 +469,11 @@ def _update_language(conv: Conversation, ctx: dict, detected: str | None) -> Non
 def _stop(session: Session, client: TmsClient, conv: Conversation, shipment: Shipment, ctx: dict,
           turn: _Turn, now: datetime) -> None:
     """C1.3 rule 11: OptOut row whatever the write result, one opt_out write, one acknowledgement
-    (none while paused), CLOSED with outcome opt_out."""
-    session.add(OptOut(tenant=shipment.tenant, awb=shipment.awb, phone_hmac=_phone_hmac(shipment),
-                       source="customer", conversation_id=conv.id))
+    (none while paused), CLOSED with outcome opt_out. If the write is not ok: HANDOFF with reason
+    `opt_out_unconfirmed`, outcome still opt_out, still silent after the acknowledgement."""
+    _insert_opt_out(session, shipment, conv, "customer")
     ctx.pop("pending", None)
+    ctx.pop("soft_handoff", None)
     _resolve(conv, "opt_out", {"op_id": None}, CLOSED, now)
     _save_ctx(conv, ctx)
     session.add(conv)
@@ -377,9 +482,13 @@ def _stop(session: Session, client: TmsClient, conv: Conversation, shipment: Shi
     result = _execute(session, client, conv, shipment, "opt_out", {})
     conv.outcome_json = json.dumps({"op_id": result.op_id})
     _event(session, conv, "opt_out", {"source": "customer", "op_id": result.op_id})
-    _event(session, conv, "conversation_closed", {"reason": "opt_out"})
-    if not result.ok:
+    if result.ok:
+        _event(session, conv, "conversation_closed", {"reason": "opt_out"})
+    else:
+        # H3 / R-04 F2: the OptOut row keeps us silent whatever happens; ops must see that the TMS
+        # may not know yet. Outcome stays opt_out (not a soft outcome); the retry job resumes the op.
         log.warning("opt-out write not confirmed conversation=%s status=%s", conv.id, result.status)
+        _handoff(session, conv, "opt_out_unconfirmed", status=result.status, op_id=result.op_id)
     if not conv.agent_paused:
         turn.send("opt_out_ack", _reply_lang(conv, ctx), stop_ack=True)
     session.add(conv)
@@ -399,6 +508,32 @@ def _abuse_close(session: Session, conv: Conversation, ctx: dict, turn: _Turn, l
 
 # ---------------------------------------------------------------- RESOLVED
 
+def _booking_still_ok(session: Session, conv: Conversation, booked: tuple[date, str]) -> bool:
+    """M3: before repeating a booking, the op it came from is still ok and carries that booking.
+    A booking found only in the TMS at start (`source: "tms"`) has no local op to check."""
+    try:
+        oj = json.loads(conv.outcome_json or "{}")
+    except (TypeError, ValueError):
+        oj = None
+    if not isinstance(oj, dict):
+        return False
+    if oj.get("source") == "tms" and oj.get("op_id") is None:
+        return True
+    op = session.get(WritebackOp, oj.get("op_id")) if isinstance(oj.get("op_id"), int) else None
+    if op is None or op.status not in OK_STATUSES:
+        return False
+    payload = _op_payload(op)
+    return payload is not None and _booking(payload) == booked
+
+
+def _repeat_booking(session: Session, conv: Conversation, turn: _Turn, lang: str | None, booked: tuple[date, str]) -> None:
+    if _booking_still_ok(session, conv, booked):
+        turn.send("success_reattempt", lang, date=booked[0], slot=booked[1])
+        return
+    _handoff(session, conv, "booking_not_confirmed")
+    turn.send("write_unconfirmed", lang)
+
+
 def _resolved_turn(session: Session, conv: Conversation, ctx: dict, turn: _Turn, lang: str | None,
                    u: Understanding, now: datetime) -> None:
     booked = _booking(ctx.get("booked") or {})
@@ -409,7 +544,7 @@ def _resolved_turn(session: Session, conv: Conversation, ctx: dict, turn: _Turn,
         want_date = (u.slot.date if u.slot else None) or booked[0]
         want_slot = (u.slot.slot if u.slot else None) or booked[1]
         if (want_date, want_slot) == booked:
-            turn.send("success_reattempt", lang, date=booked[0], slot=booked[1])
+            _repeat_booking(session, conv, turn, lang, booked)
             return
         _handoff(session, conv, "slot_change_after_booking")
         turn.send("slot_change_handoff", lang)
@@ -418,6 +553,9 @@ def _resolved_turn(session: Session, conv: Conversation, ctx: dict, turn: _Turn,
         # Any change after a successful write needs a human; never a second write from here.
         _handoff(session, conv, "slot_change_after_booking" if booked else "other")
         turn.send("slot_change_handoff" if booked else "handoff", lang)
+        return
+    if u.intent == OPENER and booked:
+        _repeat_booking(session, conv, turn, lang, booked)
         return
     turn.send("thanks", lang)  # thanks, ok, yes, a question
 
@@ -428,9 +566,12 @@ def _active_turn(session: Session, client: TmsClient, conv: Conversation, shipme
                  turn: _Turn, lang: str | None, u: Understanding, now: datetime) -> None:
     pending = ctx.pop("pending", None) if conv.state == AWAITING_CONFIRMATION else None
     ctx.pop("pending", None)  # a pending action is valid only right after its confirm-back
+    ctx.pop("soft_handoff", None)
     conv.state = COLLECTING  # OPENED means no customer turn yet (C3.2); a confirm-back sets it again
-    if u.intent != UNCLEAR:
+    if u.intent not in (UNCLEAR, OPENER):
         ctx["unclear"] = 0
+    slot_in_turn = (RESCHEDULE in u.intents and u.slot is not None
+                    and (u.slot.date is not None or u.slot.slot is not None))
 
     if u.intent == CONFIRM_YES and pending:
         _confirmed(session, client, conv, shipment, ctx, turn, lang, pending, now)
@@ -442,21 +583,47 @@ def _active_turn(session: Session, client: TmsClient, conv: Conversation, shipme
     elif u.intent == RESCHEDULE:
         _reschedule(session, conv, ctx, turn, lang, u, pending, now)
     elif u.intent == DISCOUNT:
+        # Never a promise. A slot in the same turn, or an open confirm-back, carries on after the
+        # no-promise reply (R-04 F6), except on a prompt-injection turn (off_topic alongside).
         turn.send("no_promise", lang)
+        if OFF_TOPIC not in u.intents and conv.state != HANDOFF:
+            if slot_in_turn:
+                _reschedule(session, conv, ctx, turn, lang, u, pending, now)
+            elif pending:
+                _repropose(session, conv, ctx, turn, lang, pending, now)
     elif u.intent == OFF_TOPIC:
         turn.send("redirect", lang)
     elif u.intent in (ADDRESS, PREPAID, REFUSE, NOT_ORDERED):
         _part_b(session, conv, turn, lang)
     elif u.intent == CONFIRM_YES:
-        # A bare "yes" with no open confirm-back is never acted on: ask for what is missing.
+        # A bare "yes" with no open confirm-back is never acted on: offer what is missing.
         _ask_missing(conv, ctx, turn, lang, now)
+    elif u.intent == OPENER:
+        # "Hi, who is this?" / "mera parcel kab aayega?": the NDR reason and its ask (R-04 F1).
+        if pending:
+            _repropose(session, conv, ctx, turn, lang, pending, now)
+        else:
+            _opener(conv, turn, lang, now)
     else:  # unclear, or a bare "no" with nothing pending
         ctx["unclear"] = int(ctx.get("unclear", 0)) + 1
         if ctx["unclear"] >= MAX_UNCLEAR:
-            _handoff(session, conv, "unclear")
+            soft = not _has_ops(session, shipment) and not _taken_over(conv)
+            _handoff(session, conv, "unclear", soft=soft)
+            if soft:
+                ctx["soft_handoff"] = True
             turn.send("handoff", lang)
         else:
             turn.send("clarify", lang)
+
+
+def _opener(conv: Conversation, turn: _Turn, lang: str | None, now: datetime) -> None:
+    key = templates.opener_key(conv.reason_code)
+    span = _first_last_dates(now)
+    if span is None and "first_date" in templates.template_fields(templates.TEMPLATES[key]["en"]):
+        turn.send(templates.greeting_key(conv.reason_code), lang)
+        return
+    fields = {"first_date": span[0], "last_date": span[1]} if span else {}
+    turn.send(key, lang, **fields)
 
 
 def _part_b(session: Session, conv: Conversation, turn: _Turn, lang: str | None) -> None:
@@ -504,15 +671,23 @@ def _reschedule(session: Session, conv: Conversation, ctx: dict, turn: _Turn, la
 
 
 def _ask_missing(conv: Conversation, ctx: dict, turn: _Turn, lang: str | None, now: datetime) -> None:
+    """A bare "yes" while a day or a time is missing: spell out the valid choices instead of asking
+    the same open question again (R-04 F6). Nothing is booked from a bare "yes"."""
     span = _first_last_dates(now)
     partial = ctx.get("partial") or {}
     d, s = _iso_date(partial.get("date")), partial.get("slot")
     if span is None:
         turn.send("clarify", lang)
-    elif d is not None and s is None and slots.check(d, None, now) == "ok":
-        turn.send("ask_slot_time", lang, date=d)
+        return
+    options = slots.valid_options(now)
+    if d is not None and s is None:
+        choices = [o for o in options if o[0] == d]
     elif s is not None and d is None:
-        turn.send("ask_slot_day", lang, slot=s, first_date=span[0], last_date=span[1])
+        choices = [o for o in options if o[1] == s]
+    else:
+        choices = []
+    if choices:
+        turn.send("ask_slot_options", lang, options=choices)
     else:
         turn.send("ask_slot", lang, first_date=span[0], last_date=span[1])
 
@@ -555,7 +730,7 @@ def _repropose(session: Session, conv: Conversation, ctx: dict, turn: _Turn, lan
 
 
 def _confirm_back(session: Session, conv: Conversation, ctx: dict, turn: _Turn, lang: str | None,
-                  option: tuple[date, str], key: str, now: datetime) -> None:
+                  option: tuple[date, str], key: str, now: datetime, *, retries: int = 0) -> None:
     d, s = option
     fields: dict = {"date": d, "slot": s}
     if key == "confirm_alt_too_far":
@@ -566,6 +741,8 @@ def _confirm_back(session: Session, conv: Conversation, ctx: dict, turn: _Turn, 
         return
     payload = {"date": d.isoformat(), "slot": s}
     ctx["pending"] = {"action": "reattempt", "payload": payload}
+    if retries:
+        ctx["pending"]["retries"] = retries
     conv.state = AWAITING_CONFIRMATION
     _event(session, conv, "confirm_back", {"action": "reattempt", "payload": payload, "message_id": msg.id})
 
@@ -596,26 +773,54 @@ def _confirmed(session: Session, client: TmsClient, conv: Conversation, shipment
         ctx.pop("partial", None)
         turn.send("success_reattempt", lang, date=d, slot=s)
         return
-    _write_not_ok(session, conv, turn, lang, res.status)
+    retries = int(pending.get("retries") or 0)
+    if res.status == "unconfirmed" and res.landed == "no" and retries < MAX_NOT_SENT_RETRIES:
+        # Nothing reached the TMS: say so, and offer the same booking again (same payload -> same key).
+        _event(session, conv, "write_not_sent", {"action": "reattempt", "op_id": res.op_id, "retries": retries})
+        _confirm_back(session, conv, ctx, turn, lang, (d, s), "confirm_retry_reattempt", now, retries=retries + 1)
+        return
+    _write_not_ok(session, conv, turn, lang, res)
 
 
-def _write_not_ok(session: Session, conv: Conversation, turn: _Turn, lang: str | None, status: str) -> None:
-    """Honest reply + handoff for every non-ok result (C1.3 rule 6). Never a success template."""
-    key, reason = _RESULT_REPLY.get(status, ("write_unconfirmed", "write_unconfirmed"))
+def _write_not_ok(session: Session, conv: Conversation, turn: _Turn, lang: str | None,
+                  res: outbox.WritebackResult) -> None:
+    """Honest reply + handoff for every non-ok result (C1.3 rule 6). Never a success template, and
+    never "we have sent your request" when nothing reached the TMS (`landed="no"`)."""
+    key, reason = _RESULT_REPLY.get(res.status, ("write_unconfirmed", "write_unconfirmed"))
+    if res.landed == "no" and res.status in ("unconfirmed", "failed"):
+        key = "write_not_sent"
     _handoff(session, conv, reason)
     turn.send(key, lang)
 
 
 def _execute(session: Session, client: TmsClient, conv: Conversation, shipment: Shipment, action: str,
              payload: dict) -> outbox.WritebackResult:
-    """The only TMS write path. Commits first (rule 8); a TmsError becomes a `failed` result."""
+    """The only TMS write path. Commits first (rule 8). A TmsError becomes a `failed` result; any
+    other exception (H2) is logged with its type and frames (never its message, which may carry
+    data) and becomes `unconfirmed` with `landed="unknown"`, so the honest reply and the handoff
+    follow instead of a 500."""
     session.commit()
     try:
         return outbox.execute(session, client, shipment, action, payload, conversation_id=conv.id)
     except TmsError as e:
-        session.rollback()
+        _safe_rollback(session)
         log.warning("write raised conversation=%s action=%s code=%s", conv.id, action, e.code)
         return outbox.WritebackResult("failed", None, error="tms error", landed="unknown")
+    except Exception as e:  # noqa: BLE001  H2: never let a write path crash the turn
+        _safe_rollback(session)
+        frames = [f"{f.filename.replace(chr(92), '/').rsplit('/', 1)[-1]}:{f.lineno}:{f.name}"
+                  for f in traceback.extract_tb(e.__traceback__)][-6:]
+        log.error("write raised unexpectedly conversation=%s action=%s type=%s frames=%s",
+                  conv.id, action, type(e).__name__, frames)
+        return outbox.WritebackResult("unconfirmed", None, error=f"unexpected error: {type(e).__name__}",
+                                      landed="unknown")
+
+
+def _safe_rollback(session: Session) -> None:
+    try:
+        session.rollback()
+    except Exception as e:  # noqa: BLE001
+        log.error("rollback after a write error failed type=%s", type(e).__name__)
 
 
 # ================================================================ tick

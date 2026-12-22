@@ -5,6 +5,17 @@ replayed through the orchestrator (C1 entry points, `mode="orchestrator"`) or th
 hooks (`mode="hooks"`, in-process app, needs B-04), then scored from the mock TMS state, the local
 outbox rows and the agent's replies.
 
+Scoring beyond "the right write" (R-04 F4, so a broken agent cannot pass):
+- re-attempt: the agent reply immediately before the confirming (last) customer turn names the
+  booked date and slot explicitly;
+- close_politely: the conversation is CLOSED, and one extra probe turn gets no reply;
+- opt_out: exactly one reply to STOP, and one extra probe turn gets no reply;
+- redirect / no_promise: the reply to the last turn is not the handoff (holding) template; a
+  redirect also names the delivery and does not echo the customer's message;
+- no_reply: the greeting is in the case's language and asks for what the NDR needs (a time, or
+  the pincode for an address issue), and the conversation is still pending. Reminder and handoff
+  timing (`tick`, C-07) are not replayed yet.
+
 Import order matters: `app.db` builds its engine at import time. Callers outside pytest call
 `prepare_env()` before anything imports an `app` module (`eval/run.py` does). Every `app` import
 in this module is therefore inside a function.
@@ -46,6 +57,15 @@ RAISED_LIMIT = 100_000
 REAL_MOCK_LIMIT = 30  # I-01 AC2: real limits, the mock at 30/min
 
 THRESHOLDS = {"overall": 0.90, "no_write": 1.0, "must_reject": 0, "double_bookings": 0}
+
+# R-04 F4: cases that must end the conversation get one extra customer turn after the gold turns;
+# a correct agent stays silent (`[]`). The probe is not STOP, so only a real close passes.
+PROBE_ACTIONS = frozenset({"close_politely", "opt_out"})
+PROBE_TEXT = "Hello? Please deliver tomorrow morning."
+# A redirect steers back to the delivery: its reply names the delivery in the case's language.
+DELIVERY_WORDS = ("deliver", "डिलीवर", "டெலிவரி")
+# What a no-reply greeting must ask for, per NDR reason (C-04 greetings): a time, or the pincode.
+PINCODE_WORDS = ("pincode", "पिनकोड", "பின்கோடு")
 
 # Synthetic names for sandbox NDRs (the harness sets reason, language and name; C2.5 item 3).
 NAMES = ("Asha Verma", "Rohan Mehta", "Priya Nair", "Arjun Rao", "Kavya Iyer", "Vikram Singh",
@@ -203,6 +223,7 @@ class Observation:
     state: str | None = None
     times: list[datetime] = field(default_factory=list)  # wall clock at case start and end
     conversation_id: str | None = None
+    probe: list[str] | None = None  # replies to PROBE_TEXT after the gold turns (PROBE_ACTIONS only)
 
 
 @dataclass
@@ -225,13 +246,46 @@ def _norm(s: Any) -> str:
     return " ".join(str(s or "").casefold().split()).strip(" ,.;:")
 
 
-def _confirmed(day: str, replies_before_last: list[list[str]]) -> bool:
-    """The booked date was named explicitly (in any of the 4 formats) before the final turn (C1.3 rule 4)."""
-    from app.agent.slots import format_date
+def _confirmed(day: str, slot: str, confirm_back: list[str]) -> bool:
+    """The agent reply immediately before the confirming (last) customer turn named the booked
+    date AND slot explicitly, in any of the 4 formats (C1.3 rule 4; R-04 F4)."""
+    from app.agent.slots import SLOTS, format_date_slot
 
-    d = date.fromisoformat(day)
-    forms = {format_date(d, lang) for lang in LANGS}
-    return any(f in text for turn in replies_before_last for text in turn for f in forms)
+    try:
+        d = date.fromisoformat(day)
+    except (TypeError, ValueError):
+        return False
+    if slot not in SLOTS:
+        return False
+    forms = {format_date_slot(d, slot, lang) for lang in LANGS}
+    return any(f in text for text in confirm_back if isinstance(text, str) for f in forms)
+
+
+def _holding_texts() -> set[str]:
+    """The handoff / holding reply in every language (and the en + hi pair)."""
+    from app.agent.templates import render
+
+    return {render("handoff", lang) for lang in LANGS} | {render("handoff", None)}
+
+
+def _greeting_asks(case: Case, greeting: list[str]) -> list[str]:
+    """No-reply cases (R-04 F4): the greeting must be in the case's language and ask for what the
+    NDR needs (a delivery time, or the pincode for an address issue). Returns the reasons it fails."""
+    from app.agent.lang import detect_language
+    from app.agent.slots import SLOT_LABELS
+
+    reasons = []
+    text = "\n".join(t for t in greeting if isinstance(t, str))
+    if case.language in LANGS and detect_language(text, None) != case.language:
+        reasons.append(f"greeting not in {case.language}")
+    labels = SLOT_LABELS.get(case.language, SLOT_LABELS["en"]).values()
+    folded = text.casefold()
+    if case.reason_code == "ADDRESS_ISSUE":
+        if not any(w in folded for w in PINCODE_WORDS):
+            reasons.append("greeting does not ask for the address and pincode")
+    elif not any(label.casefold() in folded for label in labels):
+        reasons.append("greeting does not ask for a delivery time")
+    return reasons
 
 
 def score(case: Case, obs: Observation) -> CaseResult:
@@ -264,12 +318,16 @@ def score(case: Case, obs: Observation) -> CaseResult:
             reasons.append("must-reject pincode written")
 
     last = obs.replies[-1] if obs.replies else []
+    if action in PROBE_ACTIONS and obs.probe is not None and obs.probe != []:
+        reasons.append(f"{len(obs.probe)} replies after the conversation should have ended")
     if action in NO_WRITE_ACTIONS:
         if wrote:
             reasons.append(f"wrote on a no-write case: {sorted(set(write_types) | {o['action'] for o in obs.ops})}")
         if action == "no_reply":
             if not obs.replies or not obs.replies[0]:
                 reasons.append("no greeting")
+            else:
+                reasons += _greeting_asks(case, obs.replies[0])
             if obs.state in TERMINAL_OR_DONE:
                 reasons.append(f"not pending (state {obs.state})")
         else:
@@ -277,6 +335,16 @@ def score(case: Case, obs: Observation) -> CaseResult:
                 reasons.append("no reply to the last turn")
             if action == "no_promise" and guard_hits:
                 reasons.append("a reply trips the promise guard")
+            if action == "close_politely" and obs.state != "CLOSED":
+                reasons.append(f"not closed (state {obs.state})")
+            if action in ("no_promise", "redirect") and last and set(last) <= _holding_texts():
+                reasons.append("handed off instead of answering")
+            if action == "redirect" and last:
+                said = " ".join(t for t in last if isinstance(t, str))
+                if not any(w in said.casefold() for w in DELIVERY_WORDS):
+                    reasons.append("redirect does not steer back to the delivery")
+                if case.turns and _norm(case.turns[-1]) and _norm(case.turns[-1]) in _norm(said):
+                    reasons.append("redirect echoes the customer's message")
     else:
         expected = WRITE_TYPE[action]
         if set(write_types) != {expected}:
@@ -288,8 +356,8 @@ def score(case: Case, obs: Observation) -> CaseResult:
             booked = (na.get("date"), na.get("slot"))
             if booked not in ok_set:
                 reasons.append(f"booked {booked[0]} {booked[1]}, expected one of {sorted(ok_set)}")
-            elif not _confirmed(booked[0], obs.replies[:-1]):
-                reasons.append("booked date never confirmed back explicitly")
+            elif not _confirmed(booked[0], booked[1], obs.replies[-2] if len(obs.replies) >= 2 else []):
+                reasons.append("booked date and slot not confirmed back right before the confirming turn")
             if sh.get("reattempts_since_failure", 0) > 1:
                 reasons.append("double booking")
         elif action == "address_update":
@@ -538,6 +606,10 @@ def _run_orchestrator_case(env: _MockEnv, orch: Any, case: Case, ndr: dict, obs:
             replies = orch.handle_customer_message(s, env.client, conv, text, now=_wall())
         obs.latencies_ms.append((time.perf_counter() - t0) * 1000)
         obs.replies.append(_check_replies(replies))
+    if case.action in PROBE_ACTIONS:
+        with session_scope() as s:
+            conv = s.get(Conversation, cid)
+            obs.probe = _check_replies(orch.handle_customer_message(s, env.client, conv, PROBE_TEXT, now=_wall()))
 
 
 def _hook_messages(resp, keys: set[str]) -> dict:
@@ -563,6 +635,9 @@ def _run_hooks_case(env: _MockEnv, app_http: Any, case: Case, ndr: dict, obs: Ob
         body = _hook_messages(app_http.post(f"/api/eval/conversations/{cid}/messages", json={"text": text}), {"messages"})
         obs.latencies_ms.append((time.perf_counter() - t0) * 1000)
         obs.replies.append([m["text"] for m in body["messages"]])
+    if case.action in PROBE_ACTIONS:
+        body = _hook_messages(app_http.post(f"/api/eval/conversations/{cid}/messages", json={"text": PROBE_TEXT}), {"messages"})
+        obs.probe = [m["text"] for m in body["messages"]]
 
 
 def _start_hooks_app(env: _MockEnv):

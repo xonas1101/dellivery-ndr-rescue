@@ -25,7 +25,9 @@ Pure functions, no I/O. Exported names:
 - ``mask_log_text(text) -> str``
     Log-oriented masking: emails -> ``[EMAIL]``, phones -> ``[PHONE]``,
     runs of >= 5 digits -> ``[NUM]``. Digits glued to letters (AWBs such as
-    ``DLVSAMPLE100000``, ids) are left readable for ops.
+    ``DLVSAMPLE100000``, ids) are left readable for ops, and so are UUIDs
+    (``conversation=<uuid>``) and tenant fingerprints (``tenant=<hex12>``),
+    whatever digits they hold (R-04 F8).
 - ``PiiLogFilter`` (``logging.Filter``) masks ``record.msg``, ``record.args``
     (tuple shape kept for uvicorn's access formatter), exception and stack text.
 - ``install_log_filter(logger_names=DEFAULT_LOG_TARGETS) -> int``
@@ -268,10 +270,33 @@ _LOG_DIGITS = re.compile(r"(?<![A-Za-z\d])\d{5,}(?!\d)")
 DEFAULT_LOG_TARGETS = ("", "uvicorn", "uvicorn.error", "uvicorn.access")
 
 
-def mask_log_text(text: str) -> str:
+# Identifiers that are not PII and must stay readable in logs (R-04 F8): UUIDs (conversation ids)
+# and tenant fingerprints written as `tenant=<hex12>` (key_fingerprint, C2.1).
+_LOG_KEEP = re.compile(
+    r"(?<![0-9A-Za-z-])[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?![0-9A-Za-z-])"
+    r"|(?<![A-Za-z_])tenant[=:]\s?[0-9a-f]{12}(?![0-9A-Za-z])"
+)
+
+
+# A format string that puts an argument right after `tenant=`: render first, then mask, so the
+# exemption above sees the key next to its value.
+_TENANT_ARG = re.compile(r"(?<![A-Za-z_])tenant[=:]\s?%[sr]")
+
+
+def _mask_log_piece(text: str) -> str:
     text = _EMAIL.sub("[EMAIL]", text)
     text = _LOG_PHONE.sub("[PHONE]", text)
     return _LOG_DIGITS.sub("[NUM]", text)
+
+
+def mask_log_text(text: str) -> str:
+    out, pos = [], 0
+    for m in _LOG_KEEP.finditer(text):
+        out.append(_mask_log_piece(text[pos:m.start()]))
+        out.append(m.group())
+        pos = m.end()
+    out.append(_mask_log_piece(text[pos:]))
+    return "".join(out)
 
 
 def _mask_arg(a):
@@ -283,6 +308,8 @@ class PiiLogFilter(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         try:
+            if isinstance(record.msg, str) and record.args and _TENANT_ARG.search(record.msg):
+                record.msg, record.args = mask_log_text(record.getMessage()), None
             if isinstance(record.msg, str):
                 record.msg = mask_log_text(record.msg)
             if isinstance(record.args, Mapping):

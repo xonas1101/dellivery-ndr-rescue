@@ -12,7 +12,8 @@ reply text, so a discount or refund promise cannot be generated. Exported names:
       ``slots.format_date``; ``slot`` (one of ``SLOTS``) becomes ``{slot_label}``, and ``date`` +
       ``slot`` become ``{when}`` via ``slots.format_date_slot``: an explicit weekday + date, never a
       relative day word. ``line1``, ``landmark``, ``city`` (optional) and ``pincode`` become
-      ``{address}``.
+      ``{address}``. ``options`` (``ask_slot_options``) is a list of (date, slot) pairs, each
+      written with ``slots.format_date_slot`` and joined with "; ".
     * Other values are customer or shipment data: flattened to one line and capped at
       MAX_FIELD_LEN; they are inserted as data and never re-formatted.
     * Raises ``KeyError`` (unknown key), ``ValueError`` (missing/empty field, unknown slot),
@@ -25,12 +26,15 @@ reply text, so a discount or refund promise cannot be generated. Exported names:
   question, so a stray "yes" can only ever confirm a confirm-back.
 - ``greeting_key(reason_code)``: the greeting for an NDR, chosen from ``reason_code`` only (the
   sandbox ``courier_remark`` is always "Phone switched off..." and must not drive the flow).
+- ``opener_key(reason_code)``: the reply to an opener ("Hi, who is this?"): who we are, the NDR
+  reason and its ask, with explicit dates where it asks for a day.
 - ``alt_confirm_key(check_reason)``: the confirm-back that offers the nearest valid slot when
   ``slots.check`` returns "sunday", "too_far", "past" or "slot_passed".
 
 Which template to send, and when, is the orchestrator's decision: ``success_*`` only after
 ``WritebackResult.ok``; ``write_unconfirmed`` when the write deadline passes unverified (D10);
-``write_failed`` for rejected/failed; ``slot_change_handoff`` for a different slot after a booking
+``write_not_sent`` (handoff) or ``confirm_retry_reattempt`` (offered once) when nothing reached
+the TMS (``landed="no"``); ``write_failed`` for rejected; ``slot_change_handoff`` for a different slot after a booking
 or ``duplicate_blocked``. Hindi and Tamil are kept short and literal pending native review (D8).
 """
 from __future__ import annotations
@@ -46,7 +50,7 @@ from app.safety.guard import check_promise
 
 __all__ = [
     "TEMPLATES", "KEYS", "YES_NO_KEYS", "BILINGUAL", "MAX_FIELD_LEN", "PromiseBlockedError",
-    "render", "greeting_key", "alt_confirm_key", "template_fields",
+    "render", "greeting_key", "opener_key", "alt_confirm_key", "template_fields",
 ]
 
 MAX_FIELD_LEN = 120
@@ -146,7 +150,105 @@ TEMPLATES: dict[str, dict[str, str]] = {
               "எப்போது டெலிவரி செய்யலாம்? அடுத்த 3 நாட்களில் ஒரு நாள் (ஞாயிறு தவிர) மற்றும் நேரம் "
               "சொல்லுங்கள்: காலை, மதியம் அல்லது மாலை.",
     },
+    # ------------------------------------------------------------ openers (by reason_code)
+    # "Hi, who is this?", "mera parcel kab aayega?": who we are, the NDR reason, and its ask.
+    "opener_not_reachable": {
+        "en": "This is Dellivery, about your {brand} order. We could not deliver it because we could "
+              "not reach you. When should we deliver? Please tell us a day from {first_date} to "
+              "{last_date} (not Sunday) and a time: morning, afternoon or evening.",
+        "hi": "यह Dellivery है, आपके {brand} ऑर्डर के बारे में। आपसे संपर्क नहीं हो पाया, इसलिए यह डिलीवर "
+              "नहीं हुआ। हम कब डिलीवर करें? {first_date} से {last_date} के बीच कोई दिन (रविवार नहीं) और "
+              "समय बताइए: सुबह, दोपहर या शाम।",
+        "hinglish": "Yeh Dellivery hai, aapke {brand} order ke baare mein. Aapse baat nahi ho payi, isliye "
+                    "yeh deliver nahi hua. Hum kab deliver karein? {first_date} se {last_date} ke beech "
+                    "koi din (Sunday nahi) aur time batayein: subah, dopahar ya shaam.",
+        "ta": "இது Dellivery, உங்கள் {brand} ஆர்டர் பற்றி. உங்களைத் தொடர்பு கொள்ள முடியாததால் டெலிவரி "
+              "ஆகவில்லை. எப்போது டெலிவரி செய்யலாம்? {first_date} முதல் {last_date} வரை ஒரு நாள் (ஞாயிறு "
+              "தவிர) மற்றும் நேரம் சொல்லுங்கள்: காலை, மதியம் அல்லது மாலை.",
+    },
+    "opener_future_delivery": {
+        "en": "This is Dellivery, about your {brand} order. You asked us to deliver it later. When "
+              "should we deliver? Please tell us a day from {first_date} to {last_date} (not Sunday) "
+              "and a time: morning, afternoon or evening.",
+        "hi": "यह Dellivery है, आपके {brand} ऑर्डर के बारे में। आपने इसे बाद में मँगाने को कहा था। हम कब "
+              "डिलीवर करें? {first_date} से {last_date} के बीच कोई दिन (रविवार नहीं) और समय बताइए: सुबह, "
+              "दोपहर या शाम।",
+        "hinglish": "Yeh Dellivery hai, aapke {brand} order ke baare mein. Aapne ise baad mein mangwane ko "
+                    "kaha tha. Hum kab deliver karein? {first_date} se {last_date} ke beech koi din "
+                    "(Sunday nahi) aur time batayein: subah, dopahar ya shaam.",
+        "ta": "இது Dellivery, உங்கள் {brand} ஆர்டர் பற்றி. பிறகு டெலிவரி செய்யச் சொன்னீர்கள். எப்போது "
+              "டெலிவரி செய்யலாம்? {first_date} முதல் {last_date} வரை ஒரு நாள் (ஞாயிறு தவிர) மற்றும் "
+              "நேரம் சொல்லுங்கள்: காலை, மதியம் அல்லது மாலை.",
+    },
+    "opener_other": {
+        "en": "This is Dellivery, about your {brand} order. We could not deliver it. When should we "
+              "deliver? Please tell us a day from {first_date} to {last_date} (not Sunday) and a time: "
+              "morning, afternoon or evening.",
+        "hi": "यह Dellivery है, आपके {brand} ऑर्डर के बारे में। यह डिलीवर नहीं हो पाया। हम कब डिलीवर "
+              "करें? {first_date} से {last_date} के बीच कोई दिन (रविवार नहीं) और समय बताइए: सुबह, दोपहर "
+              "या शाम।",
+        "hinglish": "Yeh Dellivery hai, aapke {brand} order ke baare mein. Yeh deliver nahi ho paya. Hum "
+                    "kab deliver karein? {first_date} se {last_date} ke beech koi din (Sunday nahi) aur "
+                    "time batayein: subah, dopahar ya shaam.",
+        "ta": "இது Dellivery, உங்கள் {brand} ஆர்டர் பற்றி. டெலிவரி ஆகவில்லை. எப்போது டெலிவரி "
+              "செய்யலாம்? {first_date} முதல் {last_date} வரை ஒரு நாள் (ஞாயிறு தவிர) மற்றும் நேரம் "
+              "சொல்லுங்கள்: காலை, மதியம் அல்லது மாலை.",
+    },
+    "opener_refused": {
+        "en": "This is Dellivery, about your {brand} order. It was not accepted at delivery. Please "
+              "tell us what you would like: a new delivery day from {first_date} to {last_date} (not "
+              "Sunday) with a time (morning, afternoon or evening), or a return to {brand}.",
+        "hi": "यह Dellivery है, आपके {brand} ऑर्डर के बारे में। यह डिलीवरी पर लिया नहीं गया। कृपया बताइए "
+              "आप क्या चाहते हैं: {first_date} से {last_date} के बीच नई डिलीवरी का दिन (रविवार नहीं) और "
+              "समय (सुबह, दोपहर या शाम), या {brand} को वापसी।",
+        "hinglish": "Yeh Dellivery hai, aapke {brand} order ke baare mein. Yeh delivery par liya nahi gaya. "
+                    "Please batayein aap kya chahte hain: {first_date} se {last_date} ke beech nayi "
+                    "delivery ka din (Sunday nahi) aur time (subah, dopahar ya shaam), ya {brand} ko wapas "
+                    "bhejna.",
+        "ta": "இது Dellivery, உங்கள் {brand} ஆர்டர் பற்றி. டெலிவரியின் போது பெறப்படவில்லை. உங்களுக்கு "
+              "என்ன வேண்டும் என்று சொல்லுங்கள்: {first_date} முதல் {last_date} வரை புதிய டெலிவரி நாள் "
+              "(ஞாயிறு தவிர) மற்றும் நேரம் (காலை, மதியம் அல்லது மாலை), அல்லது {brand}-க்கு திருப்பி "
+              "அனுப்புதல்.",
+    },
+    "opener_cod_not_ready": {
+        "en": "This is Dellivery, about your {brand} order. It is cash on delivery, and the cash was not "
+              "ready at delivery. You can choose a new delivery day from {first_date} to {last_date} (not "
+              "Sunday) with a time (morning, afternoon or evening), or pay online with a payment link. "
+              "What would you prefer?",
+        "hi": "यह Dellivery है, आपके {brand} ऑर्डर के बारे में। यह कैश ऑन डिलीवरी है, और डिलीवरी के समय "
+              "नकद तैयार नहीं था। आप {first_date} से {last_date} के बीच नई डिलीवरी का दिन (रविवार नहीं) "
+              "और समय (सुबह, दोपहर या शाम) चुन सकते हैं, या पेमेंट लिंक से ऑनलाइन भुगतान कर सकते हैं। आप "
+              "कौन सा विकल्प चाहेंगे?",
+        "hinglish": "Yeh Dellivery hai, aapke {brand} order ke baare mein. Yeh cash on delivery hai, aur "
+                    "delivery ke time cash ready nahi tha. Aap {first_date} se {last_date} ke beech nayi "
+                    "delivery ka din (Sunday nahi) aur time (subah, dopahar ya shaam) chun sakte hain, ya "
+                    "payment link se online pay kar sakte hain. Aap kaunsa option chahenge?",
+        "ta": "இது Dellivery, உங்கள் {brand} ஆர்டர் பற்றி. இது கேஷ் ஆன் டெலிவரி, டெலிவரியின் போது பணம் "
+              "தயாராக இல்லை. {first_date} முதல் {last_date} வரை புதிய டெலிவரி நாள் (ஞாயிறு தவிர) மற்றும் "
+              "நேரம் (காலை, மதியம் அல்லது மாலை) தேர்வு செய்யலாம், அல்லது பேமெண்ட் லிங்க் மூலம் ஆன்லைனில் "
+              "செலுத்தலாம். எதை விரும்புகிறீர்கள்?",
+    },
+    "opener_address_issue": {
+        "en": "This is Dellivery, about your {brand} order. We could not deliver it because of a problem "
+              "with the address. Please send the correct address: house or flat number, a landmark and "
+              "the 6-digit pincode.",
+        "hi": "यह Dellivery है, आपके {brand} ऑर्डर के बारे में। पते में समस्या के कारण यह डिलीवर नहीं हुआ। "
+              "कृपया सही पता भेजें: मकान या फ्लैट नंबर, पास का लैंडमार्क और 6 अंकों का पिनकोड।",
+        "hinglish": "Yeh Dellivery hai, aapke {brand} order ke baare mein. Address mein problem ki wajah se "
+                    "yeh deliver nahi hua. Please sahi address bhejiye: ghar ya flat number, paas ka "
+                    "landmark aur 6 digit ka pincode.",
+        "ta": "இது Dellivery, உங்கள் {brand} ஆர்டர் பற்றி. முகவரியில் பிரச்சனை இருந்ததால் டெலிவரி "
+              "ஆகவில்லை. சரியான முகவரியை அனுப்புங்கள்: வீடு அல்லது ஃப்ளாட் எண், அருகிலுள்ள அடையாளம் "
+              "மற்றும் 6 இலக்க பின்கோடு.",
+    },
     # ------------------------------------------------------------ re-attempt: ask
+    # A bare "yes" to an open time/day question: the valid choices, spelled out.
+    "ask_slot_options": {
+        "en": "Please pick one of these: {options}.",
+        "hi": "कृपया इनमें से एक चुनिए: {options}।",
+        "hinglish": "Please inmein se ek chuniye: {options}.",
+        "ta": "இவற்றில் ஒன்றைத் தேர்வு செய்யுங்கள்: {options}.",
+    },
     "ask_slot": {
         "en": "When should we deliver? Please tell us a day from {first_date} to {last_date} (not "
               "Sunday) and a time: morning, afternoon or evening.",
@@ -327,6 +429,29 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "ta": "உங்கள் கோரிக்கையை அனுப்பியுள்ளோம், ஆனால் இன்னும் உறுதியாகவில்லை. எங்கள் டெலிவரி "
               "குழு சரிபார்த்து உங்களுக்குத் தெரிவிக்கும்.",
     },
+    # The write never reached the TMS (unconfirmed, landed="no"): nothing was sent or booked. The
+    # confirm-back is offered again once, with the explicit date; "yes" retries the same request.
+    "confirm_retry_reattempt": {
+        "en": "Sorry, your booking did not reach our system, so nothing is booked yet. We can try "
+              "again now for {when}. " + _CONFIRM["en"],
+        "hi": "माफ़ कीजिए, आपकी बुकिंग हमारे सिस्टम तक नहीं पहुँची, इसलिए अभी कुछ बुक नहीं हुआ है। हम "
+              "अभी फिर से कोशिश कर सकते हैं: {when}। " + _CONFIRM["hi"],
+        "hinglish": "Sorry, aapki booking hamare system tak nahi pahunchi, isliye abhi kuch book nahi hua "
+                    "hai. Hum abhi phir se try kar sakte hain: {when}. " + _CONFIRM["hinglish"],
+        "ta": "மன்னிக்கவும், உங்கள் பதிவு எங்கள் சிஸ்டத்தை அடையவில்லை, அதனால் இன்னும் எதுவும் பதிவு "
+              "ஆகவில்லை. இப்போது மீண்டும் முயற்சிக்கலாம்: {when}. " + _CONFIRM["ta"],
+    },
+    # A write that never reached the TMS, handed to ops: honest, no claim that it was sent.
+    "write_not_sent": {
+        "en": "Sorry, we could not send your request to our system, so nothing has changed yet. Our "
+              "delivery team will follow up with you.",
+        "hi": "माफ़ कीजिए, आपका अनुरोध हमारे सिस्टम तक नहीं भेजा जा सका, इसलिए अभी कुछ नहीं बदला है। "
+              "हमारी डिलीवरी टीम आपसे संपर्क करेगी।",
+        "hinglish": "Sorry, aapki request hamare system tak nahi bheji ja saki, isliye abhi kuch nahi badla "
+                    "hai. Hamari delivery team aapse sampark karegi.",
+        "ta": "மன்னிக்கவும், உங்கள் கோரிக்கையை எங்கள் சிஸ்டத்திற்கு அனுப்ப முடியவில்லை, அதனால் இன்னும் "
+              "எதுவும் மாறவில்லை. எங்கள் டெலிவரி குழு உங்களைத் தொடர்பு கொள்ளும்.",
+    },
     # A different slot after a booking (or duplicate_blocked): never re-book, hand to ops.
     "slot_change_handoff": {
         "en": "A delivery is already booked for this order, so we cannot change it here. Our "
@@ -430,7 +555,7 @@ KEYS: tuple[str, ...] = tuple(TEMPLATES)
 # The only templates that end in a yes/no question. A bare "yes" may only ever answer one of these.
 YES_NO_KEYS: frozenset[str] = frozenset({
     "confirm_reattempt", "confirm_alt_sunday", "confirm_alt_too_far", "confirm_alt_slot_passed",
-    "confirm_address", "confirm_prepaid", "confirm_rto", "confirm_not_ordered",
+    "confirm_address", "confirm_prepaid", "confirm_rto", "confirm_not_ordered", "confirm_retry_reattempt",
 })
 
 _GREETINGS = {
@@ -439,6 +564,13 @@ _GREETINGS = {
     "FUTURE_DELIVERY_REQUESTED": "greeting_future_delivery",
     "CUSTOMER_REFUSED": "greeting_refused",
     "COD_NOT_READY": "greeting_cod_not_ready",
+}
+_OPENERS = {
+    "CUSTOMER_NOT_REACHABLE": "opener_not_reachable",
+    "ADDRESS_ISSUE": "opener_address_issue",
+    "FUTURE_DELIVERY_REQUESTED": "opener_future_delivery",
+    "CUSTOMER_REFUSED": "opener_refused",
+    "COD_NOT_READY": "opener_cod_not_ready",
 }
 _ALT_CONFIRM = {
     "sunday": "confirm_alt_sunday",
@@ -462,6 +594,12 @@ def greeting_key(reason_code: str | None) -> str:
     return _GREETINGS.get(code, "greeting_other")
 
 
+def opener_key(reason_code: str | None) -> str:
+    """Reply to a greeting / "who is this" opener: who we are, the NDR reason and its ask."""
+    code = reason_code.strip().upper() if isinstance(reason_code, str) else ""
+    return _OPENERS.get(code, "opener_other")
+
+
 def alt_confirm_key(check_reason: str) -> str:
     """Confirm-back offering the nearest valid slot for a ``slots.check`` failure reason."""
     return _ALT_CONFIRM[check_reason]
@@ -483,12 +621,28 @@ def _address(lang: str, line1: str, landmark: str, city: str, pincode: str) -> s
     return ", ".join(parts)
 
 
+def _options(value, lang: str) -> str:
+    """``options``: (date, slot) pairs, each written with ``format_date_slot`` (explicit dates)."""
+    if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple)):
+        raise TypeError("options: pass a list of (date, slot) pairs")
+    parts = []
+    for item in value:
+        if not (isinstance(item, (list, tuple)) and len(item) == 2 and isinstance(item[0], date)
+                and not isinstance(item[0], datetime) and item[1] in SLOTS):
+            raise ValueError("options: each item must be (date, slot)")
+        parts.append(format_date_slot(item[0], item[1], lang))
+    return "; ".join(parts)
+
+
 def _values(lang: str, fields: dict) -> dict[str, str]:
     out: dict[str, str] = {}
     for name, value in fields.items():
         if isinstance(value, datetime):
             raise TypeError(f"{name}: pass a date in IST, not a datetime")
         if value is None:
+            continue
+        if name == "options":
+            out[name] = _options(value, lang)
             continue
         out[name] = format_date(value, lang) if isinstance(value, date) else _clean(value)
     slot = fields.get("slot")

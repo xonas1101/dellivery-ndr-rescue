@@ -1295,3 +1295,32 @@ def test_cfix2_n9_abuse(lang, text):
                                   "मेरी माँ घर पर होंगी, कल शाम आइए"])
 def test_cfix2_n9_not_abuse(text):
     assert r2(text).intent == RESCHEDULE, ascii(text)
+
+
+# ---------------------------------------------------------------- C-fix4 (R-04 F1): openers
+
+@pytest.mark.parametrize("text", [
+    "Hi, who is this?", "Hello", "hey", "What happened to my parcel?", "where is my order?",
+    "I was not at home yesterday, sorry", "Sorry I missed the call", "haan bolo", "mera parcel kab aayega?",
+    "kya hua?", "kaun bol raha hai", "नमस्ते", "मैं कल घर पर नहीं था", "कौन बोल रहा है?", "मेरा पार्सल कब आएगा?",
+    "யார் பேசுவது?", "வணக்கம்", "என் பார்சல் எப்போது வரும்?",
+])
+def test_fix4_openers(text):
+    from app.agent.nlu import OPENER
+    res = u(text, stop_detector=is_stop)
+    assert res.intent == OPENER and res.intents == (OPENER,), (ascii(text), res)
+
+
+@pytest.mark.parametrize("text,intent", [
+    ("hi, deliver tomorrow morning", "reschedule"), ("hello, I never ordered this", "not_ordered"),
+    ("STOP", "stop"), ("hello you idiot", "abuse"), ("ok", "confirm_yes"), ("hmm", "unclear"),
+    ("Hello, can I get a discount?", "discount_request"), ("who won the match?", "off_topic"),
+    ("sorry, my address is wrong", "address"),
+])
+def test_fix4_opener_never_beats_another_intent(text, intent):
+    assert u(text, stop_detector=is_stop).intent == intent, ascii(text)
+
+
+def test_fix4_opener_is_last_in_precedence_and_never_consequential():
+    from app.agent.nlu import CONSEQUENTIAL, OPENER
+    assert PRECEDENCE[-1] == OPENER and OPENER not in CONSEQUENTIAL
