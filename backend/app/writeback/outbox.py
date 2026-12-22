@@ -78,6 +78,7 @@ from app.models import Conversation, Shipment, TimelineEvent, WritebackOp
 from app.timeline import add_event
 from app.tms import adapter
 from app.tms.client import Deadline, TmsClient, TmsError, get_client
+from app.writeback import chaos
 
 log = logging.getLogger("writeback")
 
@@ -424,6 +425,13 @@ def _probe(client: TmsClient, awb: str, action: str, payload: dict, deadline: De
 def _dispatch(session: Session, client: TmsClient, shipment: Shipment, op: WritebackOp, action: str, payload: dict, key: str,
               conversation_id: str | None, deadline: Deadline) -> WritebackResult:
     uncertain_before = op.attempts > 0  # an earlier execute() sent this key without a clean answer
+    # C8.5 demo chaos: resolved once per execution, before the commit (no read transaction is held
+    # across the TMS call). Only demo conversations; never eval ones, whatever key they use.
+    try:
+        chaos_on = chaos.applies(session, op.conversation_id)
+    except Exception as e:  # noqa: BLE001  chaos must never break a real write
+        log.warning("writeback chaos check failed op=%s %s", op.id, describe(e))
+        chaos_on = False
     op.attempts += 1  # dispatched: survives a crash mid-request
     op.executions += 1  # one execution, however many HTTP attempts it makes (R-01 N1)
     op.updated_at = _now()
@@ -433,6 +441,7 @@ def _dispatch(session: Session, client: TmsClient, shipment: Shipment, op: Write
     extra: dict = {}
     code: str | None = None
     result: WritebackResult | None = None
+    resp = None
     verify: tuple[str, TmsError] | None = None  # (not_landed status, write error): read back after the except block
     try:
         resp = client.write(action, shipment.awb, payload, key, deadline=deadline,
@@ -473,6 +482,13 @@ def _dispatch(session: Session, client: TmsClient, shipment: Shipment, op: Write
                 result = WritebackResult("rejected", op.id, e.body, str(e))
     else:
         op.attempts += resp.attempts - 1
+        if chaos_on and chaos.drop():
+            # C8.5: the TMS took the write but we "lost" its response. Recover as for a real lost
+            # response: interim read-back, then a re-send under the same Idempotency-Key.
+            extra["chaos_lost_response"] = True
+            log.info("writeback chaos: response dropped op=%s action=%s", op.id, action)
+            resp, result, code = _after_lost_response(client, shipment, op, action, payload, key, deadline)
+    if result is None and resp is not None:
         if adapter.is_write_summary(resp.body) and not adapter.write_landed(action, payload, resp.body):
             # H1 (R2-10): a 2xx whose own summary does not show the write is not success on its
             # face: read the shipment back inside this deadline.
@@ -494,6 +510,35 @@ def _dispatch(session: Session, client: TmsClient, shipment: Shipment, op: Write
         return _unconfirmed(session, shipment, op, action, payload, key, conversation_id, deadline, result.error or "",
                             result.landed or "unknown", code, reason=reason, extra=extra)
     return _finish(session, shipment, op, action, payload, key, result, conversation_id, code, extra)
+
+
+def _after_lost_response(client: TmsClient, shipment: Shipment, op: WritebackOp, action: str, payload: dict, key: str,
+                         deadline: Deadline):
+    """C8.5: the path after an (injected) lost 2xx. Returns (response, result, error code): a
+    response from the same-key re-send for the caller's normal 2xx handling, or a final result."""
+    try:
+        _probe(client, shipment.awb, action, payload, deadline)(op.attempts)
+    except WriteLanded:
+        op.status = "verified"
+        op.response_json = json.dumps({"verified_from": "interim_read"})
+        return None, WritebackResult("verified", op.id, {"verified_from": "interim_read"}), None
+    op.attempts += 1
+    try:
+        resp = client.write(action, shipment.awb, payload, key, deadline=deadline,
+                            between_attempts=_probe(client, shipment.awb, action, payload, deadline))
+    except WriteLanded as wl:
+        op.attempts += max(wl.attempts, 1) - 1
+        op.status = "verified"
+        op.response_json = json.dumps({"verified_from": "interim_read"})
+        return None, WritebackResult("verified", op.id, {"verified_from": "interim_read"}), None
+    except TmsError as e:
+        op.attempts += max(e.attempts, 1) - 1
+        op.last_error = f"{e} {json.dumps(e.body)[:300]}"
+        # The first attempt landed (its response was dropped): the outcome is uncertain, read back.
+        return None, _verify(client, shipment, action, payload, op, not_landed="failed", write_err=e,
+                             deadline=deadline, uncertain_before=True), e.code
+    op.attempts += resp.attempts - 1
+    return resp, None, None
 
 
 def _retry_at(op: WritebackOp) -> datetime:

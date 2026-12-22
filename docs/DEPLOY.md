@@ -49,13 +49,26 @@ Set them in Render → the service → **Environment**. Names are exact.
 | `FORWARDED_ALLOW_IPS` | `*` (preset by `render.yaml`). uvicorn then takes the `https` scheme from Render's proxy, which the console's CSRF check and HSTS need. Without it every console write (takeover, hand-back, send) is refused with 403 `csrf_rejected` | no |
 | `AUTH_TRUSTED_PROXY_HOPS` | `1` (preset by `render.yaml`). Failed console logins are counted per client IP: the last `X-Forwarded-For` entry, the one Render's proxy appended. 10 wrong passwords from one IP within 60 s give 429 for the rest of the minute | no |
 | `WEBHOOK_SECRET` | leave it **empty until task B-15** registers the TMS webhook. When set (at least 16 characters, e.g. `python -c "import secrets; print(secrets.token_urlsafe(32))"`; URL-safe characters only, since it goes in the webhook URL), the webhook is mounted at `/api/webhooks/tms/<secret>/ndr`; a wrong secret is 404. Shorter or empty: not mounted | **yes** |
+| `TMS_API_KEY` | our own TMS sandbox key, **for the demo tenant only** (decision D1(c), CONTRACTS C8). It is used only by `/api/demo/*` (fresh `POST /v1/sandbox/ndr` NDRs, paced at `DEMO_BUDGET_PER_MIN` = 12 requests per minute) and by the retry job resuming demo write-backs. It starts no background TMS traffic by itself. Never printed, logged or committed | **yes** |
+| `ENABLE_DEMO` | `true` to turn on the demo (customer chat, demo panel); `false` turns every `/api/demo/*` route into 404. See the rule below for when it must be `false` | no |
+| `LLM_PROVIDER` | `gemini` turns on the extraction-only LLM fallback (C-08, D3); unset or `none` = rules only. It takes effect only together with `GEMINI_API_KEY`; `/health` shows `"llm": "gemini"` only when both are set | no |
+| `GEMINI_API_KEY` | the Gemini API key, when `LLM_PROVIDER=gemini`. Never printed, logged or committed | **yes** |
+| `LLM_MODEL` | optional, default `gemini-3.5-flash-lite` (Google answers 404 for `gemini-2.5-flash-lite` on new keys) | no |
+| `LLM_TIMEOUT_S` | optional, default `4.5` seconds per fallback call; anything above 5 is clamped to 5 | no |
 | `OPS_CONTACT` | optional: the support contact customers see when a chat is closed for abuse (e.g. a support desk name or official number). Default: `Dellivery support` | no |
 
 Leave `CORS_ORIGINS` and `ENABLE_API_DOCS` unset: the console is served from the same origin, so no CORS header is needed (a `*` is ignored anyway), and the API docs stay off.
 
-**Organisers' evaluation window (once the demo ships, B-11):** set `ENABLE_DEMO=false` while they test and back to `true` only afterwards (CONTRACTS C8, R-06 F6): it removes every demo request from our TMS key's budget.
+**Set `TMS_API_KEY` for the demo tenant only (D1(c), CONTRACTS C8), and never set `POLL_ENABLED`.** The eval hooks never use `TMS_API_KEY`: they use the key the organisers send with each request (each key is its own tenant). Host polling stays off (decision D1(e), amended by D1(c)): `/health` shows `"poll": false`, and auto-start stays off with it.
 
-**Do not set** `TMS_API_KEY` or `POLL_ENABLED` on the host. The eval hooks use the key the organisers send with each request; host polling stays off (decision D1(e)) and `/health` shows `"poll": false`. `GEMINI_API_KEY` and `LLM_PROVIDER` will be added when the LLM fallback ships (C-08, decision D3).
+**`ENABLE_DEMO=false` rule.** Set `ENABLE_DEMO=false` (and redeploy or restart so it takes effect) for:
+- every B-07 live top-up run against the sandbox,
+- the R-08 live run,
+- **from the submission freeze through the end of the organisers' evaluation** (CONTRACTS C8, R-06 F6).
+
+It removes every demo request from our TMS key's budget while those run. Set it back to `true` only afterwards. With `ENABLE_DEMO=true` and the key set, `/health` shows `"demo": true`; the retry job and the reminder job also run then.
+
+**Static console.** The image serves the ops console and the customer chat page from the same origin (`FRONTEND_DIR=/app/frontend/out`, set in the Dockerfile; do not override it). Every page needs the console credentials, the chat page included; `/health` shows `"frontend": true`.
 
 ## 4. Keep it warm
 Render's free plan sleeps after about 15 minutes without traffic, and waking takes tens of seconds, which could fail the organisers' tests.
@@ -67,7 +80,11 @@ Render's free plan sleeps after about 15 minutes without traffic, and waking tak
 From any terminal (`<host>` is your `*.onrender.com` name):
 ```bash
 curl -s https://<host>/health
-# expect (among other keys): "ok":true, "eval_hooks":true, "poll":false, "console_auth":true, "webhook":false
+# expect (among other keys): "ok":true, "eval_hooks":true, "poll":false, "console_auth":true, "webhook":false,
+#   "frontend":true, "demo": true or false as set (false during B-07/R-08 runs and the evaluation window)
+
+curl -s -o /dev/null -w "%{http_code}\n" https://<host>/console/
+# expect: 401 without credentials; open https://<host>/console/ in a browser and sign in once
 
 curl -s -o /dev/null -w "%{http_code}\n" https://<host>/api/console/conversations
 # expect: 401 (503 means CONSOLE_USER / CONSOLE_PASSWORD are missing or the password is too short)

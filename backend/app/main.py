@@ -3,12 +3,15 @@ import os
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime
+from pathlib import Path
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.staticfiles import StaticFiles
 
-from app.api import console
+from app.api import console, demo
 from app.api import eval as eval_api
 from app.api import webhooks
 from app.api.auth import ConsoleAuthMiddleware, SecurityHeadersMiddleware, auth_configured
@@ -47,6 +50,14 @@ def build_commit() -> str:
     return sha[:7] if sha else "unknown"
 
 
+def llm_state() -> str:
+    """The effective LLM fallback for /health: "gemini" only when it would really be called
+    (provider gemini AND a key), through the same check the extractor uses (C-08)."""
+    from app.llm import extract
+
+    return "gemini" if extract.enabled() else "none"
+
+
 def poll_active(cfg: Settings) -> bool:
     """Host polling runs only when switched on AND a key is configured (D1(e), R-00 F5)."""
     return bool(cfg.poll_enabled and cfg.tms_api_key)
@@ -58,15 +69,20 @@ def autostart_active(cfg: Settings) -> bool:
     return bool(cfg.autostart_enabled and cfg.tms_api_key and (poll_active(cfg) or webhooks.webhook_enabled(cfg)))
 
 
+def demo_active(cfg: Settings) -> bool:
+    """The demo (C8) can create conversations and ops only when switched on AND our key is set."""
+    return bool(cfg.enable_demo and cfg.tms_api_key)
+
+
 def retry_active(cfg: Settings) -> bool:
-    """The write-back retry job runs whenever something can create ops: the eval hooks, polling
-    or auto-started conversations."""
-    return bool(cfg.enable_eval_hooks or poll_active(cfg) or autostart_active(cfg))
+    """The write-back retry job runs whenever something can create ops: the eval hooks, polling,
+    auto-started conversations or the demo (B-11: a demo-only deploy still resumes its writes)."""
+    return bool(cfg.enable_eval_hooks or poll_active(cfg) or autostart_active(cfg) or demo_active(cfg))
 
 
 def tick_active(cfg: Settings) -> bool:
     """The reminder / no-reply pass (C-07) runs whenever the scheduler runs, i.e. whenever
-    conversations can exist: the same switches as the retry job (eval hooks, polling, auto-start).
+    conversations can exist: the same switches as the retry job (eval hooks, polling, auto-start, demo).
     Not gated on POLL_ENABLED alone: eval and web conversations both need it."""
     return retry_active(cfg)
 
@@ -181,6 +197,30 @@ def register_jobs(scheduler: BackgroundScheduler, cfg: Settings, started_at: dat
         )
 
 
+class FrontendFiles(StaticFiles):
+    """The static export (C3.11): `html=True` serves `x/index.html` for `/x/` (trailing-slash
+    layout) and `404.html` for a miss. Paths under /api/ and /health are never answered from the
+    export, so an unknown API path stays a JSON 404."""
+
+    async def get_response(self, path: str, scope):
+        p = path.replace("\\", "/").lstrip("/")
+        if p == "api" or p.startswith("api/") or p == "health":
+            raise StarletteHTTPException(status_code=404)
+        return await super().get_response(path, scope)
+
+
+def frontend_dir(cfg: Settings) -> Path | None:
+    """FRONTEND_DIR when it holds an index.html, else None (warned when set but unusable)."""
+    raw = (cfg.frontend_dir or "").strip()
+    if not raw:
+        return None
+    d = Path(raw)
+    if not (d / "index.html").is_file():
+        log.warning("FRONTEND_DIR has no index.html: static frontend not served")
+        return None
+    return d
+
+
 def check_orchestrator(cfg: Settings) -> str:
     """C1: with the eval hooks on, the real orchestrator must import (there is no fallback):
     startup fails otherwise. With them off a missing module is reported, a broken one still fails."""
@@ -235,6 +275,8 @@ def create_app(cfg: Settings | None = None) -> FastAPI:
     # Console API and stream (C6, C7). Every route reads the user from request.state through
     # app.api.auth.console_user, set by ConsoleAuthMiddleware.
     app.include_router(console.router)
+    # Demo (C8): always mounted; a router dependency answers 404 unless ENABLE_DEMO.
+    app.include_router(demo.router)
     if webhook_on:
         # Mounted only with a secret configured (R-00 F16); the routes check it (C6.0).
         app.include_router(webhooks.router)
@@ -242,9 +284,17 @@ def create_app(cfg: Settings | None = None) -> FastAPI:
     @app.get("/health")
     def health(request: Request):
         c: Settings = request.app.state.settings
-        return {"ok": True, "eval_hooks": c.enable_eval_hooks, "llm": c.llm_provider, "poll": poll_active(c),
+        return {"ok": True, "eval_hooks": c.enable_eval_hooks, "llm": llm_state(), "poll": poll_active(c),
                 "autostart": autostart_active(c), "tick": tick_active(c), "orchestrator": eval_api.orchestrator_kind(),
-                "console_auth": auth_configured(c), "webhook": webhooks.webhook_enabled(c), "commit": build_commit()}
+                "console_auth": auth_configured(c), "webhook": webhooks.webhook_enabled(c), "commit": build_commit(),
+                "demo": demo_active(c), "frontend": request.app.state.frontend}
+
+    # The static export last, so every API route and /health take precedence (C3.11). Inside the
+    # console-auth middleware like everything else: every page and asset needs credentials.
+    static = frontend_dir(cfg)
+    app.state.frontend = static is not None
+    if static is not None:
+        app.mount("/", FrontendFiles(directory=str(static), html=True), name="frontend")
 
     return app
 

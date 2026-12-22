@@ -21,3 +21,4 @@ frontend/.next/
 data/
 eval/results/
 docs/
+frontend/out/

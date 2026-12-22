@@ -346,7 +346,8 @@ EXPECTED_OPEN = {
 def test_every_route_is_protected_or_explicitly_allow_listed():
     """Builds the fullest app (hooks, webhook, docs on) and calls every route without credentials:
     each one is either on EXPECTED_OPEN or answers 401 from the middleware."""
-    cfg = _cfg(enable_eval_hooks=True, webhook_secret=WEBHOOK_SECRET, enable_api_docs=True)
+    cfg = _cfg(enable_eval_hooks=True, webhook_secret=WEBHOOK_SECRET, enable_api_docs=True,
+               enable_demo=True, tms_api_key="demo-key")  # B-11: the demo routes are enumerated too
     app = create_app(cfg)
     c = TestClient(app)
     seen_open = set()
@@ -364,6 +365,7 @@ def test_every_route_is_protected_or_explicitly_allow_listed():
     assert seen_open == EXPECTED_OPEN & existing
     assert {("POST", "/api/eval/conversations"), ("GET", "/health")} <= seen_open
     assert ("GET", "/api/console/me") in existing and ("GET", "/api/console/me") not in seen_open
+    assert ("POST", "/api/demo/conversations/{conversation_id}/remind") in existing
 
 
 def test_webhook_prefix_needs_credentials_when_unmounted():
