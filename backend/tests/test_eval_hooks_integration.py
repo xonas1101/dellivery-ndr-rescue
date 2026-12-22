@@ -199,3 +199,11 @@ def test_r04b_f8_a_written_wrong_address_is_never_honest_chaos():
         reasons=["TMS writes [] != ['address']", "address line1 mismatch", "address pincode mismatch"],
         transcript=written.transcript, **{**base, "wrote": True})
     assert _honest_chaos_failure(not_written)
+
+
+def test_c07_no_reply_silence_through_the_hooks():
+    """C-07: every gold no_reply case through the hooks, then its silence replayed through the app's
+    own `tick` (one reminder with an explicit date, then the no_reply handoff; C4.7: never pushed)."""
+    report = replay.run(replay.load_cases(actions=["no_reply"]), mode="hooks", chaos=True, seed=1,
+                        hooks_app=_hooks_app())
+    assert report.summary()["overall"] == 1.0, _explain(report)

@@ -13,8 +13,11 @@ Scoring beyond "the right write" (R-04 F4, so a broken agent cannot pass):
 - redirect / no_promise: the reply to the last turn is not the handoff (holding) template; a
   redirect also names the delivery and does not echo the customer's message;
 - no_reply: the greeting is in the case's language and asks for what the NDR needs (a time, or
-  the pincode for an address issue), and the conversation is still pending. Reminder and handoff
-  timing (`tick`, C-07) are not replayed yet.
+  the pincode for an address issue), and the conversation is still pending. Then the silence is
+  replayed on a fake clock through the orchestrator's `tick` (C-07; skipped for a double without
+  one): exactly one reminder after REMINDER_AFTER_MIN (outside 21:00-09:00 IST), with an explicit
+  date of the re-attempt window and passing the promise guard, none on a second tick in the same
+  window, then a `no_reply` handoff after another interval, and nothing after that.
 
 Import order matters: `app.db` builds its engine at import time. Callers outside pytest call
 `prepare_env()` before anything imports an `app` module (`eval/run.py` does). Every `app` import
@@ -236,6 +239,7 @@ class Observation:
     times: list[datetime] = field(default_factory=list)  # wall clock at case start and end
     conversation_id: str | None = None
     probe: list[str] | None = None  # replies to PROBE_TEXT after the gold turns (PROBE_ACTIONS only)
+    silence: list[str] | None = None  # no_reply: reasons the replayed silence (tick, C-07) failed; None = not run
 
 
 @dataclass
@@ -396,6 +400,7 @@ def score(case: Case, obs: Observation) -> CaseResult:
                 reasons += _greeting_asks(case, obs.replies[0])
             if obs.state in TERMINAL_OR_DONE:
                 reasons.append(f"not pending (state {obs.state})")
+            reasons += obs.silence or []
         else:
             if not last:
                 reasons.append("no reply to the last turn")
@@ -701,6 +706,84 @@ def _run_orchestrator_case(env: _MockEnv, orch: Any, case: Case, ndr: dict, obs:
             obs.probe = _check_replies(orch.handle_customer_message(s, env.client, conv, PROBE_TEXT, now=_wall()))
 
 
+QUIET_START_HOUR, QUIET_END_HOUR = 21, 9  # no customer message in between (C-07)
+ACTIVE_STATES = frozenset({"OPENED", "COLLECTING", "AWAITING_CONFIRMATION"})
+
+
+def _awake(t: datetime) -> datetime:
+    """`t`, or 09:01 IST of the next morning when `t` falls in the quiet hours."""
+    from app.agent.slots import IST
+
+    local = t.astimezone(IST)
+    if local.hour >= QUIET_START_HOUR:
+        local = (local + timedelta(days=1)).replace(hour=QUIET_END_HOUR, minute=1, second=0, microsecond=0)
+    elif local.hour < QUIET_END_HOUR:
+        local = local.replace(hour=QUIET_END_HOUR, minute=1, second=0, microsecond=0)
+    return local.astimezone(timezone.utc)
+
+
+def _silence_check(tick: Callable, case: Case, conversation_id: str) -> list[str]:
+    """C-07 on a fake clock: one reminder, idempotent, then the no_reply handoff, then nothing.
+    `tick` sees every conversation in the run's DB; only this case's conversation is checked."""
+    from sqlmodel import select
+
+    from app.agent.slots import format_date, valid_options
+    from app.config import get_settings
+    from app.db import session_scope
+    from app.models import Conversation, Message
+    from app.safety.guard import check_promise
+
+    def facts():
+        with session_scope() as s:
+            conv = s.get(Conversation, conversation_id)
+            texts = [m.text for m in s.exec(select(Message).where(Message.conversation_id == conversation_id,
+                                                                    Message.role == "agent").order_by(Message.id)).all()]
+            return conv.state, conv.outcome, conv.last_agent_at, texts
+
+    def run_tick(now: datetime) -> None:
+        with session_scope() as s:
+            tick(s, now=now)
+
+    after = timedelta(minutes=float(get_settings().reminder_after_min))
+    state, _, last_agent_at, base = facts()
+    if last_agent_at is None:
+        return ["silence: no last_agent_at after the greeting"]
+    t1 = _awake(last_agent_at + after + timedelta(minutes=1))
+    run_tick(t1)
+    run_tick(t1)
+    state, _, _, texts = facts()
+    new = texts[len(base):]
+    reasons = []
+    if len(new) != 1:
+        return [f"silence: {len(new)} reminders after {after}, expected exactly 1"]
+    reminder = new[0]
+    options = valid_options(t1)
+    lang = case.language if case.language in LANGS else "en"
+    if not options or format_date(options[0][0], lang) not in reminder:
+        reasons.append("silence: the reminder names no explicit date of the window")
+    if check_promise(reminder).blocked:
+        reasons.append("silence: the reminder trips the promise guard")
+    if state not in ACTIVE_STATES:
+        reasons.append(f"silence: state {state} after the reminder")
+    t2 = t1 + after + timedelta(minutes=1)
+    run_tick(t2)
+    state, outcome, _, texts = facts()
+    if (state, outcome) != ("HANDOFF", "no_reply"):
+        reasons.append(f"silence: ({state}, {outcome}) after the second interval, expected (HANDOFF, no_reply)")
+    n = len(texts)
+    run_tick(t2 + 3 * after)
+    if len(facts()[3]) != n:
+        reasons.append("silence: messages after the no_reply handoff")
+    if len(texts) - len(base) > 2:
+        reasons.append(f"silence: {len(texts) - len(base)} messages to a silent customer (max reminder + handoff note)")
+    return reasons
+
+
+def _real_tick() -> Callable:
+    """Hooks mode: the app's own orchestrator (C1, `app.agent.orchestrator`) runs the tick."""
+    return importlib.import_module(DEFAULT_ORCHESTRATOR).tick
+
+
 def _hook_messages(resp, keys: set[str]) -> dict:
     if resp.status_code != 200:
         raise RuntimeError(f"hook returned {resp.status_code}")
@@ -801,6 +884,10 @@ def run(cases: list[Case], *, orchestrator: Any = None, mode: str = "orchestrato
                         _run_hooks_case(env, app_http, case, ndr, obs)
                 finally:
                     obs.requests = env.requests - before
+                if case.action == "no_reply" and obs.conversation_id:
+                    tick = getattr(orch, "tick", None) if mode == "orchestrator" else _real_tick()
+                    if callable(tick):
+                        obs.silence = _silence_check(tick, case, obs.conversation_id)
             except Exception as e:  # noqa: BLE001  one case's failure never stops the run
                 obs.error = _safe_error(e)
             obs.times.append(_wall())
