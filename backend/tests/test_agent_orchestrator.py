@@ -759,11 +759,12 @@ def test_unclear_asks_twice_then_hands_off_softly(fake):
     assert say(cid, "hmm") == [templates.render("handoff", "en")]  # still unclear: holding reply
 
 
-def test_part_b_intents_hand_off_without_write(fake):
+def test_not_ordered_alone_asks_once_and_never_writes(fake):
+    # C-05b: "not ordered" is not consent to return: the ask-once confirm-back, no write yet.
     _, cid, _ = new_conv()
     r = say(cid, "I never ordered this. Cancel it.")
-    assert r == [templates.render("handoff", "en")]
-    assert fake.calls == []
+    assert r == [templates.render("confirm_not_ordered", "en", brand="Plum")]
+    assert fake.calls == [] and conv_of(cid).state == "AWAITING_CONFIRMATION"
 
 
 # ================================================================ AC2, logging and every reply is a template

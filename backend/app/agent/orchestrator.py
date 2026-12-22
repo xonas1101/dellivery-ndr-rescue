@@ -6,31 +6,46 @@ Part a (C-05a) covers: the re-attempt flow, confirm-back before every write with
 re-validated against IST `now` when the "yes" arrives, STOP (opt-out write + `OptOut` row + one
 acknowledgement, then silence), abuse (terminal close, no delivery-outcome write), discount
 requests (no-promise reply), off-topic (redirect), honest replies and a handoff for every non-ok
-write result, and the RESOLVED / HANDOFF / CLOSED semantics of C4.5. Address, prepaid, RTO and
-not-ordered are C-05b: until then those intents are handed to ops (`_part_b`).
+write result, and the RESOLVED / HANDOFF / CLOSED semantics of C4.5.
+
+Part b (C-05b) adds the other three delivery outcomes, each through the same confirm -> write:
+- Address: fields are collected over turns (`ctx["address"]`; a malformed pincode such as a 5-digit
+  one is rejected with `pincode_invalid` and never kept). Once a house / street line and a 6-digit
+  pincode are known, the pincode is checked with the TMS (`client.get_pincode`, cached per key,
+  inside the turn's read deadline) in the turn that produces the confirm-back (C1.3 rule 5). The
+  confirm-back repeats the line, landmark and pincode exactly as they will be written; the "yes"
+  turn makes the one `address` write and no read.
+- Prepaid: the confirm-back names the COD amount read from the TMS (`Shipment.cod_amount`). The
+  success reply says the payment link was sent only when the TMS answer shows the link.
+- RTO: a refusal gets the return-to-seller confirm-back (`confirm_rto`); "not ordered" is asked
+  once (`confirm_not_ordered`, which is itself an unconditional return confirm-back). "Yes", or
+  the customer insisting on "not ordered" while that question is open, writes `rto` with a
+  constant reason code. "I didn't order this" alone never writes.
+- A "no" to any confirm-back writes nothing, cancels never-sent ops and asks for what is
+  needed instead (a correct address, or a delivery day after a declined return / prepaid).
 
 Rules this module relies on:
 - Every reply is a reviewed template rendered by `templates.render`, which runs the promise guard;
   a blocked text is replaced by the handoff template (C1.3 rule 2). The LLM never writes replies.
 - Every TMS write goes through `outbox.execute` (module attribute, so tests can swap it) and
-  success is claimed only when `result.ok` (C1.3 rule 3). Part a makes no TMS reads.
+  success is claimed only when `result.ok` (C1.3 rule 3). The only read is the pincode check.
 - `confirm_yes` is acted on only in AWAITING_CONFIRMATION, and only while the last agent message
   was that confirm-back: any other reply clears the pending action, so a stray "yes" can never
   confirm something older than the last question.
 - The session is committed before every TMS call (C1.3 rule 8).
-- Customer text, `line1` and `landmark` are never logged (R-03 F12): logs carry ids, intents and
-  states only.
+- Customer text, `line1`, `landmark` and pincodes are never logged (R-03 F12): logs carry ids,
+  intents and states only.
 - Handoffs are hard (holding reply only, never a write), except a handoff after MAX_UNCLEAR unclear
   turns made while no op exists for the NDR and no human has taken over (R-04 F1, lead decision):
   that one is soft, and a later actionable turn (a slot, address, prepaid, refuse, not-ordered)
   resumes COLLECTING and is handled normally. STOP and abuse win in every state anyway.
 - A write that never reached the TMS (`unconfirmed`, `landed="no"`) is not terminal the first
-  time: the same confirm-back is offered again (`confirm_retry_reattempt`) and a "yes" re-runs
+  time: the same confirm-back is offered again (`confirm_retry_<action>`) and a "yes" re-runs
   `outbox.execute` with the same payload, hence the same Idempotency-Key (lead decision, C-fix4).
   The offer is made at most once per pending payload: `pending["retries"]` survives every re-ask
   of the same payload (R-04 N4).
 - A never-sent op must not be booked behind the customer's back (R-04 N1): when the customer
-  declines a confirm-back, when a different slot is proposed instead, on STOP and on the abuse
+  declines a confirm-back, when something different is proposed instead, on STOP and on the abuse
   close, `outbox.cancel_unsent` marks the NDR's never-sent ops `rejected` first (committed before,
   rule 8). If that cannot be confirmed, a decline goes to ops instead of "nothing has changed".
 - `apply_retry_success` is the retry job's hook when a resumed write succeeds (R-04 N3).
@@ -39,6 +54,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import traceback
 import uuid
 from datetime import date, datetime, timezone
@@ -50,7 +66,7 @@ from app.agent import slots, templates
 from app.agent.lang import LANGUAGES, UNDETERMINED, detect_language, normalize_language
 from app.agent.nlu import (
     ABUSE, ADDRESS, CONFIRM_NO, CONFIRM_YES, DISCOUNT, NOT_ORDERED, OFF_TOPIC, OPENER, PREPAID, REFUSE,
-    RESCHEDULE, UNCLEAR, Understanding, understand,
+    RESCHEDULE, UNCLEAR, AddressInfo, Understanding, understand,
 )
 from app.config import get_settings
 from app.models import Conversation, Message, OptOut, Shipment, WritebackOp, utcnow
@@ -58,12 +74,12 @@ from app.safety.guard import is_stop
 from app.safety.pii import phone_hmac
 from app.timeline import add_event
 from app.tms import adapter
-from app.tms.client import TmsClient, TmsError
+from app.tms.client import Deadline, TmsClient, TmsError
 from app.writeback import outbox
 
 log = logging.getLogger("agent")
 
-__all__ = ["start_conversation", "handle_customer_message", "tick", "apply_retry_success"]
+__all__ = ["start_conversation", "handle_customer_message", "tick", "apply_retry_success", "on_hand_back"]
 
 # C3.2 states
 OPENED = "OPENED"
@@ -82,8 +98,22 @@ SOFT_OUTCOMES = (None, "handoff", "no_reply")
 MAX_UNCLEAR = 3
 # Intents that resume a soft (unclear) handoff (R-04 F1). STOP and abuse are handled before.
 RESUME_INTENTS = frozenset({RESCHEDULE, ADDRESS, PREPAID, REFUSE, NOT_ORDERED})
+# `ctx["soft_handoff"]` value for a handoff an ops user handed back (R-06 F1).
+HAND_BACK = "hand_back"
 # A write that never reached the TMS is offered again this many times before the handoff.
 MAX_NOT_SENT_RETRIES = 1
+
+# C3.4: RTO reasons are constant codes chosen here, never customer text.
+RTO_NOT_ORDERED = "CUSTOMER_NOT_ORDERED"
+RTO_REFUSED = "CUSTOMER_REFUSED"
+RTO_REASONS = frozenset({RTO_NOT_ORDERED, RTO_REFUSED})
+# Delivery-outcome writes other than the re-attempt (C-05b).
+PART_B_ACTIONS = ("address", "prepaid", "rto")
+# A pincode the TMS may be asked about or written: 6 digits, not starting with 0.
+PINCODE_RE = re.compile(r"[1-9]\d{5}")
+# The one-time "nothing reached the TMS, try again?" confirm-back per action (C1.3 rule 14).
+_RETRY_KEY = {"reattempt": "confirm_retry_reattempt", "address": "confirm_retry_address",
+              "prepaid": "confirm_retry_prepaid", "rto": "confirm_retry_rto"}
 
 # C1.3 rule 6: non-ok write result -> (template, handoff reason)
 _RESULT_REPLY = {
@@ -185,7 +215,8 @@ def _fields_for(key: str, fields: dict) -> dict:
     used: set[str] = set()
     for text in templates.TEMPLATES[key].values():
         used |= templates.template_fields(text)
-    derived = {"when": ("date", "slot"), "slot_label": ("slot",), "address": ("line1", "landmark", "city", "pincode")}
+    derived = {"when": ("date", "slot"), "slot_label": ("slot",),
+               "address": ("line1", "landmark", "city", "pincode")}
     wanted = set(used)
     for name, sources in derived.items():
         if name in used:
@@ -433,6 +464,9 @@ def handle_customer_message(
     if conv.state == CLOSED or conv.agent_paused:
         return []
 
+    # C1.3 (R-06 F1): no flushed row stays uncommitted across an LLM call. `understand` is rules only
+    # today; the extraction fallback (C-08) will run inside it, so the inbound message is durable first.
+    session.commit()
     pending = ctx.get("pending") if conv.state == AWAITING_CONFIRMATION else None
     expecting = "confirm" if pending else ("address" if ctx.get("expecting") == "address" else None)
     pending_slot = _booking(pending["payload"]) if pending and pending.get("action") == "reattempt" else None
@@ -442,7 +476,10 @@ def handle_customer_message(
     _update_language(conv, ctx, inbound.language)
     session.add(inbound)
     session.flush()
-    _event(session, conv, "intent", {"intent": u.intent, "language": u.lang, "source": "rules", "message_id": inbound.id})
+    intent_detail = {"intent": u.intent, "language": u.lang, "source": "rules", "message_id": inbound.id}
+    if u.address_note:
+        intent_detail["address_note"] = True  # a floor / wing note read with a re-attempt request
+    _event(session, conv, "intent", intent_detail)
     log.info("turn conversation=%s state=%s intent=%s", conv.id, conv.state, u.intent)
     lang = _reply_lang(conv, ctx)
 
@@ -466,20 +503,33 @@ def handle_customer_message(
 
 def _resumable(session: Session, conv: Conversation, shipment: Shipment, ctx: dict, u: Understanding) -> bool:
     """R-04 F1: a soft (unclear) handoff resumes on an actionable turn, while no op exists for the
-    NDR, no human has taken over, and no action outcome was recorded since."""
-    return (bool(ctx.get("soft_handoff")) and conv.outcome in SOFT_OUTCOMES and not _taken_over(conv)
-            and bool(RESUME_INTENTS.intersection(u.intents)) and not _has_ops(session, shipment))
+    NDR, no human has taken over, and no action outcome was recorded since. A handoff an ops user
+    handed back (R-06 F1, `on_hand_back`) resumes the same way while no op is unresolved."""
+    soft = ctx.get("soft_handoff")
+    if not soft or conv.outcome not in SOFT_OUTCOMES or _taken_over(conv) or not RESUME_INTENTS.intersection(u.intents):
+        return False
+    if soft == HAND_BACK:
+        return not _has_unresolved_ops(session, shipment)
+    return not _has_ops(session, shipment)
+
+
+def _has_unresolved_ops(session: Session, shipment: Shipment) -> bool:
+    """A write op for the current NDR whose outcome is still open (pending / failed)."""
+    return session.exec(
+        select(WritebackOp.id).where(WritebackOp.shipment_id == shipment.id, WritebackOp.ndr_id == shipment.ndr_id,
+                                     WritebackOp.status.in_(IN_FLIGHT_STATUSES))  # type: ignore[attr-defined]
+    ).first() is not None
 
 
 def _resume(session: Session, conv: Conversation, ctx: dict) -> None:
-    ctx.pop("soft_handoff", None)
+    reason = HAND_BACK if ctx.pop("soft_handoff", None) == HAND_BACK else "unclear"
     ctx["unclear"] = 0
     conv.state = COLLECTING
     if conv.outcome == "handoff":
         conv.outcome = None
         conv.outcome_json = "{}"
     session.add(conv)
-    _event(session, conv, "handoff_resumed", {"reason": "unclear"})
+    _event(session, conv, "handoff_resumed", {"reason": reason})
     log.info("soft handoff resumed conversation=%s", conv.id)
 
 
@@ -510,6 +560,7 @@ def _stop(session: Session, client: TmsClient, conv: Conversation, shipment: Shi
     session.add(conv)
     session.commit()  # the opt-out is durable before the TMS call (rule 8)
     _cancel_unsent(session, conv, shipment, "opt_out")  # nothing unsent may be booked after STOP (N1)
+    ctx.pop("unsent", None)
 
     result = _execute(session, client, conv, shipment, "opt_out", {})
     conv.outcome_json = json.dumps({"op_id": result.op_id})
@@ -532,6 +583,7 @@ def _abuse_close(session: Session, conv: Conversation, ctx: dict, turn: _Turn, l
     ops are cancelled (N1): a closed conversation books nothing later."""
     ctx.pop("pending", None)
     _cancel_unsent(session, conv, turn.shipment, "abuse")
+    ctx.pop("unsent", None)
     turn.send("abuse_close", lang, ops_contact=get_settings().ops_contact)
     if conv.outcome in SOFT_OUTCOMES:
         _resolve(conv, "closed", {}, CLOSED, now)
@@ -568,12 +620,36 @@ def _repeat_booking(session: Session, conv: Conversation, turn: _Turn, lang: str
     turn.send("write_unconfirmed", lang)
 
 
+def _announce_outcome(session: Session, conv: Conversation, turn: _Turn, lang: str | None, action: str) -> None:
+    """Tell the customer about a write the retry job completed, only if its op is still ok."""
+    try:
+        oj = json.loads(conv.outcome_json or "{}")
+    except (TypeError, ValueError):
+        oj = None
+    op_id = oj.get("op_id") if isinstance(oj, dict) else None
+    op = session.get(WritebackOp, op_id) if isinstance(op_id, int) else None
+    if op is None or op.status not in OK_STATUSES or op.action != action:
+        _handoff(session, conv, "booking_not_confirmed")
+        turn.send("write_unconfirmed", lang)
+        return
+    try:
+        response = json.loads(op.response_json or "{}")
+    except (TypeError, ValueError):
+        response = None
+    _send_success(turn, lang, action, response)
+
+
 def _resolved_turn(session: Session, conv: Conversation, ctx: dict, turn: _Turn, lang: str | None,
                    u: Understanding, now: datetime) -> None:
     booked = _booking(ctx.get("booked") or {})
     announce = ctx.pop("announce_booking", None)
+    announce_outcome = ctx.pop("announce_outcome", None)
     if u.intent == DISCOUNT:
         turn.send("no_promise", lang)
+        return
+    if announce_outcome in PART_B_ACTIONS and u.intent not in RESUME_INTENTS:
+        # The retry job completed an address / prepaid / RTO write while the customer waited.
+        _announce_outcome(session, conv, turn, lang, announce_outcome)
         return
     if announce and booked and u.intent not in RESUME_INTENTS:
         # N3: the retry job booked it while the customer waited: confirm it, never offer it again.
@@ -606,25 +682,30 @@ def _active_turn(session: Session, client: TmsClient, conv: Conversation, shipme
     pending = ctx.pop("pending", None) if conv.state == AWAITING_CONFIRMATION else None
     ctx.pop("pending", None)  # a pending action is valid only right after its confirm-back
     ctx.pop("soft_handoff", None)
+    expecting_address = ctx.pop("expecting", None) == "address"  # set again whenever we ask for it
     conv.state = COLLECTING  # OPENED means no customer turn yet (C3.2); a confirm-back sets it again
     if u.intent not in (UNCLEAR, OPENER):
         ctx["unclear"] = 0
     slot_in_turn = (RESCHEDULE in u.intents and u.slot is not None
                     and (u.slot.date is not None or u.slot.slot is not None))
+    full_slot_in_turn = slot_in_turn and u.slot.date is not None and u.slot.slot is not None
+    pending_action = (pending or {}).get("action")
+    # The customer insisting on "not ordered" while the return question is open ("I told you, I never
+    # ordered it") is the "yes" it asked for (ask once, then RTO; never argue). A refusal word is not:
+    # "I don't want it returned" also reads as a refusal, so it only gets the confirm-back again.
+    insists_rto = pending_action == "rto" and u.intent == NOT_ORDERED and RESCHEDULE not in u.intents
+    # "Haan, UPI link bhejo" while the prepaid confirm-back is open.
+    again_prepaid = pending_action == "prepaid" and u.intent == PREPAID and u.leading_yes
 
-    if u.intent == CONFIRM_YES and pending:
+    if pending and (u.intent == CONFIRM_YES or insists_rto or again_prepaid):
         _confirmed(session, client, conv, shipment, ctx, turn, lang, pending, now)
     elif u.intent == CONFIRM_NO and pending:
-        # "Nothing has been changed" must be true: cancel any never-sent op first (N1).
-        if _cancel_unsent(session, conv, shipment, "declined"):
-            turn.send("declined", lang)
-        else:
-            _handoff(session, conv, "cancel_unconfirmed")
-            turn.send("handoff", lang)
+        _declined(session, conv, shipment, ctx, turn, lang, pending, now)
     elif u.intent == UNCLEAR and pending and u.leading_yes:
         # "yes, but ..." with nothing usable: ask the same confirm-back again (re-validated). No write.
         _repropose(session, conv, ctx, turn, lang, pending, now)
-    elif u.intent == RESCHEDULE:
+    elif u.intent == RESCHEDULE or (u.intent == NOT_ORDERED and full_slot_in_turn):
+        # "I didn't order it, my brother did, deliver tomorrow morning": the explicit delivery request wins.
         _reschedule(session, conv, ctx, turn, lang, u, pending, now)
     elif u.intent == DISCOUNT:
         # Never a promise. A slot in the same turn, or an open confirm-back, carries on after the
@@ -637,11 +718,17 @@ def _active_turn(session: Session, client: TmsClient, conv: Conversation, shipme
                 _repropose(session, conv, ctx, turn, lang, pending, now)
     elif u.intent == OFF_TOPIC:
         turn.send("redirect", lang)
-    elif u.intent in (ADDRESS, PREPAID, REFUSE, NOT_ORDERED):
-        _part_b(session, conv, turn, lang)
+    elif u.intent == ADDRESS:
+        _address_turn(session, client, conv, shipment, ctx, turn, lang, u, pending, now)
+    elif u.intent == PREPAID:
+        _prepaid_turn(session, conv, shipment, ctx, turn, lang, pending)
+    elif u.intent == REFUSE:
+        _rto_turn(session, conv, ctx, turn, lang, pending, RTO_REFUSED)
+    elif u.intent == NOT_ORDERED:
+        _rto_turn(session, conv, ctx, turn, lang, pending, RTO_NOT_ORDERED)
     elif u.intent == CONFIRM_YES:
         # A bare "yes" with no open confirm-back is never acted on: offer what is missing.
-        _ask_missing(conv, ctx, turn, lang, now)
+        _ask_missing(conv, ctx, turn, lang, now, expecting_address)
     elif u.intent == OPENER:
         # "Hi, who is this?" / "mera parcel kab aayega?": the NDR reason and its ask (R-04 F1).
         if pending:
@@ -657,6 +744,8 @@ def _active_turn(session: Session, client: TmsClient, conv: Conversation, shipme
                 ctx["soft_handoff"] = True
             turn.send("handoff", lang)
         else:
+            if expecting_address:
+                ctx["expecting"] = "address"  # keep reading the next turn leniently as an address
             turn.send("clarify", lang)
 
 
@@ -670,10 +759,27 @@ def _opener(conv: Conversation, turn: _Turn, lang: str | None, now: datetime) ->
     turn.send(key, lang, **fields)
 
 
-def _part_b(session: Session, conv: Conversation, turn: _Turn, lang: str | None) -> None:
-    """Address, prepaid, RTO and not-ordered flows arrive in C-05b. Until then: hand to ops."""
-    _handoff(session, conv, "other")
-    turn.send("handoff", lang)
+def _declined(session: Session, conv: Conversation, shipment: Shipment, ctx: dict, turn: _Turn,
+              lang: str | None, pending: dict, now: datetime) -> None:
+    """A "no" to the open confirm-back: nothing is written. "Nothing has been changed" must be true,
+    so never-sent ops are cancelled first (N1); then ask for what is needed instead."""
+    if not _cancel_unsent(session, conv, shipment, "declined"):
+        _handoff(session, conv, "cancel_unconfirmed")
+        turn.send("handoff", lang)
+        return
+    ctx.pop("unsent", None)
+    action = pending.get("action")
+    if action == "address":
+        ctx["expecting"] = "address"
+        turn.send("declined_address", lang)
+        return
+    span = _first_last_dates(now)
+    if action in ("rto", "prepaid") and span is not None:
+        # Not returning / staying COD means the parcel is still wanted: ask for a delivery day.
+        turn.send("declined_rto" if action == "rto" else "declined_prepaid", lang,
+                  first_date=span[0], last_date=span[1])
+        return
+    turn.send("declined", lang)
 
 
 def _reschedule(session: Session, conv: Conversation, ctx: dict, turn: _Turn, lang: str | None,
@@ -714,9 +820,16 @@ def _reschedule(session: Session, conv: Conversation, ctx: dict, turn: _Turn, la
         turn.send("ask_slot", lang, first_date=span[0], last_date=span[1])
 
 
-def _ask_missing(conv: Conversation, ctx: dict, turn: _Turn, lang: str | None, now: datetime) -> None:
+def _ask_missing(conv: Conversation, ctx: dict, turn: _Turn, lang: str | None, now: datetime,
+                 expecting_address: bool = False) -> None:
     """A bare "yes" while a day or a time is missing: spell out the valid choices instead of asking
-    the same open question again (R-04 F6). Nothing is booked from a bare "yes"."""
+    the same open question again (R-04 F6). While an address is being collected, ask for its missing
+    part instead. Nothing is written from a bare "yes"."""
+    if expecting_address:
+        ctx["expecting"] = "address"
+        stored = ctx.get("address") or {}
+        turn.send("ask_pincode" if stored.get("line1") and not stored.get("pincode") else "ask_address", lang)
+        return
     span = _first_last_dates(now)
     partial = ctx.get("partial") or {}
     d, s = _iso_date(partial.get("date")), partial.get("slot")
@@ -768,51 +881,242 @@ def _propose(session: Session, conv: Conversation, ctx: dict, turn: _Turn, lang:
 
 def _repropose(session: Session, conv: Conversation, ctx: dict, turn: _Turn, lang: str | None,
                pending: dict, now: datetime) -> None:
-    booked = _booking(pending.get("payload") or {}) if pending.get("action") == "reattempt" else None
+    """Ask the open confirm-back again (same payload, so its retry count is kept)."""
+    action = pending.get("action")
+    if action in PART_B_ACTIONS:
+        payload = pending.get("payload")
+        if not _payload_ok(action, payload):
+            turn.send("clarify", lang)
+            return
+        # The not-ordered question is asked once; a repeat is the plain return confirm-back.
+        key = _confirm_key(action, turn.shipment)
+        _ask_confirm(session, conv, ctx, turn, lang, action, payload, key,
+                     fields=_confirm_fields(action, payload, turn.shipment), prev=pending)
+        return
+    booked = _booking(pending.get("payload") or {}) if action == "reattempt" else None
     if booked is None:
         turn.send("clarify", lang)
         return
     _propose(session, conv, ctx, turn, lang, booked[0], booked[1], now, prev=pending)
 
 
+def _ask_confirm(session: Session, conv: Conversation, ctx: dict, turn: _Turn, lang: str | None,
+                 action: str, payload: dict, key: str, *, fields: dict | None = None,
+                 retries: int | None = None, prev: dict | None = None) -> None:
+    """Send the confirm-back `key` for (`action`, `payload`) and wait for the "yes" (C1.3 rule 4).
+
+    N4: `retries` (the not-sent offers already made for this payload) defaults to `prev`'s count
+    when `prev` has the same action and payload, else 0. N1: when `prev`, or a write of this
+    conversation that never reached the TMS (`ctx["unsent"]`), is for something else, its never-sent
+    ops are cancelled before the new question; if that cannot be confirmed, the conversation goes to
+    ops instead (never two writes in flight)."""
+    same = bool(prev) and prev.get("action") == action and prev.get("payload") == payload
+    if retries is None:
+        retries = int(prev.get("retries") or 0) if same else 0
+    unsent = ctx.get("unsent")
+    stale_unsent = isinstance(unsent, dict) and (unsent.get("action"), unsent.get("payload")) != (action, payload)
+    if (prev and not same) or stale_unsent:
+        if not _cancel_unsent(session, conv, turn.shipment, "superseded"):
+            _handoff(session, conv, "cancel_unconfirmed")
+            turn.send("handoff", lang)
+            return
+        ctx.pop("unsent", None)
+    msg = turn.send(key, lang, **(fields or {}))
+    if msg is None or conv.state == HANDOFF:  # opted out, or the guard replaced the text
+        return
+    ctx["pending"] = {"action": action, "payload": payload}
+    if retries:
+        ctx["pending"]["retries"] = retries
+    conv.state = AWAITING_CONFIRMATION
+    _event(session, conv, "confirm_back", {"action": action, "payload": payload, "message_id": msg.id})
+
+
 def _confirm_back(session: Session, conv: Conversation, ctx: dict, turn: _Turn, lang: str | None,
                   option: tuple[date, str], key: str, now: datetime, *, retries: int | None = None,
                   prev: dict | None = None) -> None:
-    """Ask the customer to confirm `option`. N4: `retries` (the not-sent offers already made for
-    this payload) defaults to `prev`'s count when `prev` has the same payload, else 0. N1: when
-    `prev` had a different payload, its never-sent ops are cancelled before the new question; if
-    that cannot be confirmed, the conversation goes to ops instead (no second booking in flight)."""
+    """Ask the customer to confirm the re-attempt `option` (explicit date and slot)."""
     d, s = option
-    payload = {"date": d.isoformat(), "slot": s}
-    same = bool(prev) and prev.get("action") == "reattempt" and prev.get("payload") == payload
-    if retries is None:
-        retries = int(prev.get("retries") or 0) if same else 0
-    if prev and not same and not _cancel_unsent(session, conv, turn.shipment, "superseded"):
-        _handoff(session, conv, "cancel_unconfirmed")
-        turn.send("handoff", lang)
-        return
     fields: dict = {"date": d, "slot": s}
     if key == "confirm_alt_too_far":
         span = _first_last_dates(now)
         fields["last_date"] = span[1] if span else d
-    msg = turn.send(key, lang, **fields)
-    if msg is None or conv.state == HANDOFF:  # opted out, or the guard replaced the text
+    _ask_confirm(session, conv, ctx, turn, lang, "reattempt", {"date": d.isoformat(), "slot": s}, key,
+                 fields=fields, retries=retries, prev=prev)
+
+
+# ---------------------------------------------------------------- address, prepaid, RTO (C-05b)
+
+def _address_fields(stored: dict) -> AddressInfo:
+    invalid = stored.get("invalid")
+    return AddressInfo(line1=stored.get("line1") or None, landmark=stored.get("landmark") or None,
+                       pincode=stored.get("pincode") or None,
+                       invalid_pincodes=tuple(str(p) for p in invalid) if isinstance(invalid, list) else ())
+
+
+def _one_line(value: str | None) -> str | None:
+    """The form a field is written and shown in: one line, single spaces (as outbox normalises it)."""
+    if not value:
+        return None
+    text = " ".join(str(value).split())
+    return text or None
+
+
+def _address_turn(session: Session, client: TmsClient, conv: Conversation, shipment: Shipment, ctx: dict,
+                  turn: _Turn, lang: str | None, u: Understanding, pending: dict | None, now: datetime) -> None:
+    """Collect line / landmark / pincode over turns, check the pincode with the TMS, confirm back.
+
+    A malformed pincode (5 digits, a leading 0...) is never kept, asked about or written: the
+    customer is told it is not valid and asked again. The TMS check happens here, in the turn that
+    produces the confirm-back (C1.3 rule 5); the "yes" turn only writes."""
+    info = u.address or AddressInfo()
+    stored = ctx.get("address") if isinstance(ctx.get("address"), dict) else {}
+    if pending and pending.get("action") == "address" and isinstance(pending.get("payload"), dict):
+        stored = {**stored, **pending["payload"]}
+    base = _address_fields(stored)
+    if info.line1 and info.mentions_pincode:
+        base = AddressInfo(invalid_pincodes=base.invalid_pincodes)  # a full restatement replaces the old one
+    merged = base.merge(info)
+    line1, landmark = _one_line(merged.line1), _one_line(merged.landmark)
+    pin = merged.pincode if merged.pincode and PINCODE_RE.fullmatch(merged.pincode) else None
+    ctx["address"] = {"line1": line1, "landmark": landmark, "pincode": pin, "invalid": list(merged.invalid_pincodes)}
+
+    if info.invalid_pincodes and not info.pincode:
+        ctx["expecting"] = "address"
+        turn.send("pincode_invalid", lang, pincode=info.invalid_pincodes[-1])
         return
-    ctx["pending"] = {"action": "reattempt", "payload": payload}
-    if retries:
-        ctx["pending"]["retries"] = retries
-    conv.state = AWAITING_CONFIRMATION
-    _event(session, conv, "confirm_back", {"action": "reattempt", "payload": payload, "message_id": msg.id})
+    if not line1:
+        ctx["expecting"] = "address"
+        turn.send("ask_address_line" if pin else "ask_address", lang)
+        return
+    if not pin:
+        ctx["expecting"] = "address"
+        turn.send("ask_pincode", lang)
+        return
+    if len(line1) > templates.MAX_FIELD_LEN or (landmark and len(landmark) > templates.MAX_FIELD_LEN):
+        # The confirm-back could not show it in full, so it could not be confirmed verbatim.
+        _handoff(session, conv, "other")
+        turn.send("handoff", lang)
+        return
+    payload = {"line1": line1, "pincode": pin}
+    if landmark:
+        payload["landmark"] = landmark
+    if pending and pending.get("action") == "address" and pending.get("payload") == payload and u.leading_yes:
+        # "Yes, <the same address>": the confirmation itself (the pincode was checked last turn).
+        _confirmed(session, client, conv, shipment, ctx, turn, lang, pending, now)
+        return
+
+    verdict = _check_pincode(session, client, conv, pin)
+    if verdict is None:
+        _handoff(session, conv, "tms_unavailable")
+        turn.send("pincode_check_failed", lang)
+        return
+    if verdict != "ok":
+        ctx["address"]["pincode"] = None
+        ctx["expecting"] = "address"
+        turn.send("pincode_invalid" if verdict == "invalid" else "pincode_unserviceable", lang, pincode=pin)
+        return
+    _ask_confirm(session, conv, ctx, turn, lang, "address", payload, "confirm_address",
+                 fields=dict(payload), prev=pending)
+
+
+def _check_pincode(session: Session, client: TmsClient, conv: Conversation, pincode: str) -> str | None:
+    """The TMS pincode check (cached per key by the client): "ok", "invalid", "unserviceable", or
+    None when the read failed. Commits first (rule 8). Events carry no pincode value (C3.5)."""
+    session.commit()
+    try:
+        info = client.get_pincode(pincode, deadline=Deadline(get_settings().tms_read_deadline_s))
+    except TmsError as e:
+        _event(session, conv, "tms_read_failed", {"call": "pincode", "status": e.status, "code": e.code,
+                                                  "deadline_exceeded": bool(getattr(e, "deadline_exceeded", False))})
+        _event(session, conv, "pincode_checked", {"valid": None, "serviceable": None, "error": e.code or "tms_error"})
+        log.warning("pincode check failed conversation=%s status=%s code=%s", conv.id, e.status, e.code)
+        return None
+    except Exception as e:  # noqa: BLE001  a broken read must not crash the turn
+        _event(session, conv, "tms_read_failed", {"call": "pincode", "status": None, "code": None, "deadline_exceeded": False})
+        _event(session, conv, "pincode_checked", {"valid": None, "serviceable": None, "error": type(e).__name__})
+        log.error("pincode check raised conversation=%s type=%s", conv.id, type(e).__name__)
+        return None
+    valid = info.get("valid") if isinstance(info, dict) else None
+    serviceable = info.get("serviceable") if isinstance(info, dict) else None
+    if not isinstance(valid, bool) or (valid and not isinstance(serviceable, bool)):
+        _event(session, conv, "pincode_checked", {"valid": None, "serviceable": None, "error": "bad_shape"})
+        log.warning("pincode check answer unreadable conversation=%s", conv.id)
+        return None
+    _event(session, conv, "pincode_checked", {"valid": valid, "serviceable": serviceable if valid else False, "error": None})
+    if not valid:
+        return "invalid"
+    return "ok" if serviceable else "unserviceable"
+
+
+def _amount(value) -> str | None:
+    """The COD amount as shown in the prepaid confirm-back ("399", "1299.50"), or None."""
+    try:
+        x = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not (0 < x < 10_000_000):
+        return None
+    return str(int(x)) if x == int(x) else f"{x:.2f}"
+
+
+def _confirm_key(action: str, shipment: Shipment) -> str:
+    if action == "address":
+        return "confirm_address"
+    if action == "prepaid":
+        return "confirm_prepaid" if _amount(shipment.cod_amount) else "confirm_prepaid_no_amount"
+    return "confirm_rto"
+
+
+def _confirm_fields(action: str, payload: dict, shipment: Shipment) -> dict:
+    if action == "address":
+        return dict(payload)
+    if action == "prepaid":
+        amount = _amount(shipment.cod_amount)
+        return {"amount": amount} if amount else {}
+    return {}
+
+
+def _payload_ok(action: str, payload) -> bool:
+    """Business rules on a pending payload before it is written (defence in depth)."""
+    if not isinstance(payload, dict):
+        return False
+    if action == "address":
+        return (set(payload) <= {"line1", "landmark", "pincode"} and bool(_one_line(payload.get("line1")))
+                and isinstance(payload.get("pincode"), str) and bool(PINCODE_RE.fullmatch(payload["pincode"])))
+    if action == "prepaid":
+        return payload == {}
+    if action == "rto":
+        return set(payload) == {"reason"} and payload["reason"] in RTO_REASONS
+    return False
+
+
+def _prepaid_turn(session: Session, conv: Conversation, shipment: Shipment, ctx: dict, turn: _Turn,
+                  lang: str | None, pending: dict | None) -> None:
+    """Online payment wanted: confirm the switch back with the COD amount; the "yes" writes it."""
+    _ask_confirm(session, conv, ctx, turn, lang, "prepaid", {}, _confirm_key("prepaid", shipment),
+                 fields=_confirm_fields("prepaid", {}, shipment), prev=pending)
+
+
+def _rto_turn(session: Session, conv: Conversation, ctx: dict, turn: _Turn, lang: str | None,
+              pending: dict | None, reason: str) -> None:
+    """A refusal or "not ordered": the return-to-seller confirm-back. "Not ordered" is asked once
+    with `confirm_not_ordered` (check with family, otherwise return); never argued with after that."""
+    key = "confirm_rto"
+    if reason == RTO_NOT_ORDERED and not ctx.get("not_ordered_asked"):
+        ctx["not_ordered_asked"] = True
+        key = "confirm_not_ordered"
+    _ask_confirm(session, conv, ctx, turn, lang, "rto", {"reason": reason}, key, prev=pending)
 
 
 # ---------------------------------------------------------------- confirm -> write
 
 def _confirmed(session: Session, client: TmsClient, conv: Conversation, shipment: Shipment, ctx: dict,
                turn: _Turn, lang: str | None, pending: dict, now: datetime) -> None:
-    if pending.get("action") != "reattempt":
-        _part_b(session, conv, turn, lang)
+    action = pending.get("action")
+    if action in PART_B_ACTIONS:
+        _confirmed_part_b(session, client, conv, shipment, ctx, turn, lang, pending, now)
         return
-    booked = _booking(pending.get("payload") or {})
+    booked = _booking(pending.get("payload") or {}) if action == "reattempt" else None
     if booked is None:
         _handoff(session, conv, "other")
         turn.send("handoff", lang)
@@ -829,8 +1133,11 @@ def _confirmed(session: Session, client: TmsClient, conv: Conversation, shipment
         _resolve(conv, "reattempt", {"action": "reattempt", "op_id": res.op_id, "payload": payload}, RESOLVED, now)
         ctx["booked"] = payload
         ctx.pop("partial", None)
+        ctx.pop("unsent", None)
         turn.send("success_reattempt", lang, date=d, slot=s)
         return
+    if res.landed == "no":
+        ctx["unsent"] = {"action": "reattempt", "payload": payload}
     retries = int(pending.get("retries") or 0)
     if res.status == "unconfirmed" and res.landed == "no" and retries < MAX_NOT_SENT_RETRIES:
         # Nothing reached the TMS: say so, and offer the same booking again (same payload -> same key).
@@ -838,6 +1145,46 @@ def _confirmed(session: Session, client: TmsClient, conv: Conversation, shipment
         _confirm_back(session, conv, ctx, turn, lang, (d, s), "confirm_retry_reattempt", now, retries=retries + 1)
         return
     _write_not_ok(session, conv, turn, lang, res)
+
+
+def _confirmed_part_b(session: Session, client: TmsClient, conv: Conversation, shipment: Shipment, ctx: dict,
+                      turn: _Turn, lang: str | None, pending: dict, now: datetime) -> None:
+    """The "yes" to an address / prepaid / RTO confirm-back: exactly one write, no read (rule 5)."""
+    action, payload = pending.get("action"), pending.get("payload")
+    if not _payload_ok(action, payload):
+        _handoff(session, conv, "other")
+        turn.send("handoff", lang)
+        return
+    res = _execute(session, client, conv, shipment, action, payload)
+    if res.ok:
+        _resolve(conv, _ACTION_OUTCOME[action], {"action": action, "op_id": res.op_id, "payload": payload}, RESOLVED, now)
+        for key in ("address", "expecting", "partial", "unsent"):
+            ctx.pop(key, None)
+        _send_success(turn, lang, action, res.response)
+        return
+    if res.landed == "no":
+        ctx["unsent"] = {"action": action, "payload": payload}
+    retries = int(pending.get("retries") or 0)
+    if res.status == "unconfirmed" and res.landed == "no" and retries < MAX_NOT_SENT_RETRIES:
+        _event(session, conv, "write_not_sent", {"action": action, "op_id": res.op_id, "retries": retries})
+        _ask_confirm(session, conv, ctx, turn, lang, action, payload, _RETRY_KEY[action],
+                     fields=_confirm_fields(action, payload, shipment), retries=retries + 1)
+        return
+    _write_not_ok(session, conv, turn, lang, res)
+
+
+def _link_sent(response) -> bool:
+    """The TMS answer itself shows the payment link it created (never assumed)."""
+    return isinstance(response, dict) and isinstance(response.get("payment_link"), str) and bool(response["payment_link"].strip())
+
+
+def _send_success(turn: _Turn, lang: str | None, action: str, response) -> None:
+    if action == "prepaid":
+        turn.send("success_prepaid" if _link_sent(response) else "success_prepaid_mode", lang)
+    elif action == "address":
+        turn.send("success_address", lang)
+    else:
+        turn.send("success_rto", lang)
 
 
 def _write_not_ok(session: Session, conv: Conversation, turn: _Turn, lang: str | None,
@@ -926,6 +1273,9 @@ def apply_retry_success(session: Session, conv: Conversation, op: WritebackOp, *
         ctx.pop("partial", None)
         if conv.state != CLOSED:
             ctx["announce_booking"] = True  # the next turn confirms it (no message from here)
+    elif op.action in PART_B_ACTIONS and conv.state != CLOSED:
+        ctx["announce_outcome"] = op.action  # the next turn tells the customer (no message from here)
+        ctx.pop("address", None)
     if conv.state == CLOSED:
         conv.outcome = outcome
         conv.outcome_json = json.dumps(detail, ensure_ascii=False)
@@ -939,6 +1289,36 @@ def apply_retry_success(session: Session, conv: Conversation, op: WritebackOp, *
     session.flush()
     log.info("retry success applied conversation=%s op=%s action=%s state=%s", conv.id, op.id, op.action, conv.state)
     return True
+
+
+# ================================================================ console hand-back (R-06 F1)
+
+def on_hand_back(session: Session, conv: Conversation, *, now: datetime | None = None) -> None:
+    """The console handed the conversation back to the agent (B-10 calls this under the
+    conversation lock). An answer given to ops, or a "yes" sent while paused, must never confirm a
+    question asked before the takeover, so:
+    - the open confirm-back is dropped and AWAITING_CONFIRMATION becomes COLLECTING (the next
+      actionable turn runs confirm-back again);
+    - a HANDOFF may resume like a soft handoff (still behind confirm-back) while no op of the NDR is
+      unresolved (checked on the customer's next actionable turn);
+    - CLOSED is never touched.
+    Sends no message; flushes, the caller commits."""
+    _now(now)
+    if conv.state == CLOSED:
+        return
+    ctx = _ctx(conv, session)
+    before = conv.state
+    dropped = ctx.pop("pending", None) is not None
+    if conv.state == AWAITING_CONFIRMATION:
+        conv.state = COLLECTING
+    if conv.state == HANDOFF:
+        ctx["soft_handoff"] = HAND_BACK
+    _save_ctx(conv, ctx)
+    session.add(conv)
+    _event(session, conv, "hand_back_applied", {"from_state": before, "to_state": conv.state,
+                                                "pending_dropped": dropped})
+    session.flush()
+    log.info("hand back applied conversation=%s from=%s to=%s", conv.id, before, conv.state)
 
 
 # ================================================================ tick

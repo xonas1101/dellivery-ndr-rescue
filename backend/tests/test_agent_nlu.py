@@ -1324,3 +1324,47 @@ def test_fix4_opener_never_beats_another_intent(text, intent):
 def test_fix4_opener_is_last_in_precedence_and_never_consequential():
     from app.agent.nlu import CONSEQUENTIAL, OPENER
     assert PRECEDENCE[-1] == OPENER and OPENER not in CONSEQUENTIAL
+
+
+# ---------------------------------------------------------------- C-05b: floor notes, schedule-only parts, RTO words
+
+@pytest.mark.parametrize("text,slot", [
+    ("I'm on the 2nd floor, come tomorrow afternoon", "afternoon"),
+    ("Main 3rd floor pe rehta hoon, kal shaam aao", "evening"),
+    ("B wing, come tomorrow evening", "evening"),
+])
+def test_c05b_floor_note_with_a_slot_is_a_reschedule(text, slot):
+    u = understand(text, NOW, reason_code="CUSTOMER_NOT_REACHABLE")
+    assert u.intent == RESCHEDULE and u.address is None and u.slot.slot == slot
+    assert u.slot.date is not None
+
+
+@pytest.mark.parametrize("text", [
+    "2nd floor",  # no slot: still an address detail
+    "Flat 302, near SBI ATM, tomorrow morning",  # a landmark: an address
+    "Flat 4B 3rd floor, Sector 9, tomorrow evening please",  # several unit words
+    "3rd floor, pincode 560038, tomorrow morning",  # a pincode
+])
+def test_c05b_real_addresses_stay_addresses(text):
+    u = understand(text, NOW, reason_code="ADDRESS_ISSUE")
+    assert u.intent == ADDRESS and not u.address_note
+
+
+def test_c05b_floor_note_flag_is_set_only_on_the_reschedule():
+    assert understand("I'm on the 2nd floor, come tomorrow afternoon", NOW).address_note is True
+    assert understand("tomorrow afternoon", NOW).address_note is False
+
+
+@pytest.mark.parametrize("text,line1", [
+    ("House 14, 2nd Cross, Kamaraj Nagar, deliver tomorrow morning, pin 411021", "House 14, 2nd Cross, Kamaraj Nagar"),
+    ("Flat 302, Shanti Apartments, kal subah, pincode 560038", "Flat 302, Shanti Apartments"),
+    ("Shanti Apartments, Morning Star Road, 560038", "Shanti Apartments, Morning Star Road"),
+])
+def test_c05b_schedule_only_parts_are_left_out_of_line1(text, line1):
+    u = understand(text, NOW, reason_code="ADDRESS_ISSUE")
+    assert u.intent == ADDRESS and u.address.line1 == line1
+
+
+@pytest.mark.parametrize("text", ["return to seller", "Please RTO it", "send it back to the seller", "return the parcel"])
+def test_c05b_return_words_are_refusals(text):
+    assert understand(text, NOW).intent == REFUSE
