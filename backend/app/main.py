@@ -281,6 +281,9 @@ def create_app(cfg: Settings | None = None) -> FastAPI:
         # Mounted only with a secret configured (R-00 F16); the routes check it (C6.0).
         app.include_router(webhooks.router)
 
+    # GET and HEAD (R-05 L1: C6.0 lists both as open). HEAD is a second route kept out of the
+    # schema, so OpenAPI has no duplicate operation id.
+    @app.head("/health", include_in_schema=False)
     @app.get("/health")
     def health(request: Request):
         c: Settings = request.app.state.settings

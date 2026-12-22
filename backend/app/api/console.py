@@ -90,8 +90,10 @@ CATEGORIES = {
 # Ops text that reads like a booking or change was made (C6.5 `warnings`); en / hi / hinglish.
 _BOOKING_CLAIM = re.compile(
     r"(?<!\w)(?:booked|book\s+(?:kar|kr)\s+(?:diya|di|diye|dia)|confirmed|scheduled|re-?scheduled|updated|changed|"
-    r"arranged|ho\s*(?:gaya|gayi|gya|gyi)|(?:kar|kr)\s+(?:diya|di|diye|dia))(?!\w)"
-    r"|बुक|हो\s*गया|हो\s*गई|कर\s*दिया|कर\s*दी|कन्फर्म",
+    r"arranged|ho\s*(?:gaya|gayi|gya|gyi)|(?:kar|kr)\s+(?:diya|di|diye|dia)|"
+    # R-05 L3: promises that it will happen ("ho jayega", "pakka", "guaranteed"); warn-only.
+    r"ho\s*(?:jayega|jayegi|jaega|jaegi|jaayega|jaayegi)|pakka|guarantee[ds]?)(?!\w)"
+    r"|बुक|हो\s*गया|हो\s*गई|कर\s*दिया|कर\s*दी|कन्फर्म|हो\s*जाएगा|हो\s*जाएगी|पक्का|गारंटी",
     re.IGNORECASE,
 )
 _NEGATION_BEFORE = re.compile(r"(?:\bnot|\bnahi|\bnahin|\bnhi|\bna|\bnever|नहीं|ना)\s+(?:\w+\s+)?$", re.IGNORECASE)
@@ -386,7 +388,22 @@ def _maskers(session: Session, pairs: list[tuple[Conversation, Shipment]]) -> di
             d = _detail(ev)
             if d.get("action") == "address" and isinstance(d.get("payload"), dict):
                 extra.setdefault(ev.conversation_id, []).append(d["payload"])
+    for c, _ in pairs:  # R-05 L2: the address still being collected or awaiting a yes/no
+        extra[c.id].extend(_context_addresses(c))
     return {c.id: Masker(sh, extra.get(c.id, [])) for c, sh in pairs}
+
+
+def _context_addresses(conv: Conversation) -> list[dict]:
+    """Address parts in the conversation's context (never returned itself, C6.1): the partial
+    `address` slot and a pending address confirm-back's payload."""
+    ctx = parse_json(conv.context_json, {})
+    out = []
+    if isinstance(ctx.get("address"), dict):
+        out.append(ctx["address"])
+    pending = ctx.get("pending")
+    if isinstance(pending, dict) and pending.get("action") == "address" and isinstance(pending.get("payload"), dict):
+        out.append(pending["payload"])
+    return [{k: a.get(k) if isinstance(a.get(k), str) else None for k in ("line1", "landmark", "pincode")} for a in out]
 
 
 def _authors(session: Session, ids: list[str]) -> dict[int, str]:
@@ -433,7 +450,8 @@ def _deliveries(session: Session, convs: list[Conversation]) -> dict[str, _Deliv
 
 
 def message_view(msg: Message, masker: Masker, authors: dict[int, str], delivery: _Delivery | None = None) -> dict:
-    return {"id": msg.id, "role": msg.role, "text": masker.text(msg.text), "language": msg.language,
+    return {"id": msg.id, "role": msg.role, "text": masker.text(msg.text, customer=msg.role == "customer"),
+            "language": msg.language,
             "created_at": iso(msg.created_at), "author": authors.get(msg.id) if msg.role == "ops" else None,
             "delivered": delivery.delivered(msg) if delivery is not None else False}
 
@@ -475,7 +493,7 @@ def build_items(session: Session, lights: list[_Light], cfg: Settings,
             "opted_out": (sh.tenant, sh.awb) in opted, "customer_initials": mask_initials(sh.customer_name),
             "cod_amount": number(sh.cod_amount), "cod_and_rto_cost_at_risk_inr": lt.risk,
             "last_message": None if lm is None else {
-                "role": lm.role, "text": cut(mk.text(lm.text), LAST_MESSAGE_CHARS), "created_at": iso(lm.created_at)},
+                "role": lm.role, "text": cut(mk.text(lm.text, customer=lm.role == "customer"), LAST_MESSAGE_CHARS), "created_at": iso(lm.created_at)},
             "writeback": {"latest_action": latest.action if latest else None,
                           "latest_status": latest.status if latest else None,
                           "unresolved_ops": sum(1 for o in ops if o.status in ("pending", "failed"))},
@@ -767,8 +785,13 @@ def _ops_send(cid: str, text: str, user: str, cfg: Settings) -> tuple[int, dict,
                                                                     WritebackOp.status.in_(OK_OP))).first()  # type: ignore[attr-defined]
                     if confirmed is None:
                         warnings.append("booking_claim_without_confirmed_op")
-                msg = Message(conversation_id=cid, role="ops", text=text, language=None)
+                sent_at = utcnow()
+                msg = Message(conversation_id=cid, role="ops", text=text, language=None, created_at=sent_at)
                 s.add(msg)
+                # R-05 M1: silence (reminders, SLA) is measured from the latest message we sent,
+                # an ops message included.
+                conv.last_agent_at = sent_at
+                s.add(conv)
                 s.flush()
                 add_event(s, sh.id, "ops_message", {"message_id": msg.id, "by": user}, conversation_id=cid)
                 delivery = _deliveries(s, [conv])[cid]

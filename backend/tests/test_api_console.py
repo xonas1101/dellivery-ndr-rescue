@@ -485,6 +485,52 @@ def test_ops_booking_claim_warns_without_a_confirmed_op(api):
     assert len(messages_of(cid)) == 5  # a warning never blocks
 
 
+@pytest.mark.parametrize("text", [
+    "Kal tak delivery ho jayega", "Pakka kal aa jayega", "Delivery is guaranteed tomorrow",
+    "I guarantee it reaches you", "kal ho jaegi delivery", "पक्का कल हो जाएगा", "गारंटी है",
+])
+def test_ops_promise_of_delivery_warns_only(api, text):
+    """R-05 L3: "ho jayega" / "pakka" / "guarantee(d)" read as a claim that it is arranged: a
+    warning without a confirmed op, never a block."""
+    cid, sid = seed(paused=True, by="ops")
+    r = post(api, f"/api/console/conversations/{cid}/messages", {"text": text})
+    assert r.status_code == 201, r.text
+    assert r.json()["warnings"] == ["booking_claim_without_confirmed_op"]
+    add_op(cid, sid, status="verified")
+    assert post(api, f"/api/console/conversations/{cid}/messages", {"text": text}).json()["warnings"] == []
+
+
+def test_booking_claim_new_words_need_whole_words():
+    for text in ("unpakkaged", "guaranteeing nothing yet", "hojayegaa", "We will check and call you."):
+        assert console.booking_claim(text) is False, text
+    for text in ("ho jayega", "PAKKA", "guaranteed", "guarantees"):
+        assert console.booking_claim(text) is True, text
+
+
+def test_ops_send_restarts_the_silence_clock(api):
+    """R-05 M1: an ops message is the latest message we sent, so `last_agent_at` moves to it."""
+    cid, _ = seed(paused=True, by="ops")
+    old = utcnow() - timedelta(hours=3)
+    with session_scope() as s:
+        c = s.get(Conversation, cid)
+        c.last_agent_at = old
+        s.add(c)
+    before = utcnow()
+    r = post(api, f"/api/console/conversations/{cid}/messages", {"text": "Hamari team dekh rahi hai."})
+    assert r.status_code == 201
+    at = conv_row(cid).last_agent_at
+    msg = messages_of(cid)[-1]
+    assert at is not None and at.replace(tzinfo=timezone.utc) >= before.replace(tzinfo=timezone.utc) - timedelta(seconds=1)
+    assert at.replace(tzinfo=None) == msg.created_at.replace(tzinfo=None)
+    # a refused send (promise blocked) leaves the clock alone
+    with session_scope() as s:
+        c = s.get(Conversation, cid)
+        c.last_agent_at = old
+        s.add(c)
+    assert post(api, f"/api/console/conversations/{cid}/messages", {"text": "We will give you a refund"}).status_code == 422
+    assert conv_row(cid).last_agent_at.replace(tzinfo=None) == old.replace(tzinfo=None)
+
+
 @pytest.mark.parametrize("kwargs,status,detail", [
     ({"channel": "eval", "paused": True, "by": "ops"}, 409, "eval_conversation_read_only"),
     ({"state": "CLOSED", "paused": True, "by": "ops"}, 409, "conversation_closed"),
@@ -1138,6 +1184,60 @@ def test_a_new_address_echoed_in_messages_is_masked(api):
               api.get(f"/api/console/conversations/{cid}/timeline")):
         for secret in ("Shanti", "Hanuman", "411045"):
             assert secret not in r.text, (secret, str(r.url))
+
+
+UNCONFIRMED = [
+    ("Flat 12, Shanti Apartments, Sector 4, near SBI ATM, pincode 560001",
+     ("Shanti", "Apartments", "SBI", "ATM", "560001")),
+    ("House 9, 2nd Cross, Kamaraj Nagar, landmark Hanuman temple, pin 600020",
+     ("Kamaraj", "Hanuman", "temple", "600020", "2nd Cross")),
+]
+
+
+@pytest.mark.parametrize("typed,secrets", UNCONFIRMED)
+def test_an_unconfirmed_typed_address_never_reaches_the_console(api, typed, secrets):
+    """R-05 L2: an address the customer typed but never confirmed (no confirm-back, no op) is not
+    known PII; its building names and landmarks are masked in every console response anyway."""
+    cid, _ = seed()
+    add_msg(cid, "customer", f"Haan ji. My new address is {typed}")
+    add_msg(cid, "customer", typed)  # the last message: the inbox preview too
+    responses = [api.get(f"/api/console/conversations/{cid}/messages"), api.get(f"/api/console/conversations/{cid}"),
+                 api.get(f"/api/console/conversations/{cid}/timeline"), api.get("/api/console/conversations")]
+    for r in responses:
+        assert r.status_code == 200
+        for secret in secrets:
+            assert secret not in r.text, (secret, str(r.url))
+    texts = [m["text"] for m in responses[0].json()["items"]]
+    assert texts == ["Haan ji. [ADDR]", "[ADDR]"]
+
+
+@pytest.mark.parametrize("typed,secrets", UNCONFIRMED)
+def test_a_partial_or_pending_context_address_is_masked_in_agent_text(api, typed, secrets):
+    """R-05 L2: the agent echoing the address still being collected (`ctx["address"]`) or a
+    pending confirm-back payload is masked like a confirmed one."""
+    if "SBI" in typed:
+        line1, landmark = typed.split(", near ")[0], "SBI ATM"
+    else:
+        line1, landmark = typed.split(", landmark ")[0], "Hanuman temple"
+    for ctx in ({"address": {"line1": line1, "landmark": landmark, "pincode": None, "invalid": []}},
+                {"pending": {"action": "address", "payload": {"line1": line1, "landmark": landmark, "pincode": "560001"}}}):
+        cid, _ = seed()
+        with session_scope() as s:
+            c = s.get(Conversation, cid)
+            c.context_json = json.dumps(ctx)
+            s.add(c)
+        add_msg(cid, "agent", f"Got it: {line1}, landmark {landmark}. Please share the 6-digit pincode.")
+        for r in (api.get(f"/api/console/conversations/{cid}/messages"), api.get("/api/console/conversations")):
+            for secret in [x for x in secrets if not x.isdigit()]:
+                assert secret not in r.text, (secret, ctx)
+
+
+def test_customer_messages_without_an_address_cue_are_unchanged(api):
+    cid, _ = seed()
+    for text in ("Kal shaam 5 baje ke baad aana", "Main ghar pe nahi hoon", "I am out of station till Monday"):
+        add_msg(cid, "customer", text)
+    got = [m["text"] for m in api.get(f"/api/console/conversations/{cid}/messages").json()["items"]]
+    assert got == ["Kal shaam 5 baje ke baad aana", "Main ghar pe nahi hoon", "I am out of station till Monday"]
 
 
 def test_the_app_adds_no_compression_middleware():

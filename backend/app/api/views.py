@@ -80,21 +80,53 @@ def parse_json(raw: str | None, default):
     return value if isinstance(value, type(default)) else default
 
 
+# R-05 L2: words that start an address in a customer's message (en / hinglish / hi / ta). From the
+# start of the clause holding the first one, the rest of a customer message is masked: building
+# names, localities and landmarks the customer typed but never confirmed are not known PII.
+_ADDRESS_CUE = re.compile(
+    r"(?<![^\W_])(?:address|addr|pin\s?code|pin|landmark|near|opp|opposite|behind|beside|nagar|colony|sector"
+    r"|apartments?|apts?|society|soc|residency|enclave|building|bldg|tower|block|wing|floor|flat|house"
+    r"|h\.?\s?no|door\s+no|plot|lane|gali|street|st|road|rd|marg|cross|layout|extension|phase"
+    r"|mohalla|chowk|ke\s+paas|ke\s+pass|ke\s+samne|ke\s+saamne|ke\s+peeche)(?![^\W_])"
+    r"|पता|पिनकोड|पिन\s*कोड|के\s*पास|के\s*सामने|के\s*पीछे|नगर|कॉलोनी|मकान|गली|सेक्टर|लैंडमार्क|फ्लैट"
+    r"|முகவரி|பின்கோடு|அருகில்|எதிரில்|பின்புறம்|தெரு|நகர்|வீட்டு\s*எண்|வீடு\s*எண்|லேண்ட்மார்க்",
+    re.IGNORECASE,
+)
+_CLAUSE_BREAK = re.compile(r"[,;:!?\n\u0964]|\.(?=\s|$)")
+ADDRESS_TAIL = "[ADDR]"
+
+
+def mask_address_tail(text: str) -> str:
+    """Everything from the clause that holds the first address cue to the end -> `[ADDR]`.
+    Placeholders already in the text (`[HOUSE_1]`) are never read as cues."""
+    plain = re.sub(r"\[[A-Z]+_\d+\]", lambda m: " " * len(m.group(0)), text)
+    m = _ADDRESS_CUE.search(plain)
+    if m is None:
+        return text
+    start = 0
+    for b in _CLAUSE_BREAK.finditer(plain, 0, m.start()):
+        start = b.end()
+    head = text[:start].rstrip()
+    return f"{head} {ADDRESS_TAIL}" if head else ADDRESS_TAIL
+
+
 class Masker:
     """Masks free text for one conversation: the shipment's known PII (C6.1), plus every address
-    the conversation has confirmed or written (`extra_addresses`), so a new address echoed in a
-    message is masked too."""
+    the conversation has confirmed, written, proposed or is still collecting (`extra_addresses`),
+    so a new address echoed in a message is masked too. Customer text is also masked from its
+    first address cue on (`customer=True`, R-05 L2)."""
 
     def __init__(self, shipment: Shipment | None, extra_addresses: Iterable[Mapping] = ()) -> None:
         self.known = known_pii(shipment)
-        self.extra = [a for a in extra_addresses if a.get("line1") or a.get("landmark")]
+        self.extra = [a for a in extra_addresses
+                      if isinstance(a, Mapping) and (a.get("line1") or a.get("landmark"))]
 
-    def text(self, value: str | None, *, system: bool = False) -> str:
+    def text(self, value: str | None, *, system: bool = False, customer: bool = False) -> str:
         out = self._pass(value or "", self.known, system)
         for a in self.extra:
             out = self._pass(out, {"line1": a.get("line1"), "landmark": a.get("landmark"),
                                    "pincode": a.get("pincode")}, system)
-        return out
+        return mask_address_tail(out) if customer else out
 
     @staticmethod
     def _pass(value: str, known: Mapping, system: bool) -> str:
