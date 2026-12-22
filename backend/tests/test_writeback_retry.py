@@ -742,3 +742,162 @@ def test_n3_a_failing_hook_keeps_the_outcome_and_never_raises(mock_tms, monkeypa
         conv = s.exec(select(Conversation).where(Conversation.id == cid).execution_options(populate_existing=True)).one()
     assert stats["ok"] == 1 and stats["errors"] == 0
     assert conv.outcome == "reattempt" and conv.state == "HANDOFF"
+
+
+# ------------------------------------------------------------------ R-04 N3 follow-up: reconcile runs the hook once per op
+
+def _conv(s, cid):
+    return s.exec(select(Conversation).where(Conversation.id == cid).execution_options(populate_existing=True)).one()
+
+
+def _marking_hook(calls, result=True):
+    """A stand-in for the orchestrator hook that, like the real one, records `retry_applied`."""
+    from app.timeline import add_event
+
+    def hook(session, conv, op):
+        calls.append(op.id)
+        add_event(session, conv.shipment_id, "retry_applied", {"action": op.action, "op_id": op.id, "recorded": result}, conv.id)
+        return result
+
+    return hook
+
+
+def test_resume_success_events_carry_via_retry_and_execute_events_do_not(mock_tms, monkeypatch):
+    srv, http, key, client = _setup(mock_tms)
+    monkeypatch.setattr(outbox, "_retry_success_hook", lambda: None)
+    with session_scope() as s:
+        sh = _shipment(s, client, "COD_NOT_READY")
+        inline = outbox.execute(s, client, sh, "prepaid", {})
+        assert inline.ok
+        sh2 = _shipment(s, client)
+        first = _resumable_reattempt(s, srv, client, sh2, None, monkeypatch)
+        outbox.retry_failed(s, client_for=lambda o, x: client, op_ids=[first.op_id])
+        inline_ev = _events(s, sh.id, "writeback_succeeded")
+        resumed_ev = _events(s, sh2.id, "writeback_succeeded")
+    assert len(inline_ev) == 1 and "via" not in inline_ev[0]
+    assert len(resumed_ev) == 1 and resumed_ev[0]["via"] == "retry"
+    assert outbox._RESUMING.get() is False  # reset after resume
+
+
+def test_n3_hook_after_a_busy_pass_runs_even_when_the_outcome_became_firm(mock_tms, monkeypatch):
+    """Busy on the first pass; the organiser's turn then firmed the outcome (here STOP ->
+    opt_out). The next pass still runs the hook (old selection skipped it: outcome not soft)."""
+    srv, http, key, client = _setup(mock_tms)
+    calls = []
+    monkeypatch.setattr(outbox, "_retry_success_hook", lambda: _marking_hook(calls, result=False))
+    with session_scope() as s:
+        sh = _shipment(s, client)
+        cid = _conversation(s, sh, key=key, outcome="handoff")
+        first = _resumable_reattempt(s, srv, client, sh, cid, monkeypatch)
+        with locks.conversation_lock(cid):
+            stats = outbox.retry_failed(s, client_for=lambda o, x: client, op_ids=[first.op_id])
+            conv = _conv(s, cid)
+            conv.outcome, conv.state = "opt_out", "CLOSED"  # the turn holding the lock commits this
+            s.add(conv)
+            s.commit()
+        assert stats["busy"] == 1 and calls == []
+        outbox.retry_failed(s, client_for=lambda o, x: client, op_ids=[first.op_id])
+        outbox.retry_failed(s, client_for=lambda o, x: client, op_ids=[first.op_id])  # idempotent
+        conv = _conv(s, cid)
+        applied = _events(s, sh.id, "retry_applied")
+    assert calls == [first.op_id]
+    assert conv.outcome == "opt_out"  # never overwritten by the outbox
+    assert len(applied) == 1
+
+
+def test_n3_a_hook_that_raised_is_retried_on_the_next_pass_then_only_once(mock_tms, monkeypatch):
+    srv, http, key, client = _setup(mock_tms)
+    calls, fail = [], [True]
+    good = _marking_hook(calls)
+
+    def hook(session, conv, op):
+        if fail[0]:
+            calls.append(("boom", op.id))
+            raise RuntimeError("boom")
+        return good(session, conv, op)
+
+    monkeypatch.setattr(outbox, "_retry_success_hook", lambda: hook)
+    with session_scope() as s:
+        sh = _shipment(s, client)
+        cid = _conversation(s, sh, key=key, outcome="handoff")
+        first = _resumable_reattempt(s, srv, client, sh, cid, monkeypatch)
+        stats = outbox.retry_failed(s, client_for=lambda o, x: client, op_ids=[first.op_id])
+        assert stats["ok"] == 1 and _conv(s, cid).outcome == "reattempt"  # firm outcome, hook not applied
+        assert _events(s, sh.id, "retry_applied") == []
+        fail[0] = False
+        again = outbox.retry_failed(s, client_for=lambda o, x: client, op_ids=[first.op_id])
+        third = outbox.retry_failed(s, client_for=lambda o, x: client, op_ids=[first.op_id])
+        applied = _events(s, sh.id, "retry_applied")
+    assert calls == [("boom", first.op_id), first.op_id]
+    assert again["reconciled"] == 1 and third["reconciled"] == 0
+    assert len(applied) == 1
+
+
+def test_n3_hook_without_its_own_marker_still_runs_only_once(mock_tms, monkeypatch):
+    """The outbox writes `retry_applied` itself when the hook did not."""
+    srv, http, key, client = _setup(mock_tms)
+    calls = []
+    monkeypatch.setattr(outbox, "_retry_success_hook", lambda: (lambda s_, c, o: calls.append(o.id) or True))
+    with session_scope() as s:
+        sh = _shipment(s, client)
+        cid = _conversation(s, sh, key=key, outcome="handoff")
+        first = _resumable_reattempt(s, srv, client, sh, cid, monkeypatch)
+        for _ in range(3):
+            outbox.retry_failed(s, client_for=lambda o, x: client, op_ids=[first.op_id])
+        applied = _events(s, sh.id, "retry_applied")
+    assert calls == [first.op_id]
+    assert applied == [{"action": "reattempt", "op_id": first.op_id, "recorded": True, "source": "outbox"}]
+
+
+def test_n3_inline_success_never_triggers_the_hook(mock_tms, monkeypatch):
+    """An op the orchestrator itself booked (execute, no resume) is not the retry job's."""
+    srv, http, key, client = _setup(mock_tms)
+    calls = []
+    monkeypatch.setattr(outbox, "_retry_success_hook", lambda: _marking_hook(calls))
+    with session_scope() as s:
+        sh = _shipment(s, client)
+        cid = _conversation(s, sh, key=key, outcome="reattempt")
+        res = outbox.execute(s, client, sh, "reattempt", D1, conversation_id=cid)
+        assert res.ok
+        stats = outbox.retry_failed(s, client_for=lambda o, x: client, op_ids=[res.op_id])
+    assert calls == [] and stats["reconciled"] == 0
+
+
+def test_n3_firm_outcome_branch_is_skipped_without_the_hook(mock_tms, monkeypatch):
+    srv, http, key, client = _setup(mock_tms)
+    monkeypatch.setattr(outbox, "_retry_success_hook", lambda: None)
+    with session_scope() as s:
+        sh = _shipment(s, client)
+        cid = _conversation(s, sh, key=key, outcome="handoff")
+        first = _resumable_reattempt(s, srv, client, sh, cid, monkeypatch)
+        outbox.retry_failed(s, client_for=lambda o, x: client, op_ids=[first.op_id])
+        called = []
+        monkeypatch.setattr(outbox, "update_conversation", lambda *a, **k: called.append(a) or "unchanged")
+        outbox.retry_failed(s, client_for=lambda o, x: client, op_ids=[first.op_id])
+    assert called == []  # outcome firm and no hook: nothing to reconcile
+
+
+def test_n3_reconcile_with_the_real_orchestrator_sets_booked(mock_tms, monkeypatch):
+    """End to end with the real hook: a conversation busy at success time ends RESOLVED with
+    ctx["booked"] after a later pass."""
+    from app.agent import orchestrator as orch
+    if not hasattr(orch, "apply_retry_success"):
+        pytest.skip("orchestrator has no apply_retry_success")
+    srv, http, key, client = _setup(mock_tms)
+    with session_scope() as s:
+        sh = _shipment(s, client)
+        cid = _conversation(s, sh, key=key, outcome="handoff")
+        first = _resumable_reattempt(s, srv, client, sh, cid, monkeypatch)
+        with locks.conversation_lock(cid):
+            assert outbox.retry_failed(s, client_for=lambda o, x: client, op_ids=[first.op_id])["busy"] == 1
+            conv = _conv(s, cid)
+            conv.outcome = "no_reply"
+            s.add(conv)
+            s.commit()
+        outbox.retry_failed(s, client_for=lambda o, x: client, op_ids=[first.op_id])
+        conv = _conv(s, cid)
+        applied = _events(s, sh.id, "retry_applied")
+    ctx = json.loads(conv.context_json or "{}")
+    assert conv.state == "RESOLVED" and conv.outcome == "reattempt"
+    assert ctx.get("booked") == {"date": D1["date"], "slot": D1["slot"]}
+    assert len(applied) == 1

@@ -62,6 +62,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Callable
@@ -102,6 +103,12 @@ ACTION_OUTCOME = {"reattempt": "reattempt", "address": "address_update", "prepai
 NOT_SENT = "not_sent: "
 # Shipment-lock wait for cancel_unsent (it runs inside a customer turn).
 CANCEL_LOCK_TIMEOUT_S = 2.0
+# Set while resume() runs (the retry job): `_finish` then adds `"via": "retry"` to the ok event, so
+# reconcile can tell the retry job's successes from the orchestrator's own (R-04 N3 follow-up).
+_RESUMING: ContextVar[bool] = ContextVar("outbox_resuming", default=False)
+VIA_RETRY = '"via": "retry"'  # how json.dumps renders that detail key (add_event's default separators)
+# Event marking that apply_retry_success ran for an op (written by the hook, or by the outbox if not).
+RETRY_APPLIED = "retry_applied"
 
 
 @dataclass
@@ -535,6 +542,8 @@ def _finish(session: Session, shipment: Shipment, op: WritebackOp, action: str, 
     detail = {"action": action, "payload": payload, "idempotency_key": key, "attempts": op.attempts, "error": result.error, **(extra or {})}
     if result.replayed:
         detail["replayed"] = True
+    if result.ok and _RESUMING.get():
+        detail["via"] = "retry"
     if result.status in ("failed", "unconfirmed"):
         detail["landed"] = result.landed or "unknown"
     add_event(session, shipment.id, f"writeback_{result.status}", detail, conversation_id)
@@ -625,6 +634,15 @@ def resume(session: Session, client: TmsClient, op: WritebackOp, *, now: datetim
     shipment = session.get(Shipment, op.shipment_id)
     if shipment is None:
         return WritebackResult("failed", op_id, error="the op's shipment no longer exists", landed="unknown")
+    token = _RESUMING.set(True)
+    try:
+        return _resume(session, client, op, shipment, op_id, action, key, payload, now, deadline, lock_timeout)
+    finally:
+        _RESUMING.reset(token)
+
+
+def _resume(session: Session, client: TmsClient, op: WritebackOp, shipment: Shipment, op_id: int, action: str, key: str,
+            payload: dict, now: datetime, deadline: Deadline, lock_timeout: float | None) -> WritebackResult:
     try:
         session.commit()
         wait = deadline.remaining() if lock_timeout is None else lock_timeout
@@ -804,8 +822,10 @@ def retry_failed(session: Session, *, now: datetime | None = None,
     stats = {"selected": 0, "ok": 0, "failed": 0, "gave_up": 0, "busy": 0, "skipped": 0, "errors": 0, "reconciled": 0}
     ops = due_ops(session, now, limit or cfg.retry_batch, op_ids)
     stats["selected"] = len(ops)
+    handled: set[int] = set()  # the hook already had its turn for these in this pass
     for op in ops:
         op_id = op.id
+        handled.add(op_id)
         try:
             stats[_retry_one(session, op, now, client_for, cfg)] += 1
         except Exception as e:  # noqa: BLE001
@@ -816,7 +836,7 @@ def retry_failed(session: Session, *, now: datetime | None = None,
                 pass
             log.error("retry error op=%s error_id=%s %s", op_id, new_error_id(), describe(e))
     try:
-        stats["reconciled"] = reconcile_conversations(session, now, op_ids=op_ids)
+        stats["reconciled"] = reconcile_conversations(session, now, op_ids=op_ids, exclude=handled)
     except Exception as e:  # noqa: BLE001
         stats["errors"] += 1
         try:
@@ -919,6 +939,11 @@ def _apply_hook(session: Session, conversation_id: str, op_id: int) -> bool:
         if conv is None or op is None:
             return False
         applied = bool(hook(session, conv, op))
+        session.flush()
+        if not _retry_applied(session, conversation_id, op_id):
+            # The idempotent marker reconcile relies on; the real hook writes it itself.
+            add_event(session, op.shipment_id, RETRY_APPLIED,
+                      {"action": op.action, "op_id": op_id, "recorded": applied, "source": "outbox"}, conversation_id)
         session.commit()
         return applied
     except Exception as e:  # noqa: BLE001  the booking stands; only the conversation update failed
@@ -930,18 +955,79 @@ def _apply_hook(session: Session, conversation_id: str, op_id: int) -> bool:
         return False
 
 
-def reconcile_conversations(session: Session, now: datetime, *, op_ids: list[int] | None = None, window_h: float = 24.0) -> int:
-    """`ok` ops (updated within `window_h`) whose conversation outcome is still null, `handoff`
-    or `no_reply`: set the outcome (C1.2 retry-job rule). Busy conversations wait for the next pass."""
+def _retry_applied(session: Session, conversation_id: str, op_id: int) -> bool:
+    """True when a `retry_applied` event for this op exists in the conversation."""
+    rows = session.exec(select(TimelineEvent.detail_json).where(
+        TimelineEvent.conversation_id == conversation_id, TimelineEvent.type == RETRY_APPLIED)).all()
+    for raw in rows:
+        try:
+            if json.loads(raw or "{}").get("op_id") == op_id:
+                return True
+        except (TypeError, ValueError, AttributeError):
+            continue
+    return False
+
+
+def _unapplied_retry_ops(session: Session, since: datetime, op_ids: list[int] | None, limit: int,
+                         skip: set[int]) -> list[tuple[int, str]]:
+    """`ok` ops the retry job resolved (their ok event has `via: retry`) since `since`, with a
+    conversation, for which `apply_retry_success` never ran (no `retry_applied` event for the op),
+    whatever the conversation's outcome now is."""
+    events = session.exec(select(TimelineEvent.conversation_id, TimelineEvent.detail_json).where(
+        TimelineEvent.type.in_(["writeback_succeeded", "writeback_verified"]),  # type: ignore[attr-defined]
+        TimelineEvent.created_at >= since,
+        TimelineEvent.conversation_id.is_not(None),  # type: ignore[union-attr]
+        TimelineEvent.detail_json.contains(VIA_RETRY),  # type: ignore[attr-defined]
+    ).order_by(TimelineEvent.id)).all()
+    out: list[tuple[int, str]] = []
+    for cid, raw in events:
+        try:
+            detail = json.loads(raw or "{}")
+        except (TypeError, ValueError):
+            continue
+        if detail.get("via") != "retry" or not detail.get("idempotency_key"):
+            continue
+        op = session.exec(select(WritebackOp).where(WritebackOp.idempotency_key == detail["idempotency_key"])).first()
+        if op is None or op.id in skip or op.status not in DONE or op.conversation_id != cid:
+            continue
+        if op_ids is not None and op.id not in op_ids:
+            continue
+        if _retry_applied(session, cid, op.id):
+            continue
+        skip.add(op.id)
+        out.append((op.id, cid))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def reconcile_conversations(session: Session, now: datetime, *, op_ids: list[int] | None = None, window_h: float = 24.0,
+                            exclude: set[int] | None = None) -> int:
+    """C1.2 retry-job rule, for conversations the retry job could not update at success time.
+
+    1. `ok` ops (updated within `window_h`) whose conversation outcome is still null, `handoff` or
+       `no_reply`: set the outcome, then run the hook (both in `update_conversation`).
+    2. When `apply_retry_success` exists (R-04 N3 follow-up): ops the retry job resolved (`via:
+       retry` on their ok event) whose conversation has no `retry_applied` event for the op, i.e.
+       the hook never ran (busy and the outcome became firm meanwhile, or the hook raised). Only
+       the hook runs (the outcome is not soft, so `update_conversation` leaves it). The marker
+       makes this idempotent: once the hook has run for an op it is never selected again.
+    `exclude`: op ids the retry job handled earlier in this pass (branch 2 waits a pass for them,
+    so a raising hook is not retried twice in a row). Busy conversations wait for the next pass. Returns the count `update_conversation` reported
+    as "updated"."""
     since = now - timedelta(hours=window_h)
+    limit = get_settings().retry_batch
     q = (select(WritebackOp.id, WritebackOp.conversation_id)
          .join(Conversation, Conversation.id == WritebackOp.conversation_id)  # type: ignore[arg-type]
          .where(WritebackOp.status.in_(list(DONE)), WritebackOp.updated_at >= since,  # type: ignore[attr-defined]
                 or_(Conversation.outcome.is_(None), Conversation.outcome.in_(["handoff", "no_reply"]))))  # type: ignore[union-attr]
     if op_ids is not None:
         q = q.where(WritebackOp.id.in_(op_ids))  # type: ignore[union-attr]
+    todo = list(session.exec(q.limit(limit)).all())
+    if _retry_success_hook() is not None:
+        todo += _unapplied_retry_ops(session, since, op_ids, limit, {op_id for op_id, _ in todo} | set(exclude or ()))
     done = 0
-    for op_id, cid in session.exec(q.limit(get_settings().retry_batch)).all():
+    for op_id, cid in todo:
         if update_conversation(session, cid, op_id, now) == "updated":
             done += 1
     return done
