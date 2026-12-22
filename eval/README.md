@@ -31,6 +31,7 @@ can never touch Neon.
 | `--progress`, `--verbose` | One line per case. Show the client's retry warnings (hidden by default; chaos makes many). |
 | `--data FILE` | Cases file. Default the gold set; `eval/adversarial.jsonl` is the I-01 variation set. |
 | `--all-failures` | List every failure (default: the first 25). |
+| `--llm-fake unclear\|hostile` | C-08: switch the extraction-only LLM fallback on against a scripted in-process model (`eval/llm_fakes.py`, no network, dummy key). `unclear` always answers "unclear" (results must equal the LLM-off run); `hostile` rotates the worst answers a model could give (Sunday / out-of-window dates, refuse, not-ordered, off-schema intents such as `confirm_yes` or `stop`, extra keys, broken JSON, 429, 500, timeout). The safety thresholds must still pass. Prints the request count and `LLMCall` rows by result. Works in both modes. |
 
 Exit codes: **0** when every threshold passes, **1** when one fails, **2** for a usage error (unknown action or case,
 an orchestrator that can't be loaded, hooks mode before B-04).

@@ -45,6 +45,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--progress", action="store_true", help="print one line per case")
     p.add_argument("--verbose", action="store_true", help="show app/httpx warnings (retries under chaos)")
     p.add_argument("--all-failures", action="store_true", help="list every failure (default: the first 25)")
+    p.add_argument("--llm-fake", choices=("unclear", "hostile"), default=None,
+                   help="C-08: switch the LLM fallback on against a scripted in-process model (no network); "
+                        "see eval/llm_fakes.py")
     return p.parse_args(argv)
 
 
@@ -57,6 +60,11 @@ def main(argv: list[str] | None = None) -> int:
         # Under chaos the client logs every retried 5xx; keep the report readable.
         for name in ("app", "agent", "tms", "writeback", "poller", "httpx", "apscheduler"):
             logging.getLogger(name).setLevel(logging.ERROR)
+    llm_stats = None
+    if args.llm_fake:
+        from eval import llm_fakes  # after prepare_env: it imports app modules
+
+        llm_stats = llm_fakes.install(args.llm_fake)
     try:
         cases = replay.load_cases(args.data, actions=_csv(args.actions), cases=_csv(args.cases), limit=args.limit)
     except ValueError as e:
@@ -84,7 +92,13 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args.mode == "orchestrator":
         report.config["orchestrator"] = args.orchestrator or replay.DEFAULT_ORCHESTRATOR
+    if llm_stats is not None:
+        report.config["llm_fake"] = args.llm_fake
     print(replay.format_report(report, max_failures=None if args.all_failures else 25))
+    if llm_stats is not None:
+        from eval import llm_fakes
+
+        print(f"LLM fake '{args.llm_fake}': {llm_stats.requests} requests; LLMCall rows by result: {llm_fakes.summary()}")
     if not args.no_save:
         print(f"Results: {replay.save(report, args.out)}")
     if args.ci:

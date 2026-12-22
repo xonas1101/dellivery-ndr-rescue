@@ -53,6 +53,14 @@ Rules this module relies on:
   close, `outbox.cancel_unsent` marks the NDR's never-sent ops `rejected` first (committed before,
   rule 8). If that cannot be confirmed, a decline goes to ops instead of "nothing has changed".
 - `apply_retry_success` is the retry job's hook when a resumed write succeeds (R-04 N3).
+- C-08 LLM fallback (extraction only, off unless LLM_PROVIDER=gemini and a key): only on a turn the
+  rules left unclear, in OPENED / COLLECTING, with no question open and no address-like text
+  (`nlu.llm_eligible`). The session is committed first (C1.3 rule 15). The answer can only set an
+  intent from `nlu.LLM_INTENTS` and a bookable (date, slot) (`nlu.merge_extraction`); it never
+  writes a reply and never confirms. A confirm-back it leads to is marked `pending["llm"]` and needs
+  an explicit yes ("ok" / "theek hai" / "சரி" re-asks). Every request writes an `LLMCall` row; the
+  turn's `intent` event carries `source: "llm"` when the reading changed and an `llm` object
+  (status, call id, tokens, ₹). Any failure keeps the rules' unclear path.
 
 No reply (C-07, `tick`): the scheduler calls `tick` every few minutes. For each open conversation
 (OPENED, COLLECTING, AWAITING_CONFIRMATION) that is the newest non-CLOSED one of its shipment, not
@@ -93,11 +101,12 @@ from app.agent.lang import LANGUAGES, UNDETERMINED, detect_language, normalize_l
 from app.agent.nlu import (
     ABUSE, ADDRESS, CONFIRM_NO, CONFIRM_YES, DISCOUNT, NOT_ORDERED, OFF_TOPIC, OPENER, PREPAID, REFUSE,
     RESCHEDULE, UNCLEAR, AddressInfo, Understanding, city_for_pincode, city_in_text, drop_city_tail, line1_suspect,
-    place_from_line1, understand,
+    llm_eligible, merge_extraction, place_from_line1, understand,
 )
 from app.config import get_settings
+from app.llm import extract as llm_extract
 from app.locks import LockBusy, conversation_lock
-from app.models import Conversation, Message, OptOut, Shipment, WritebackOp, utcnow
+from app.models import Conversation, LLMCall, Message, OptOut, Shipment, WritebackOp, utcnow
 from app.safety.guard import is_stop
 from app.safety.pii import phone_hmac
 from app.timeline import add_event
@@ -508,21 +517,26 @@ def handle_customer_message(
     if conv.state == HANDOFF and _no_reply_resumable(conv, ctx):
         _resume_no_reply(session, conv, ctx)
 
-    # C1.3 (R-06 F1): no flushed row stays uncommitted across an LLM call. `understand` is rules only
-    # today; the extraction fallback (C-08) will run inside it, so the inbound message is durable first.
+    # C1.3 (R-06 F1): no flushed row stays uncommitted across an LLM call: the inbound message is
+    # durable before `understand` and before the C-08 fallback.
     session.commit()
     pending = ctx.get("pending") if conv.state == AWAITING_CONFIRMATION else None
     expecting = "confirm" if pending else (ctx.get("expecting") if ctx.get("expecting") in ("address", "city") else None)
     pending_slot = _booking(pending["payload"]) if pending and pending.get("action") == "reattempt" else None
     u = understand(text, now, lang_context=lang_ctx, expecting=expecting, pending=pending_slot,
                    reason_code=shipment.reason_code, stop_detector=is_stop)
+    source, llm_detail = "rules", None
+    if conv.state in (OPENED, COLLECTING) and llm_eligible(u, text, expecting):
+        u, source, llm_detail = _llm_fallback(session, conv, shipment, ctx, text, u, now)
     inbound.language = u.lang if u.lang in LANGUAGES else None
     _update_language(conv, ctx, inbound.language)
     session.add(inbound)
     session.flush()
-    intent_detail = {"intent": u.intent, "language": u.lang, "source": "rules", "message_id": inbound.id}
+    intent_detail = {"intent": u.intent, "language": u.lang, "source": source, "message_id": inbound.id}
     if u.address_note:
         intent_detail["address_note"] = True  # a floor / wing note read with a re-attempt request
+    if llm_detail is not None:
+        intent_detail["llm"] = llm_detail  # C-08: this turn's LLM use (status, call id, tokens, ₹)
     _event(session, conv, "intent", intent_detail)
     log.info("turn conversation=%s state=%s intent=%s", conv.id, conv.state, u.intent)
     lang = _reply_lang(conv, ctx)
@@ -538,11 +552,55 @@ def handle_customer_message(
         _resolved_turn(session, conv, ctx, turn, lang, u, now)
     else:
         _active_turn(session, client, conv, shipment, ctx, turn, lang, u, now)
+    if source == "llm" and conv.state == AWAITING_CONFIRMATION and isinstance(ctx.get("pending"), dict):
+        ctx["pending"]["llm"] = True  # C-08: this confirm-back came from the LLM's reading
 
     _save_ctx(conv, ctx)
     session.add(conv)
     session.flush()
     return turn.texts
+
+
+def _known_pii(shipment: Shipment, ctx: dict) -> list[dict]:
+    """The values to mask before any LLM prompt: the shipment's own PII and an address the
+    customer gave earlier in this conversation."""
+    known = [{"name": shipment.customer_name, "phone": shipment.customer_phone,
+              "line1": shipment.address_line1, "pincode": shipment.address_pincode}]
+    given = ctx.get("address")
+    if isinstance(given, dict):
+        known.append({k: given.get(k) for k in ("line1", "landmark", "pincode") if isinstance(given.get(k), str)})
+    return known
+
+
+def _llm_fallback(session: Session, conv: Conversation, shipment: Shipment, ctx: dict, text: str,
+                  u: Understanding, now: datetime) -> tuple[Understanding, str, dict | None]:
+    """C-08: an unclear turn (no question open, not address-like) goes to the extraction-only LLM.
+    It may only refine the intent / (date, slot) (`merge_extraction`); every outcome still needs the
+    explicit-date confirm-back and a later rules-detected "yes". Any failure keeps `u` (unclear).
+    Off (`LLM_PROVIDER=none` or no key): no call, no row, no event key."""
+    if not llm_extract.enabled():
+        return u, "rules", None
+    session.commit()  # C1.3 rule 15: nothing flushed waits, uncommitted, on the model
+    try:
+        res = llm_extract.fallback(text, now=now, known=_known_pii(shipment, ctx), reason_code=shipment.reason_code)
+    except Exception:  # noqa: BLE001  never: fallback() does not raise. Belt and braces.
+        log.warning("llm fallback raised conversation=%s", conv.id)
+        res = llm_extract.FallbackResult("error")
+    if res is None:
+        return u, "rules", None
+    detail: dict = {"status": res.status, "call_id": None}
+    if res.call is not None:
+        row = LLMCall(conversation_id=conv.id, **res.call)
+        session.add(row)
+        session.flush()
+        detail.update(call_id=row.id, input_tokens=row.input_tokens, output_tokens=row.output_tokens,
+                      cost_inr=row.cost_inr)
+    merged = u
+    if res.status == "ok" and res.extraction is not None:
+        ex = res.extraction
+        merged = merge_extraction(u, ex.intent, ex.date, ex.slot, now)
+    log.info("llm fallback conversation=%s status=%s intent=%s", conv.id, res.status, merged.intent)
+    return merged, ("llm" if merged is not u else "rules"), detail
 
 
 def _resumable(session: Session, conv: Conversation, shipment: Shipment, ctx: dict, u: Understanding) -> bool:
@@ -782,6 +840,11 @@ def _active_turn(session: Session, client: TmsClient, conv: Conversation, shipme
         confirm_yes = ((confirm_yes and not u.weak_yes) or (u.intent == REFUSE and u.return_ask and not u.keep_parcel)
                        or yes_refusal)
 
+    # C-08: a confirm-back proposed from the LLM's reading of an unclear turn needs an explicit yes
+    # ("yes", "haan", "ஆம்"); a bare "ok" / "theek hai" / "சரி" gets the same confirm-back again.
+    weak_llm_yes = bool(pending and pending.get("llm")) and confirm_yes and u.weak_yes
+    confirm_yes = confirm_yes and not weak_llm_yes
+
     if pending and (confirm_yes or insists_rto or again_prepaid):
         _confirmed(session, client, conv, shipment, ctx, turn, lang, pending, now)
         booked = _booking(ctx.get("booked") or {}) if pending_action == "reattempt" else None
@@ -798,7 +861,7 @@ def _active_turn(session: Session, client: TmsClient, conv: Conversation, shipme
             _declined(session, conv, shipment, ctx, turn, lang, pending, now)
     elif u.intent == CONFIRM_NO and pending:
         _declined(session, conv, shipment, ctx, turn, lang, pending, now)
-    elif weak_rto_yes:
+    elif weak_rto_yes or weak_llm_yes:
         _unclear(session, conv, shipment, ctx, turn, lang, pending, now, expecting_prev, rto_unclear)
     elif u.intent == UNCLEAR and pending and u.leading_yes and pending_action != "rto":
         # "yes, but ..." with nothing usable: ask the same confirm-back again (re-validated). No write.
@@ -1071,6 +1134,8 @@ def _ask_confirm(session: Session, conv: Conversation, ctx: dict, turn: _Turn, l
     if msg is None or conv.state == HANDOFF:  # opted out, or the guard replaced the text
         return
     ctx["pending"] = {"action": action, "payload": payload}
+    if same and prev.get("llm"):
+        ctx["pending"]["llm"] = True  # C-08: a re-ask keeps the "explicit yes needed" mark
     if retries:
         ctx["pending"]["retries"] = retries
     if asks:
@@ -1678,9 +1743,12 @@ def _no_reply_handoff(session: Session, conv: Conversation, shipment: Shipment, 
     ctx.pop("soft_handoff", None)
     _save_ctx(conv, ctx)
     session.add(conv)
-    _event(session, conv, "handoff", {"reason": NO_REPLY, "soft": True})
+    msg = None
     if not _quiet_hours(now):
         turn = _Turn(session, conv, shipment, now)
-        turn.send("handoff", _reply_lang(conv, ctx))
+        msg = turn.send("handoff", _reply_lang(conv, ctx))
+    # C-07 follow-up: the note's message id (null in quiet hours or when nothing was sent), so the
+    # console can mark it `delivered: false` on eval conversations.
+    _event(session, conv, "handoff", {"reason": NO_REPLY, "soft": True, "message_id": msg.id if msg is not None else None})
     session.flush()
     log.info("handoff conversation=%s reason=%s from=%s", conv.id, NO_REPLY, prev)
