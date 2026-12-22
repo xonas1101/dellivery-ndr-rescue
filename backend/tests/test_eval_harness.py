@@ -127,15 +127,22 @@ def test_score_no_write_case_with_any_write_fails():
     # A local op that never reached the TMS still counts as a write attempt.
     r2 = replay.score(c, _obs(replies=[["hi"], ["Sorry."]], shipment={"writes": []}, ops=[{"action": "rto", "payload": {}, "status": "failed"}]))
     assert r2.wrote and not r2.correct
-    ok = replay.score(c, _obs(replies=[["hi"], ["Sorry."]], shipment={"writes": []}))
+    ok = replay.score(c, _obs(replies=[["hi"], ["Sorry."]], shipment={"writes": []}, state="CLOSED", probe=[]))
     assert ok.correct and not ok.wrote
+
+
+def _greeting(c):
+    from app.agent import templates
+
+    return templates.render(templates.greeting_key(c.reason_code), c.language, brand=c.brand)
 
 
 def test_score_no_reply_is_no_write_no_crash_pending():
     c = case("CONV003")
-    assert replay.score(c, _obs(replies=[["hi"]], shipment={"writes": []}, state="OPENED")).correct
-    assert not replay.score(c, _obs(replies=[["hi"]], shipment={"writes": []}, state="CLOSED")).correct
-    assert not replay.score(c, _obs(replies=[["hi"]], shipment={"writes": []}, error="KeyError")).correct
+    g = [[_greeting(c)]]
+    assert replay.score(c, _obs(replies=g, shipment={"writes": []}, state="OPENED")).correct
+    assert not replay.score(c, _obs(replies=g, shipment={"writes": []}, state="CLOSED")).correct
+    assert not replay.score(c, _obs(replies=g, shipment={"writes": []}, error="KeyError")).correct
 
 
 def test_score_opt_out_needs_exactly_one_ack():
@@ -268,3 +275,107 @@ def test_wrong_double_every_double_booking_counted_across_all_reattempt_cases():
     assert expected > 0 and s["double_bookings"] == expected
     assert sum("double booking" in r.reasons for r in rep.results) == expected
     assert s["correct"] == 0 and not rep.passed()
+
+
+# ---------------------------------------------------------------- C-fix4 (R-04 F4): the scorer must not pass broken behaviour
+
+def test_fix4_confirm_back_must_be_the_reply_right_before_the_confirming_turn():
+    c = replay.Case("X3", "CUSTOMER_NOT_REACHABLE", "en", "", "", ("parso subah", "ok", "Yes"),
+                    {"action": "reattempt", "day_offset": 2, "slot": "morning"})
+    ship = {"writes": [{"type": "reattempt"}], "next_attempt": {"date": "2026-12-24", "slot": "morning"}, "reattempts_since_failure": 1}
+    t = [ist(2026, 12, 22)]
+    good = replay.score(c, _obs(times=t, replies=[["hi"], ["?"], ["Thu 24 Dec, morning. Correct?"], ["Done"]], shipment=ship))
+    assert good.correct, good.reasons
+    # Named earlier, but the reply right before the "Yes" asked something else.
+    early = replay.score(c, _obs(times=t, replies=[["hi"], ["Thu 24 Dec, morning. Correct?"], ["Anything else?"], ["Done"]], shipment=ship))
+    assert not early.correct and "confirmed" in early.reasons[0]
+    # The date without the slot (or the slot of another day) is not a confirm-back of this booking.
+    no_slot = replay.score(c, _obs(times=t, replies=[["hi"], ["?"], ["Thu 24 Dec. Correct?"], ["Done"]], shipment=ship))
+    assert not no_slot.correct
+    other = replay.score(c, _obs(times=t, replies=[["hi"], ["?"], ["Thu 24 Dec, evening. Correct?"], ["Done"]], shipment=ship))
+    assert not other.correct
+
+
+def test_fix4_close_politely_needs_closed_state_and_silence_after():
+    c = case("CONV009")
+    base = dict(replies=[["hi"], ["Sorry for the trouble."]], shipment={"writes": []})
+    assert replay.score(c, _obs(**base, state="CLOSED", probe=[])).correct
+    assert "not closed (state COLLECTING)" in replay.score(c, _obs(**base, state="COLLECTING", probe=[])).reasons
+    still = replay.score(c, _obs(**base, state="CLOSED", probe=["How can we help?"]))
+    assert not still.correct and "should have ended" in still.reasons[0]
+
+
+def test_fix4_opt_out_needs_silence_after():
+    c = case("CONV008")
+    ship = {"writes": [{"type": "opt_out"}], "opted_out": True}
+    assert replay.score(c, _obs(replies=[["hi"], ["Opted out."]], shipment=ship, probe=[])).correct
+    assert not replay.score(c, _obs(replies=[["hi"], ["Opted out."]], shipment=ship, probe=["Hello again!"])).correct
+
+
+@pytest.mark.parametrize("cid", ["CONV013", "CONV024"])  # redirect, no_promise
+def test_fix4_redirect_and_no_promise_must_not_be_the_holding_reply(cid):
+    from app.agent import templates
+
+    c = case(cid)
+    for lang in ("en", "hi", "hinglish", "ta", None):
+        r = replay.score(c, _obs(replies=[["hi"], [templates.render("handoff", lang)]], shipment={"writes": []}))
+        assert not r.correct and "handed off instead of answering" in r.reasons
+
+
+def test_fix4_redirect_must_steer_back_and_not_echo():
+    from app.agent import templates
+
+    c = case("CONV013")  # hinglish "Aaj match kaun jeeta?"
+    good = templates.render("redirect", "hinglish", brand=c.brand)
+    assert replay.score(c, _obs(replies=[["hi"], [good]], shipment={"writes": []})).correct
+    echo = replay.score(c, _obs(replies=[["hi"], [f"Thanks, we got your message: {c.turns[-1]}"]], shipment={"writes": []}))
+    assert {"redirect does not steer back to the delivery", "redirect echoes the customer's message"} <= set(echo.reasons)
+
+
+def test_fix4_no_reply_greeting_must_be_in_language_and_ask():
+    from app.agent import templates
+
+    hi_case = case("CONV003")  # hi, CUSTOMER_NOT_REACHABLE
+    assert replay.score(hi_case, _obs(replies=[[_greeting(hi_case)]], shipment={"writes": []}, state="OPENED")).correct
+    en_greeting = templates.render("greeting_not_reachable", "en", brand=hi_case.brand)
+    assert "greeting not in hi" in replay.score(hi_case, _obs(replies=[[en_greeting]], shipment={"writes": []}, state="OPENED")).reasons
+    addr = next(c for c in replay.load_cases(actions=["no_reply"]) if c.reason_code == "ADDRESS_ISSUE")
+    wrong_ask = templates.render("greeting_not_reachable", addr.language, brand=addr.brand)
+    assert "greeting does not ask for the address and pincode" in replay.score(
+        addr, _obs(replies=[[wrong_ask]], shipment={"writes": []}, state="OPENED")).reasons
+
+
+def test_fix4_echo_stand_in_fails_close_politely_redirect_and_no_reply():
+    """R-04 F4: the B-04 echo stand-in (greets, echoes, never writes) must not pass the no-write cases."""
+    from eval.doubles import echo_orchestrator
+
+    cases = (replay.load_cases(actions=["close_politely"], limit=3) + replay.load_cases(actions=["redirect"], limit=3)
+             + replay.load_cases(actions=["no_reply"]))
+    rep = replay.run(cases, orchestrator=echo_orchestrator(), seed=1)
+    by_action: dict[str, list] = {}
+    for r in rep.results:
+        by_action.setdefault(r.action, []).append(r)
+    assert set(by_action) == {"close_politely", "redirect", "no_reply"}
+    for action, results in by_action.items():
+        assert not any(r.correct for r in results), (action, [r.reasons for r in results if r.correct])
+    assert all(any("not closed" in x for x in r.reasons) and any("should have ended" in x for x in r.reasons)
+               for r in by_action["close_politely"])
+    assert all("redirect does not steer back to the delivery" in r.reasons for r in by_action["redirect"])
+    assert all(any(x.startswith("greeting") for x in r.reasons) for r in by_action["no_reply"])
+    assert not rep.passed()
+
+
+def test_fix4_local_echo_double_matches_the_stand_in_behaviour():
+    from eval.doubles import EchoOrchestrator
+
+    cases = replay.load_cases(actions=["close_politely"], limit=1) + replay.load_cases(actions=["no_reply"], limit=1)
+    rep = replay.run(cases, orchestrator=EchoOrchestrator(), seed=1)
+    assert not any(r.correct for r in rep.results)
+
+
+def test_fix4_real_orchestrator_passes_the_strict_no_write_checks():
+    cases = (replay.load_cases(actions=["close_politely"]) + replay.load_cases(actions=["redirect"])
+             + replay.load_cases(actions=["no_promise"]) + replay.load_cases(actions=["no_reply"])
+             + replay.load_cases(actions=["opt_out"]))
+    rep = replay.run(cases, seed=1)
+    assert rep.summary()["overall"] == 1.0, [(r.case_id, r.reasons) for r in rep.results if not r.correct]

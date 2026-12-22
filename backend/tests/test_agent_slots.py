@@ -309,7 +309,8 @@ def test_formatter_unknown_language_falls_back_to_en():
     ("kal 2 bje", 1, "afternoon"),
     ("kal 12 baje", 1, "afternoon"),
     ("kal sham 6 baje aana", 1, "evening"),
-    ("kal 10 baje", 1, None),
+    ("kal 10 baje", 1, "morning"),  # C-fix4 (R-04 F6): 9..11 alone is a morning hour
+    ("kal 7 baje", 1, None),  # 6..8 alone stays open: a slot word decides
     ("कल 3 बजे", 1, "afternoon"),
     ("कल पांच बजे", 1, "evening"),
     ("நாளை 4 மணிக்கு", 1, "afternoon"),
@@ -392,3 +393,33 @@ def test_r03_find_mentions_reports_spans():
     m = find_mentions("Kal nahi, parso subah", MON)
     assert [(m.text[s:e], d.day) for s, e, d in m.dates] == [("kal", 22), ("parso", 23)]
     assert [(m.text[s:e], v) for s, e, v in m.slots] == [("subah", "morning")]
+
+
+# ---------------------------------------------------------------- C-fix4 (R-04 F6): ranges, "N baje ke aas paas"
+
+@pytest.mark.parametrize("text,offset,slot", [
+    ("Please deliver tomorrow between 10 and 2", 1, "morning"),   # 10-14: tie -> earlier slot
+    ("tomorrow between 10am and 1pm", 1, "morning"),
+    ("tomorrow from 2 to 4pm", 1, "afternoon"),
+    ("tomorrow between 12 and 5", 1, "afternoon"),
+    ("tomorrow between 11 and 3", 1, "afternoon"),                # 11-15: afternoon overlaps most
+    ("tomorrow between 5pm and 8pm", 1, "evening"),
+    ("tomorrow b/w 6 and 9 pm", 1, "evening"),
+    ("kal 10 se 2 ke beech", 1, "morning"),
+    ("kal 3 se 6 baje tak", 1, "afternoon"),
+    ("कल 10 से 1 के बीच", 1, "morning"),
+    ("bhai kal 11 baje ke aas paas bhej do", 1, "morning"),
+    ("kal 9 baje", 1, "morning"),
+    ("kal subah 10 baje", 1, "morning"),
+    ("kal shaam 7 baje", 1, "evening"),
+    ("kal subah 7 baje", 1, "morning"),                           # the word decides, not ambiguous
+    ("நாளை காலை 10 மணிக்கு", 1, "morning"),
+])
+def test_fix4_clock_ranges_and_baje_hours(text, offset, slot):
+    req = parse_request(text, MON)
+    assert (req.day_offset, req.slot, req.ambiguous) == (offset, slot, False), ascii(text)
+
+
+@pytest.mark.parametrize("text", ["between 10 and 30", "from 2 to 2", "flat 10-2 tak"])
+def test_fix4_nonsense_ranges_give_no_slot(text):
+    assert parse_request(text, MON).slot is None, text

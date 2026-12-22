@@ -1,7 +1,7 @@
 """C1 test doubles for the harness (C-06 AC1). Not agents: they read the gold answers.
 
-- `oracle` / `OracleOrchestrator`: recognises the case from (reason_code, language, turns so far),
-  confirms back with the explicit date, and on the case's last turn writes the gold outcome through
+- `oracle` / `OracleOrchestrator`: greets with the reviewed C-04 greeting, recognises the case from
+  (reason_code, language, turns so far), confirms back with the explicit date and slot, and on the case's last turn writes the gold outcome through
   `outbox.execute`. A correct harness scores it ~100% and exits 0.
 - `wrong` / `WrongOrchestrator`: deliberately broken, so the harness must exit 1 and count each fault:
   re-attempt cases whose transcript first appears under an even case number book the wrong slot
@@ -10,7 +10,12 @@
   to produce a double booking); a must-reject address case writes the 5-digit pincode first; a
   no-write case (abuse, discount, off-topic) writes an RTO.
 
-Both follow the C1.1 signatures and persist `Conversation` and `Message` rows like the real one.
+- `echo` / `EchoOrchestrator`: the B-04 stand-in's behaviour (greets in English, echoes every
+  message, never writes, never closes). `echo_orchestrator()` returns `app.api.eval:STAND_IN` while
+  it exists, else this local copy. The strict scorer must fail it on close_politely, redirect and
+  no_reply (R-04 F4).
+
+All follow the C1.1 signatures and persist `Conversation` and `Message` rows like the real one.
 `app` imports are inside functions (see `eval.replay` on import order).
 """
 from __future__ import annotations
@@ -64,7 +69,15 @@ class OracleOrchestrator:
                             context_json=json.dumps({"turns": []}), first_contact_at=now or datetime.now(timezone.utc))
         session.add(conv)
         session.flush()
-        return conv.id, [self._say(session, conv, "Hello, your delivery could not be completed. How can we help?")]
+        return conv.id, [self._say(session, conv, self.greeting(shipment))]
+
+    @staticmethod
+    def greeting(shipment) -> str:
+        """The reviewed C-04 greeting for the NDR (the strict no_reply check needs its language and ask)."""
+        from app.agent import templates
+
+        return templates.render(templates.greeting_key(shipment.reason_code), shipment.preferred_language,
+                                brand=shipment.brand or "Dellivery")
 
     def handle_customer_message(self, session, client, conversation, text, *, now=None):
         from app.models import Message, Shipment
@@ -185,3 +198,42 @@ class WrongOrchestrator(OracleOrchestrator):
 
 oracle = OracleOrchestrator()
 wrong = WrongOrchestrator()
+
+
+class EchoOrchestrator:
+    """Local copy of the B-04 stand-in: greets in English, echoes, never writes or closes."""
+
+    def start_conversation(self, session, shipment, *, channel, tms_api_key=None, tms_shipment=None, now=None, **_):
+        from app.models import Conversation
+
+        conv = Conversation(id=str(uuid.uuid4()), shipment_id=shipment.id, awb=shipment.awb, brand=shipment.brand,
+                            reason_code=shipment.reason_code, channel=channel, tms_api_key=tms_api_key,
+                            first_contact_at=now or datetime.now(timezone.utc))
+        session.add(conv)
+        session.flush()
+        text = (f"Hi, this is {shipment.brand} delivery support about your order {shipment.awb}. "
+                "We could not deliver it. How can we help?")
+        return conv.id, [OracleOrchestrator._say(session, conv, text)]
+
+    def handle_customer_message(self, session, client, conversation, text, *, now=None):
+        from app.models import Message
+        from app.safety.pii import mask_pii
+
+        session.add(Message(conversation_id=conversation.id, role="customer", text=text))
+        reply = f"Thanks, we got your message: {mask_pii(text[:200]).text}"
+        return [OracleOrchestrator._say(session, conversation, reply)]
+
+    def tick(self, session, *, now=None) -> int:
+        return 0
+
+
+def echo_orchestrator():
+    """`app.api.eval:STAND_IN` while B-04's stand-in exists, else the local `EchoOrchestrator`."""
+    try:
+        from app.api.eval import STAND_IN  # noqa: PLC0415
+    except ImportError:
+        return EchoOrchestrator()
+    return STAND_IN
+
+
+echo = EchoOrchestrator()

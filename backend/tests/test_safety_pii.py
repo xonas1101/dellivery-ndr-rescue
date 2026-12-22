@@ -260,3 +260,34 @@ def test_phone_hmac_normalises_and_scopes_by_tenant():
 def test_mask_log_text():
     assert mask_log_text("call 9167021521 pin 400013 x@y.com") == "call [PHONE] pin [NUM] [EMAIL]"
     assert mask_log_text("status 500 after 3 tries") == "status 500 after 3 tries"
+
+
+# ---------------------------------------------------------------- C-fix4 (R-04 F8): ids stay readable in logs
+
+@pytest.mark.parametrize("ident", [
+    "conversation=12345678-1234-4234-8234-987654321098",   # all-digit groups
+    "conversation=9f1c2d3e-4b5a-4c6d-8e7f-001122334455",
+    "tenant=123456789012", "tenant=98765abcdef0", "tenant=9876543210ab", "tenant: a1b2c3d4e5f6",
+])
+def test_fix4_log_mask_keeps_uuids_and_tenant_fingerprints(ident):
+    line = f"turn {ident} state=COLLECTING"
+    assert mask_log_text(line) == line
+
+
+def test_fix4_log_mask_still_masks_pii_around_ids():
+    line = ("tenant=123456789012 conversation=12345678-1234-4234-8234-987654321098 phone 9876543210 "
+            "pin 560038 mail a@b.co ref 1234567")
+    assert mask_log_text(line) == ("tenant=123456789012 conversation=12345678-1234-4234-8234-987654321098 "
+                                   "phone [PHONE] pin [NUM] mail [EMAIL] ref [NUM]")
+
+
+def test_fix4_log_mask_does_not_exempt_digits_merely_near_the_word_tenant():
+    assert mask_log_text("tenant 9876543210") == "tenant [PHONE]"
+    assert mask_log_text("not-a-uuid 12345-678") == "not-a-uuid [NUM]-678"
+
+
+def test_fix4_log_filter_keeps_ids_in_args():
+    rec = logging.LogRecord("agent", logging.INFO, __file__, 1, "turn conversation=%s tenant=%s phone=%s",
+                            ("12345678-1234-4234-8234-987654321098", "123456789012", "9876543210"), None)
+    PiiLogFilter().filter(rec)
+    assert rec.getMessage() == "turn conversation=12345678-1234-4234-8234-987654321098 tenant=123456789012 phone=[PHONE]"

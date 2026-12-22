@@ -25,6 +25,7 @@ SAMPLE = {
     "landmark": "SBI ATM",
     "city": "Bengaluru",
     "ops_contact": "ops desk 080-0000-0000",
+    "options": [(date(2026, 12, 22), "afternoon"), (date(2026, 12, 22), "evening")],
 }
 
 
