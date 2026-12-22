@@ -1,4 +1,4 @@
-// Development fixtures in the exact CONTRACTS v2.2 C6 shapes (inbox item, detail, messages,
+// Development fixtures in the exact CONTRACTS v2.3 C6 shapes (inbox item, detail, messages,
 // timeline). They feed the mock client (design page, tests, `?mock=1`). Verbatim contract
 // examples live in ../api/fixtures.ts; these are richer, for a queue that reads like a real one.
 //
@@ -64,6 +64,8 @@ interface Draft {
     first_contact_at: string | null;
     resolved_at: string | null;
     initials?: string;
+    /** An OptOut row exists for (tenant, AWB) without the conversation being closed. */
+    opted_out?: boolean;
   };
   shipment: {
     courier_remark: string | null;
@@ -125,8 +127,17 @@ function slaOf(attemptedAt: string, first: string | null, resolved: string | nul
   };
 }
 
+/** C6.5 v2.3 `delivered` rule (no tick-created eval messages in the mock). */
+export function deliveredFor(role: MessageRole, channel: Channel, demo: boolean): boolean {
+  if (role === "customer") return true;
+  if (role === "system") return false;
+  if (channel === "eval") return role === "agent";
+  return demo;
+}
+
 function build(d: Draft): MockRecord {
   const s = d.summary;
+  const demo = d.events.some(([, type, detail]) => type === "ndr_received" && detail.source === "demo");
   const messages: Message[] = d.thread.map(([ago, role, text, language, author]) => ({
     id: ++msgSeq,
     role,
@@ -134,6 +145,7 @@ function build(d: Draft): MockRecord {
     language,
     created_at: at(ago),
     author: author ?? null,
+    delivered: deliveredFor(role, s.channel, demo),
   }));
   const timeline: TimelineItem[] = d.events.map(([ago, type, detail]) => {
     const resolved = { ...detail };
@@ -211,7 +223,7 @@ function build(d: Draft): MockRecord {
     agent_paused: s.agent_paused,
     taken_over_by: s.taken_over_by,
     needs_human: s.state === "HANDOFF" && !s.agent_paused,
-    opted_out: s.outcome === "opt_out",
+    opted_out: s.opted_out ?? s.outcome === "opt_out",
     customer_initials: s.initials ?? "C. K.",
     cod_amount: s.cod_amount,
     cod_and_rto_cost_at_risk_inr: unresolved ? (s.cod_amount ?? 0) + RTO_COST_INR : 0,
@@ -416,6 +428,7 @@ const hinglishTakeover = build({
 });
 
 // 4. English: address issue, the customer sent a 5-digit pincode; the agent asked again.
+// Demo-sourced (C8 marker), so its agent and ops messages are `delivered: true`.
 const englishAddress = build({
   summary: {
     id: "e4a81b72-6c09-4d5e-a3f8-9b2c7d1e6f04",
@@ -449,7 +462,7 @@ const englishAddress = build({
     [14, "agent", "That pincode has 5 digits. Please send the full 6-digit pincode.", "en"],
   ],
   events: [
-    [41, "ndr_received", ndr("ADDRESS_ISSUE", "House number missing")],
+    [41, "ndr_received", ndr("ADDRESS_ISSUE", "House number missing", 1, "demo")],
     [38, "conversation_started", started("en")],
     [14, "intent", { intent: "address", language: "en", source: "rules", message_id: "#1" }],
     [14, "pincode_checked", { valid: false, serviceable: null, error: null }],
@@ -567,6 +580,9 @@ const hindiOpened = build({
     created_at: at(99),
     first_contact_at: at(99),
     resolved_at: null,
+    // An OptOut row exists for this (tenant, AWB), e.g. from an earlier conversation on the
+    // same shipment: an ops send here is refused with 409 `opted_out` (C6.5 step 4).
+    opted_out: true,
   },
   shipment: { courier_remark: "Address locked", attempt_no: 1, payment_mode: "COD", city: "Kanpur", pincode_masked: "2080••", tms_status: "NDR", next_attempt: null },
   thread: [[99, "agent", G_NOT_REACHABLE.hi("Kesar Home"), "hi"]],

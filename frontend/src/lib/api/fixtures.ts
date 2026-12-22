@@ -1,4 +1,4 @@
-// Verbatim examples from docs/CONTRACTS.md v2.2 (F-02 AC3). Each constant names its source.
+// Verbatim examples from docs/CONTRACTS.md v2.3 (F-02 AC3, F-03). Each constant names its source.
 // Do not edit these to suit the UI: if the contract changes, copy the new example here.
 
 import type {
@@ -123,9 +123,9 @@ export const C6_4_DETAIL: ConversationDetail = {
 /** C6.5 GET "Response 200". */
 export const C6_5_MESSAGES: MessagesPage = {
   items: [
-    { id: 118, role: "agent", text: "Namaste! Aapka UrbanKurta order deliver nahi ho paya. Kab deliver karein?", language: "hinglish", created_at: "2026-12-23T04:15:01Z", author: null },
-    { id: 119, role: "customer", text: "kal subah", language: "hinglish", created_at: "2026-12-23T04:19:40Z", author: null },
-    { id: 120, role: "ops", text: "Hamari team aapka message dekh rahi hai.", language: null, created_at: "2026-12-23T04:25:00Z", author: "ops" },
+    { id: 118, role: "agent", text: "Namaste! Aapka UrbanKurta order deliver nahi ho paya. Kab deliver karein?", language: "hinglish", created_at: "2026-12-23T04:15:01Z", author: null, delivered: true },
+    { id: 119, role: "customer", text: "kal subah", language: "hinglish", created_at: "2026-12-23T04:19:40Z", author: null, delivered: true },
+    { id: 120, role: "ops", text: "Hamari team aapka message dekh rahi hai.", language: null, created_at: "2026-12-23T04:25:00Z", author: "ops", delivered: true },
   ],
   next_after_id: null,
   cursor: "m120-e340",
@@ -133,7 +133,7 @@ export const C6_5_MESSAGES: MessagesPage = {
 
 /** C6.5 POST "Response 201". */
 export const C6_5_SEND: OpsSendResponse = {
-  message: { id: 120, role: "ops", text: "Hamari team aapka message dekh rahi hai.", language: null, created_at: "2026-12-23T04:25:00Z", author: "ops" },
+  message: { id: 120, role: "ops", text: "Hamari team aapka message dekh rahi hai.", language: null, created_at: "2026-12-23T04:25:00Z", author: "ops", delivered: true },
   delivered: true,
   warnings: [],
 };
@@ -189,12 +189,12 @@ export const C6_8_METRICS: MetricsResponse = {
 
 /** C7.1 example frame (text/event-stream). */
 export const C7_1_FRAME =
-  'id: m121-e340\nevent: message\ndata: {"id": 121, "conversation_id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b", "role": "customer", "text": "haan sahi hai", "language": "hinglish", "created_at": "2026-12-23T04:26:00Z", "author": null}\n\n';
+  'id: m121-e340\nevent: message\ndata: {"id": 121, "conversation_id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b", "role": "customer", "text": "haan sahi hai", "language": "hinglish", "created_at": "2026-12-23T04:26:00Z", "author": null, "delivered": true}\n\n';
 
 /** C7.2 "Response 200". */
 export const C7_2_CHANGES: ChangesResponse = {
   items: [
-    { event: "message", id: "m121-e340", data: { id: 121, conversation_id: "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b", role: "customer", text: "haan sahi hai", language: "hinglish", created_at: "2026-12-23T04:26:00Z", author: null } },
+    { event: "message", id: "m121-e340", data: { id: 121, conversation_id: "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b", role: "customer", text: "haan sahi hai", language: "hinglish", created_at: "2026-12-23T04:26:00Z", author: null, delivered: true } },
   ],
   cursor: "m121-e340",
   more: false,
@@ -202,3 +202,17 @@ export const C7_2_CHANGES: ChangesResponse = {
 
 /** C6.2 example error body. */
 export const C6_2_PROMISE_BLOCKED = { detail: "promise_blocked", reasons: ["discount"] };
+
+/** C6.2 error bodies for the F-03 flows (shape per the C6.2 table; `detail` plus listed extras). */
+export const C6_2_ERRORS = {
+  eval_read_only: { status: 409, body: { detail: "eval_conversation_read_only" } },
+  closed: { status: 409, body: { detail: "conversation_closed" } },
+  opted_out: { status: 409, body: { detail: "opted_out" } },
+  not_taken_over: { status: 409, body: { detail: "not_taken_over" } },
+  taken_over_by_other: { status: 409, body: { detail: "taken_over_by_other", taken_over_by: "Fatima K." } },
+  invalid_request: { status: 422, body: { detail: "invalid_request" } },
+  promise_blocked: { status: 422, body: C6_2_PROMISE_BLOCKED },
+  internal_error: { status: 500, body: { detail: "internal_error", error_id: "9f3c2a1b7e4d" } },
+  busy: { status: 503, body: { detail: "conversation_busy" }, headers: { "Retry-After": "5" } },
+  csrf: { status: 403, body: { detail: "csrf_rejected" } },
+} as const;

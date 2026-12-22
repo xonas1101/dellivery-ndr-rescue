@@ -1,4 +1,4 @@
-// Shared vocabulary and payload shapes, copied from docs/CONTRACTS.md v2.2.
+// Shared vocabulary and payload shapes, copied from docs/CONTRACTS.md v2.3.
 // - C3.2: Conversation.state, Conversation.outcome, Conversation.language, channel
 // - C3.3: Message.role
 // - C3.4: WritebackOp.status and write-back actions
@@ -235,6 +235,11 @@ export interface Message {
   language: Language | null;
   created_at: string;
   author: string | null;
+  /**
+   * C6.5 v2.3: whether the message reached the other side. `customer` always true, `system`
+   * always false; `agent`/`ops` true only on a demo conversation (or eval agent replies).
+   */
+  delivered: boolean;
 }
 
 export interface MessagesPage {

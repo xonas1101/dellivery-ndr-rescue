@@ -1,8 +1,9 @@
-import type { ButtonHTMLAttributes } from "react";
+import type { ComponentPropsWithRef } from "react";
 
 type Variant = "primary" | "secondary" | "quiet" | "danger" | "ops";
 
-export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+// React 19: `ref` is a plain prop on function components, so it passes through `rest`.
+export interface ButtonProps extends ComponentPropsWithRef<"button"> {
   variant?: Variant;
   size?: "sm" | "md";
 }

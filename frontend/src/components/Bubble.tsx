@@ -1,3 +1,4 @@
+import { undeliveredNote } from "@/lib/desk";
 import { formatTimeIST, langTag } from "@/lib/format";
 import type { Message } from "@/lib/types";
 import { MaskedText } from "./MaskedText";
@@ -28,15 +29,27 @@ export function Bubble({ message, highlighted = false }: { message: Message; hig
     );
   }
   const who = role === "ops" && message.author ? `Desk: ${message.author}` : WHO[role];
+  const undelivered = undeliveredNote(message);
   return (
-    <li className={`bubble bubble--${role} ${highlighted ? "is-highlighted" : ""}`} id={`m-${message.id}`} tabIndex={-1}>
+    <li
+      className={`bubble bubble--${role} ${highlighted ? "is-highlighted" : ""} ${undelivered ? "is-undelivered" : ""}`}
+      id={`m-${message.id}`}
+      tabIndex={-1}
+    >
       <span className="bubble__who">{who}</span>
       <p className="bubble__text" lang={langTag(message.language)}>
         <MaskedText text={message.text} />
       </p>
-      <time className="bubble__time" dateTime={message.created_at}>
-        {formatTimeIST(message.created_at)}
-      </time>
+      <span className="bubble__meta">
+        {undelivered ? (
+          <span className="bubble__undelivered" title={undelivered}>
+            Not delivered<span className="sr-only">. {undelivered}</span>
+          </span>
+        ) : null}
+        <time className="bubble__time" dateTime={message.created_at}>
+          {formatTimeIST(message.created_at)}
+        </time>
+      </span>
     </li>
   );
 }

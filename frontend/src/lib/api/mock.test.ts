@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { MOCK_CONVERSATIONS, MOCK_NOW } from "../mock/data";
 import { LANGUAGES, MESSAGE_ROLES, OUTCOMES, STATES, TIMELINE_CATEGORIES, TIMELINE_EVENT_TYPES, type TimelineEventType } from "../types";
 import { ApiError } from "./client";
-import { C6_3_INBOX, C6_4_DETAIL } from "./fixtures";
+import { C6_3_INBOX, C6_4_DETAIL, C6_5_SEND } from "./fixtures";
 import { MockConsoleApi, slaDue, sortInbox, toItem } from "./mock";
 import { consoleHref, resolveMode } from "./index";
 
@@ -131,8 +131,7 @@ describe("MockConsoleApi (C6.3 semantics)", () => {
     const d = await api.getConversation(MOCK_CONVERSATIONS[0]!.detail.id);
     expect(d.awb).toBe("DLVSA6B30715");
   });
-  it("is read-only and has no stream", async () => {
-    await expect(api.takeover()).rejects.toBeInstanceOf(ApiError);
+  it("has no stream and a frozen clock", async () => {
     expect(api.streamUrl()).toBeNull();
     expect(api.now()).toBe(MOCK_NOW);
   });
@@ -153,5 +152,90 @@ describe("client selection", () => {
     expect(consoleHref("6f1c", "http")).toBe("/console/?c=6f1c");
     expect(consoleHref("6f1c", "mock")).toBe("/console/?c=6f1c&mock=1");
     expect(consoleHref(null, "http")).toBe("/console/");
+  });
+});
+
+describe("mock simulates takeover, send and hand-back (C6.5, C6.7)", () => {
+  const byAwb = (awb: string) => MOCK_CONVERSATIONS.find((r) => r.detail.awb === awb)!.detail;
+  const english = byAwb("DLVSA9A13358"); // COLLECTING, demo-sourced
+  const optedOut = byAwb("DLVSA8B77125");
+  const fatima = MOCK_CONVERSATIONS.find((r) => r.detail.taken_over_by === "Fatima K.")!.detail;
+  const evalConv = MOCK_CONVERSATIONS.find((r) => r.detail.channel === "eval")!.detail;
+  const closed = MOCK_CONVERSATIONS.find((r) => r.detail.state === "CLOSED")!.detail;
+
+  it("takeover → send → hand-back walks the full flow and writes the C3.5 events", async () => {
+    const m = new MockConsoleApi();
+    await expect(m.sendOpsMessage(english.id, "hi")).rejects.toMatchObject({ status: 409, code: "not_taken_over" });
+    expect(await m.takeover(english.id)).toEqual({ id: english.id, state: "COLLECTING", agent_paused: true, taken_over_by: "ops", needs_human: false });
+    expect((await m.takeover(english.id)).taken_over_by).toBe("ops"); // idempotent
+    const sent = await m.sendOpsMessage(english.id, "  Please share the full pincode.  ");
+    expect(sent).toMatchObject({ delivered: true, warnings: [], message: { role: "ops", author: "ops", text: "Please share the full pincode.", delivered: true } });
+    expect((await m.getMessages(english.id)).items.at(-1)!.id).toBe(sent.message.id);
+    const back = await m.handBack(english.id);
+    expect(back).toMatchObject({ agent_paused: false, taken_over_by: null });
+    const types = (await m.getTimeline(english.id)).items.map((e) => e.type);
+    expect(types.slice(-4)).toEqual(["takeover", "ops_message", "hand_back", "hand_back_applied"]);
+    await expect(m.handBack(english.id)).rejects.toMatchObject({ code: "not_taken_over" });
+  });
+  it("writes stay on the instance; the shared sample data is untouched", async () => {
+    const m = new MockConsoleApi();
+    await m.takeover(english.id);
+    expect(english.agent_paused).toBe(false);
+    expect((await new MockConsoleApi().getConversation(english.id)).agent_paused).toBe(false);
+  });
+  it("refuses with the contract errors: eval, closed, someone else's, opted out", async () => {
+    const m = new MockConsoleApi();
+    await expect(m.takeover(evalConv.id)).rejects.toMatchObject({ status: 409, code: "eval_conversation_read_only" });
+    await expect(m.takeover(closed.id)).rejects.toMatchObject({ status: 409, code: "conversation_closed" });
+    await expect(m.takeover(fatima.id)).rejects.toMatchObject({ status: 409, code: "taken_over_by_other", extras: { taken_over_by: "Fatima K." } });
+    await expect(m.sendOpsMessage(fatima.id, "hi")).rejects.toMatchObject({ code: "taken_over_by_other" });
+    await m.takeover(optedOut.id);
+    await expect(m.sendOpsMessage(optedOut.id, "hi")).rejects.toMatchObject({ status: 409, code: "opted_out" });
+    expect((await m.getMessages(optedOut.id)).items).toHaveLength(1); // nothing stored
+  });
+  it("blocks promises with 422 reasons and a guard_blocked event, storing no message", async () => {
+    const m = new MockConsoleApi();
+    await m.takeover(english.id);
+    const before = (await m.getMessages(english.id)).items.length;
+    await expect(m.sendOpsMessage(english.id, "We can give a 10% discount")).rejects.toMatchObject({ status: 422, code: "promise_blocked", extras: { reasons: ["discount", "percent_off"] } });
+    expect((await m.getMessages(english.id)).items).toHaveLength(before);
+    expect((await m.getTimeline(english.id)).items.at(-1)).toMatchObject({ type: "guard_blocked", detail: { source: "ops", by: "ops" } });
+  });
+  it("warns on a booking claim without a confirmed op; a negated claim does not warn", async () => {
+    const m = new MockConsoleApi();
+    await m.takeover(english.id);
+    expect((await m.sendOpsMessage(english.id, "Your delivery is booked for tomorrow")).warnings).toEqual(["booking_claim_without_confirmed_op"]);
+    expect((await m.sendOpsMessage(english.id, "It is not confirmed yet")).warnings).toEqual([]);
+  });
+  it("non-demo web conversations store ops messages as delivered: false", async () => {
+    const m = new MockConsoleApi();
+    const hindi = byAwb("DLVSA4B21907");
+    await m.takeover(hindi.id);
+    const r = await m.sendOpsMessage(hindi.id, "Namaste");
+    expect(r.delivered).toBe(false);
+    expect(r.message.delivered).toBe(false);
+  });
+  it("failNext injects one error (busy, rollback) and then behaves normally", async () => {
+    const m = new MockConsoleApi();
+    m.failNext(new ApiError("busy", 503, "conversation_busy", {}, 5));
+    await expect(m.takeover(english.id)).rejects.toMatchObject({ code: "conversation_busy", retryAfter: 5 });
+    expect((await m.takeover(english.id)).agent_paused).toBe(true);
+  });
+  it("mock messages and the send response carry exactly the C6.5 v2.3 keys", async () => {
+    const want = Object.keys(C6_5_SEND.message).sort();
+    for (const r of MOCK_CONVERSATIONS) for (const msg of r.messages) expect(Object.keys(msg).sort()).toEqual(want);
+    const m = new MockConsoleApi();
+    await m.takeover(english.id);
+    const r = await m.sendOpsMessage(english.id, "ok");
+    expect(Object.keys(r).sort()).toEqual(Object.keys(C6_5_SEND).sort());
+    expect(Object.keys(r.message).sort()).toEqual(want);
+  });
+  it("messages carry the v2.3 delivered rule", () => {
+    for (const r of MOCK_CONVERSATIONS)
+      for (const msg of r.messages) {
+        if (msg.role === "customer") expect(msg.delivered).toBe(true);
+        if (msg.role === "system") expect(msg.delivered).toBe(false);
+      }
+    expect(MOCK_CONVERSATIONS.find((r) => r.detail.awb === "DLVSA9A13358")!.messages.find((x) => x.role === "agent")!.delivered).toBe(true);
   });
 });
