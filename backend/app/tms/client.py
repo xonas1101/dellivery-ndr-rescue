@@ -10,6 +10,12 @@
 - Writes always carry an Idempotency-Key, and the same key is reused on every
   retry, so a write whose response was lost is deduplicated by the TMS.
 - Logs use path templates only (no pincode, AWB, key or body).
+- D10 (CONTRACTS C2.3): every call runs inside a `Deadline`. Limiter waits, attempts,
+  backoff and Retry-After waits never pass it; each attempt's httpx timeout is capped by
+  the time left; running out raises TmsError(deadline_exceeded=True). Writes keep
+  READBACK_RESERVE_S for the caller's read-back.
+- `get_client(key)` caches one client per key fingerprint (its own limiter);
+  `set_client_builder` is the test seam.
 """
 from __future__ import annotations
 
@@ -45,6 +51,7 @@ class TmsError(Exception):
         retryable: bool = False,
         attempts: int = 0,
         uncertain: bool = False,
+        deadline_exceeded: bool = False,
     ):
         super().__init__(message)
         self.status = status
@@ -52,6 +59,7 @@ class TmsError(Exception):
         self.retryable = retryable
         self.attempts = attempts  # HTTP attempts made in this call
         self.uncertain = uncertain  # an earlier attempt in this call was lost (network error, 408 or 5xx)
+        self.deadline_exceeded = deadline_exceeded  # stopped because the call's Deadline ran out (D10)
         err = adapter.parse_error(self.body)
         self.code = err["code"]
         self.tms_message = err["message"]
@@ -70,6 +78,34 @@ class TmsResponse:
         return adapter.is_replay(self.headers)
 
 
+class Deadline:
+    """A point in time `seconds` from now on the monotonic clock (D10, CONTRACTS C2.3)."""
+
+    def __init__(self, seconds: float, clock: Callable[[], float] = time.monotonic):
+        self.seconds = float(seconds)
+        self.clock = clock
+        self.at = clock() + self.seconds
+
+    def remaining(self) -> float:
+        return max(0.0, self.at - self.clock())
+
+    @property
+    def expired(self) -> bool:
+        return self.remaining() <= 0.0
+
+
+def _deadline_error(message: str, *, attempts: int = 0, uncertain: bool = False, last: TmsError | None = None) -> TmsError:
+    return TmsError(
+        message,
+        status=last.status if last else None,
+        body=last.body if last else None,
+        retryable=True,
+        attempts=attempts,
+        uncertain=uncertain,
+        deadline_exceeded=True,
+    )
+
+
 class RateLimiter:
     """Never more than `max_calls` in any `per_s` window."""
 
@@ -81,8 +117,11 @@ class RateLimiter:
         self.calls: deque[float] = deque()
         self.lock = threading.Lock()
 
-    def acquire(self) -> float:
-        """Blocks until a call is allowed. Returns seconds waited."""
+    def acquire(self, timeout: float | None = None) -> float:
+        """Blocks until a call is allowed. Returns seconds waited.
+
+        With `timeout`, a slot that will not free up within it raises
+        TmsError(deadline_exceeded=True) at once, without waiting and without a request."""
         waited = 0.0
         while True:
             with self.lock:
@@ -93,6 +132,8 @@ class RateLimiter:
                     self.calls.append(now)
                     return waited
                 wait = self.per_s - (now - self.calls[0]) + 0.01
+            if timeout is not None and waited + wait > timeout:
+                raise _deadline_error("rate-limit wait exceeds deadline")
             self.sleep(wait)
             waited += wait
 
@@ -143,7 +184,27 @@ class TmsClient:
         cap = min(self.max_backoff_s, self.base_backoff_s * (2 ** attempt))
         return random.uniform(0, cap)
 
-    def send(self, method: str, path: str, *, params: dict | None = None, json: dict | None = None, idempotency_key: str | None = None) -> TmsResponse:
+    def send(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict | None = None,
+        json: dict | None = None,
+        idempotency_key: str | None = None,
+        deadline: Deadline | None = None,
+        attempt_timeout_s: float | None = None,
+        reserve_s: float = 0.0,
+    ) -> TmsResponse:
+        """One logical call, with retries, inside `deadline` (default: TMS_READ_DEADLINE_S).
+
+        Attempts, limiter waits, backoff and Retry-After waits all stop `reserve_s` before the
+        deadline; each attempt's httpx timeout is min(attempt cap, time left). When time runs
+        out the call raises TmsError(deadline_exceeded=True) instead of waiting past it."""
+        s = get_settings()
+        if deadline is None:
+            deadline = Deadline(s.tms_read_deadline_s)
+        cap = attempt_timeout_s if attempt_timeout_s is not None else s.tms_timeout_s
         headers = adapter.auth_headers(self.api_key)
         if idempotency_key:
             headers[adapter.IDEMPOTENCY_HEADER] = idempotency_key
@@ -151,17 +212,45 @@ class TmsClient:
         last_err: TmsError | None = None
         uncertain = False  # set once an attempt is lost: the TMS may have acted on it
         attempts = 0
+
+        def out_of_time() -> TmsError:
+            log.warning("tms %s %s deadline exceeded after %d attempts", method, route, attempts)
+            return _deadline_error(f"deadline exceeded after {attempts} attempts", attempts=attempts, uncertain=uncertain, last=last_err)
+
+        def wait_or_stop(seconds: float) -> None:
+            # Never sleep past the time left: a wait that would reach it ends the call now.
+            if seconds >= deadline.remaining() - reserve_s:
+                raise out_of_time()
+            self.stats["retries"] += 1
+            self.sleep(seconds)
+
         for attempt in range(self.max_retries + 1):
-            self.limiter.acquire()
+            avail = deadline.remaining() - reserve_s
+            if avail <= 0:
+                raise out_of_time()
+            try:
+                self.limiter.acquire(timeout=avail)
+            except TmsError as e:
+                if not e.deadline_exceeded:
+                    raise
+                raise out_of_time() from None
+            r = min(cap, deadline.remaining() - reserve_s)
+            if r <= 0:
+                raise out_of_time()
+            timeout = httpx.Timeout(connect=min(2.0, r), read=r, write=r, pool=r)
             self.stats["requests"] += 1
             attempts += 1
             try:
-                resp = self.http.request(method, path, params=params, json=json, headers=headers)
+                # build_request + send: the per-attempt timeout travels on the request itself.
+                req = self.http.build_request(method, path, params=params, json=json, headers=headers, timeout=timeout)
+                resp = self.http.send(req)
             except httpx.RequestError as e:  # timeouts, transport, decoding, redirects: outcome unknown
                 last_err = TmsError(f"network error: {type(e).__name__}", retryable=True, attempts=attempts, uncertain=True)
                 log.warning("tms %s %s network error %s attempt=%d", method, route, type(e).__name__, attempt)
                 uncertain = True
             else:
+                if resp.status_code in (401, 403):
+                    _evict(self)  # a key the TMS rejects is not kept in the client cache (C2.2)
                 if 300 <= resp.status_code < 400:
                     # Not a TMS answer we understand, and the write may have happened: never success.
                     log.error("tms %s %s unexpected redirect %d", method, route, resp.status_code)
@@ -183,27 +272,28 @@ class TmsClient:
                     retry_after = _retry_after(resp)
                     log.warning("tms %s %s 429 retry_after=%.1fs", method, route, retry_after)
                     if attempt < self.max_retries:
-                        self.stats["retries"] += 1
-                        self.sleep(retry_after)
+                        wait_or_stop(retry_after)
                     continue
                 uncertain = True
                 log.warning("tms %s %s -> %d attempt=%d", method, route, resp.status_code, attempt)
             if attempt < self.max_retries:
-                self.stats["retries"] += 1
-                self.sleep(self._backoff(attempt))
+                wait_or_stop(self._backoff(attempt))
         assert last_err is not None
         log.warning("tms %s %s gave up after %d attempts status=%s code=%s", method, route, attempts, last_err.status, last_err.code)
         raise last_err
 
-    def request(self, method: str, path: str, *, params: dict | None = None, json: dict | None = None, idempotency_key: str | None = None) -> dict:
-        return self.send(method, path, params=params, json=json, idempotency_key=idempotency_key).body
+    def request(self, method: str, path: str, *, params: dict | None = None, json: dict | None = None, idempotency_key: str | None = None,
+                deadline: Deadline | None = None) -> dict:
+        return self.send(method, path, params=params, json=json, idempotency_key=idempotency_key, deadline=deadline).body
 
     # ------------------------------------------------------------ reads
 
-    def get_ndr_page(self, page: int = 1, per_page: int = adapter.PAGE_SIZE, status: str | None = "open") -> dict[str, Any]:
+    # Every read takes `deadline` (CONTRACTS C2.3); None means Deadline(TMS_READ_DEADLINE_S) for that call.
+
+    def get_ndr_page(self, page: int = 1, per_page: int = adapter.PAGE_SIZE, status: str | None = "open", deadline: Deadline | None = None) -> dict[str, Any]:
         """One page of the feed: {"items", "page", "per_page", "total", "next_page"}."""
         path, params = adapter.ndr_page(page, per_page, status)
-        body = self.request("GET", path, params=params)
+        body = self.request("GET", path, params=params, deadline=deadline)
         items, _ = _parsed(adapter.parse_ndr_page, body)
         return {"items": items, **adapter.page_meta(body)}
 
@@ -211,7 +301,7 @@ class TmsClient:
         page: int | None = start_page
         seen = 0
         while page is not None:
-            got = self.get_ndr_page(page, per_page, status)
+            got = self.get_ndr_page(page, per_page, status)  # each page gets its own read deadline
             yield got["items"]
             seen += 1
             if max_pages is not None and seen >= max_pages:
@@ -222,30 +312,38 @@ class TmsClient:
         for items in self.iter_ndr_pages(**kwargs):
             yield from items
 
-    def get_shipment(self, awb: str) -> dict:
-        return _parsed(adapter.check_shipment, self.request("GET", adapter.shipment_path(awb)), awb)
+    def get_shipment(self, awb: str, deadline: Deadline | None = None) -> dict:
+        return _parsed(adapter.check_shipment, self.request("GET", adapter.shipment_path(awb), deadline=deadline), awb)
 
-    def get_ndr(self, awb: str) -> dict:
+    def get_ndr(self, awb: str, deadline: Deadline | None = None) -> dict:
         """The NDR for one AWB in a single request (`?awb=`). The item carries `status` open|closed."""
         path, params = adapter.ndr_by_awb(awb)
-        item = _parsed(adapter.parse_ndr_by_awb, self.request("GET", path, params=params), awb)
+        item = _parsed(adapter.parse_ndr_by_awb, self.request("GET", path, params=params, deadline=deadline), awb)
         if item is None:
             raise TmsError("NDR not found", status=404, retryable=False, attempts=1)
         return item
 
-    def get_pincode(self, pincode: str) -> dict:
+    def get_pincode(self, pincode: str, deadline: Deadline | None = None) -> dict:
         """{"pincode", "valid", "serviceable"}."""
-        return _parsed(adapter.parse_pincode, self.request("GET", adapter.pincode_path(pincode)))
+        return _parsed(adapter.parse_pincode, self.request("GET", adapter.pincode_path(pincode), deadline=deadline))
 
-    def pincode_serviceable(self, pincode: str) -> bool:
-        return _parsed(adapter.parse_serviceable, self.request("GET", adapter.pincode_path(pincode)))
+    def pincode_serviceable(self, pincode: str, deadline: Deadline | None = None) -> bool:
+        return _parsed(adapter.parse_serviceable, self.request("GET", adapter.pincode_path(pincode), deadline=deadline))
 
     # ------------------------------------------------------------ writes
     # Shipment writes are called only by app.writeback.outbox.execute.
 
-    def write(self, action: str, awb: str, payload: dict, idempotency_key: str) -> TmsResponse:
+    def write(self, action: str, awb: str, payload: dict, idempotency_key: str, deadline: Deadline | None = None) -> TmsResponse:
+        """The D10 write loop (C2.3): attempts of at most TMS_WRITE_ATTEMPT_TIMEOUT_S, none started
+        once less than READBACK_RESERVE_S remains, so the caller can always read back."""
+        s = get_settings()
         method, path, body = adapter.write_request(action, awb, payload)
-        return self.send(method, path, json=body, idempotency_key=idempotency_key)
+        return self.send(
+            method, path, json=body, idempotency_key=idempotency_key,
+            deadline=deadline or Deadline(s.write_deadline_s),
+            attempt_timeout_s=s.tms_write_attempt_timeout_s,
+            reserve_s=s.readback_reserve_s,
+        )
 
     def create_sandbox_ndr(self, reason_code: str, language: str, customer_name: str) -> dict:
         """Sandbox only (tests, harness, live smoke): a fresh NDR. One key per call, reused on retries."""
@@ -276,3 +374,50 @@ def _retry_after(resp: httpx.Response) -> float:
         return max(0.5, min(float(v), 65.0)) if v else 2.0
     except ValueError:
         return 2.0
+
+
+# ---------------------------------------------------------------- client factory (CONTRACTS C2.2)
+
+_CLIENTS: dict[str, TmsClient] = {}
+_CLIENTS_LOCK = threading.Lock()
+
+
+def _default_builder(api_key: str) -> TmsClient:
+    return TmsClient(api_key)
+
+
+_builder: Callable[[str], TmsClient] = _default_builder
+
+
+def get_client(api_key: str) -> TmsClient:
+    """One client per key fingerprint, cached for the life of the process; thread-safe.
+    Its limiter is limiter_for(api_key, ...), shared by everything using that key."""
+    fp = key_fingerprint(api_key)
+    with _CLIENTS_LOCK:
+        c = _CLIENTS.get(fp)
+        if c is None:
+            c = _CLIENTS[fp] = _builder(api_key)
+        return c
+
+
+def _evict(client: TmsClient) -> None:
+    """Drop a client whose key the TMS rejected (401/403), if it is the cached one."""
+    with _CLIENTS_LOCK:
+        if _CLIENTS.get(client.tenant) is client:
+            del _CLIENTS[client.tenant]
+
+
+def client_for_conversation(conversation: Any) -> TmsClient:
+    """The conversation's tenant client: its own key for channel "eval", else TMS_API_KEY."""
+    key = conversation.tms_api_key if conversation.channel == "eval" else get_settings().tms_api_key
+    if not key:
+        raise ValueError("no TMS key for this conversation")
+    return get_client(key)
+
+
+def set_client_builder(builder: Callable[[str], TmsClient] | None) -> None:
+    """Test seam: replace how get_client builds a client (None restores TmsClient(api_key)); clears the cache."""
+    global _builder
+    with _CLIENTS_LOCK:
+        _builder = builder or _default_builder
+        _CLIENTS.clear()

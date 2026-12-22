@@ -50,3 +50,103 @@ def mock_tms(monkeypatch):
     monkeypatch.setattr(srv, "CHAOS_LOST_WRITE_RATE", 0.0)
     monkeypatch.setattr(srv, "RATE_LIMIT_PER_MIN", 100000)
     return srv, TestClient(srv.app)
+
+
+@pytest.fixture
+def live_mock(monkeypatch):
+    """The mock TMS served by uvicorn on a free local port, in a thread, so real httpx
+    timeouts apply (the in-process TestClient transport ignores them). Chaos off; hangs
+    are released at teardown. Returns (module, base_url)."""
+    import socket
+    import threading
+
+    import uvicorn
+
+    import mock_tms.server as srv
+
+    monkeypatch.setattr(srv, "CHAOS_500_RATE", 0.0)
+    monkeypatch.setattr(srv, "CHAOS_LOST_WRITE_RATE", 0.0)
+    monkeypatch.setattr(srv, "RATE_LIMIT_PER_MIN", 100000)
+    srv.HANG_RELEASE.clear()
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(srv.app, host="127.0.0.1", port=port, log_level="warning", lifespan="off"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    for _ in range(200):
+        if server.started:
+            break
+        import time
+
+        time.sleep(0.05)
+    assert server.started, "live mock did not start"
+    try:
+        yield srv, f"http://127.0.0.1:{port}"
+    finally:
+        srv.HANG_RELEASE.set()
+        server.should_exit = True
+        thread.join(10)
+        srv.HANG_RELEASE.clear()
+
+
+def new_sandbox_awb(http, key: str, reason: str = "CUSTOMER_NOT_REACHABLE") -> str:
+    r = http.post("/v1/sandbox/ndr", headers={"Authorization": f"Bearer {key}"},
+                  json={"reason_code": reason, "language": "en", "customer_name": "Hook Test"})
+    assert r.status_code == 201, r.text
+    return r.json()["awb"]
+
+
+def scale_settings(monkeypatch, **values) -> None:
+    """Override cached Settings attributes for one test (restored by monkeypatch)."""
+    from app.config import get_settings
+
+    cfg = get_settings()
+    for name, value in values.items():
+        monkeypatch.setattr(cfg, name, value)
+
+
+def make_hooks(monkeypatch, builder, orchestrator=None):
+    """A TestClient for the eval hooks: flag on, clients built by `builder`, and the
+    orchestrator injected through the seam (default: the stand-in, pinned explicitly so
+    these tests do not depend on whether app.agent.orchestrator exists)."""
+    from fastapi.testclient import TestClient
+
+    from app.api import eval as eval_api
+    from app.config import get_settings
+    from app.main import create_app
+    from app.tms import client as client_mod
+
+    scale_settings(monkeypatch, enable_eval_hooks=True)
+    monkeypatch.setattr(client_mod, "_builder", client_mod._builder)  # restored at teardown
+    monkeypatch.setattr(client_mod, "_CLIENTS", {})
+    client_mod.set_client_builder(builder)
+    orch = orchestrator or eval_api.STAND_IN
+    monkeypatch.setattr(eval_api, "_orchestrator", lambda: orch)
+    return TestClient(create_app(get_settings()))
+
+
+def write_orchestrator(on_handle=None):
+    """A test orchestrator: the stand-in's start, and a turn that makes exactly one
+    outbox.execute. Text "book <date> <slot>" books a re-attempt; "<action>" writes {}."""
+    from types import SimpleNamespace
+
+    from app.api import eval as eval_api
+
+    def handle(session, client, conversation, text, *, now=None):
+        from app.models import Shipment
+        from app.writeback import outbox
+
+        if on_handle:
+            on_handle(conversation, text)
+        sh = session.get(Shipment, conversation.shipment_id)
+        parts = text.split()
+        if parts[0] == "book":
+            action, payload = "reattempt", {"date": parts[1], "slot": parts[2]}
+        else:
+            action, payload = parts[0], {}
+        res = outbox.execute(session, client, sh, action, payload, conversation_id=conversation.id)
+        return [f"result={res.status} op={res.op_id}"]
+
+    return SimpleNamespace(start_conversation=eval_api.STAND_IN.start_conversation,
+                           handle_customer_message=handle, tick=eval_api.STAND_IN.tick)

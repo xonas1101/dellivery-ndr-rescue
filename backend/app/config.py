@@ -18,6 +18,13 @@ class Settings(BaseSettings):
     # Host polling is off unless switched on explicitly (D1(e)); it also needs tms_api_key.
     poll_enabled: bool = False
 
+    # D10 deadlines (CONTRACTS C2.3, C3.9), in seconds
+    write_deadline_s: float = 25.0  # one outbox.execute: lock wait, guard read, attempts, backoff, read-back
+    tms_write_attempt_timeout_s: float = 5.0  # one write HTTP attempt
+    readback_reserve_s: float = 5.0  # kept for the read-back: no new write attempt once less remains
+    tms_read_deadline_s: float = 8.0  # all reads of one message turn, or one read call by default
+    start_deadline_s: float = 20.0  # the eval start route's reads
+
     # Test hooks for the organisers' automated tests
     enable_eval_hooks: bool = False
 

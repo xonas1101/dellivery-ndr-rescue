@@ -19,6 +19,10 @@ Failure injection (module globals, env-configurable, monkeypatchable, or
 - FAIL_READBACK: GET /v1/shipments/{awb} returns 500 once that shipment has been written.
 - FAIL_NEXT_WRITES: the next N shipment writes get a 500 before anything happens.
 - RATE_LIMIT_PER_MIN: per key (429 + Retry-After).
+- HANG_WRITE_RATE / HANG_S: "commit then hang" (B-04, D10). A shipment write (new or a
+  replay) is applied, then its response is held for HANG_S seconds, past the client's
+  timeout. Set HANG_RELEASE to end every hang at once (test teardown).
+- FORCE_429_RETRY_AFTER: when > 0, every TMS request gets 429 with that Retry-After.
 
 Modelled where the real TMS is unverified: closed NDRs leave `status=open`;
 address writes need a valid, serviceable pincode (422 otherwise); 422 for a
@@ -57,6 +61,10 @@ FAIL_READBACK = os.getenv("FAIL_READBACK", "0") == "1"
 FAIL_NEXT_WRITES = int(os.getenv("FAIL_NEXT_WRITES", "0"))
 RATE_LIMIT_PER_MIN = int(os.getenv("RATE_LIMIT_PER_MIN", "30"))
 LATENCY_MS = int(os.getenv("LATENCY_MS", "0"))
+HANG_WRITE_RATE = float(os.getenv("HANG_WRITE_RATE", "0"))
+HANG_S = float(os.getenv("HANG_S", "30"))
+FORCE_429_RETRY_AFTER = int(os.getenv("FORCE_429_RETRY_AFTER", "0"))
+HANG_RELEASE = threading.Event()
 PAGE_SIZE = 50
 SLOTS = {"morning", "afternoon", "evening"}
 LANGUAGES = {"en", "hi", "ta", "hinglish"}
@@ -187,6 +195,8 @@ async def chaos_and_limits(request: Request, call_next):
     if path.startswith("/v1/") and not path.startswith("/v1/sandbox") and not path.startswith("/v1/_debug"):
         t = TENANTS.get(_api_key(request) or "")
         if t is not None:
+            if FORCE_429_RETRY_AFTER > 0:
+                return err(429, "RATE_LIMITED", "Too many requests", headers={"Retry-After": str(FORCE_429_RETRY_AFTER)})
             now = time.monotonic()
             with t.lock:
                 while t.calls and now - t.calls[0] > 60:
@@ -372,20 +382,33 @@ class WebhookIn(BaseModel):
 
 def _idempotent(t: Tenant, request: Request, idem_key: str | None, fn, lossy: bool = True):
     """Apply a write once per Idempotency-Key; replays return the stored answer + `idempotent-replay: true`."""
+    replay = None
     with t.lock:
         scope_key = f"{request.url.path}:{idem_key}" if idem_key else None
         if scope_key and scope_key in t.idem:
             if FORCE_REPLAY_409:
-                return err(409, "IDEMPOTENCY_CONFLICT", "Idempotency key already used")
-            status, body = t.idem[scope_key]
-            return JSONResponse(body, status_code=status, headers={"idempotent-replay": "true"})
-        status, body = fn()
-        if scope_key and status < 500:
-            t.idem[scope_key] = (status, body)
+                replay = err(409, "IDEMPOTENCY_CONFLICT", "Idempotency key already used")
+            else:
+                status, body = t.idem[scope_key]
+                replay = JSONResponse(body, status_code=status, headers={"idempotent-replay": "true"})
+        else:
+            status, body = fn()
+            if scope_key and status < 500:
+                t.idem[scope_key] = (status, body)
+    _maybe_hang(lossy)  # outside the tenant lock: reads keep answering during a hang
+    if replay is not None:
+        return replay
     if lossy and status < 300 and random.random() < CHAOS_LOST_WRITE_RATE:
         # The write committed, but the caller never hears about it.
         return err(random.choice([500, 502, 504]), "INTERNAL", "Upstream timeout")
     return JSONResponse(body, status_code=status)
+
+
+def _maybe_hang(is_shipment_write: bool) -> None:
+    """Commit then hang: the write is already applied (outside the tenant lock, so reads
+    still answer); the response is held past the client's timeout."""
+    if is_shipment_write and HANG_WRITE_RATE > 0 and random.random() < HANG_WRITE_RATE:
+        HANG_RELEASE.wait(HANG_S)
 
 
 def _fail(status: int, code: str, message: str) -> tuple[int, dict]:
@@ -555,7 +578,8 @@ def debug_stats(api_key: str):
     return {"writes": counts, "double_booked_awbs": double_booked}
 
 
-_CHAOS_KNOBS = ("CHAOS_500_RATE", "CHAOS_LOST_WRITE_RATE", "FORCE_REPLAY_409", "FAIL_READBACK", "FAIL_NEXT_WRITES", "RATE_LIMIT_PER_MIN", "LATENCY_MS")
+_CHAOS_KNOBS = ("CHAOS_500_RATE", "CHAOS_LOST_WRITE_RATE", "FORCE_REPLAY_409", "FAIL_READBACK", "FAIL_NEXT_WRITES", "RATE_LIMIT_PER_MIN", "LATENCY_MS",
+                "HANG_WRITE_RATE", "HANG_S", "FORCE_429_RETRY_AFTER")
 
 
 def _chaos_state() -> dict:

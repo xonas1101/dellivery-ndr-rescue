@@ -1,13 +1,11 @@
 # Dellivery NDR Rescue: interface contracts
 
-**v1.1 (C1–C5), task B-01, Mon 21 Dec 2026.** Owner: backend-engineer. Status: **R-01 fixes applied; awaiting the R-01 re-check**.
+**v1.2 (C1–C5), task B-04, Tue 22 Dec 2026** (v1.1 by B-01, approved on the R-01 re-check). Owner: backend-engineer. Status: **v1.2 is B-04's implementation catch-up, pending gate R-04**. It adds B-03's and B-06a's surface (C2.6, C3.11), the lead's R-01 N1/N2 decisions, four lead decisions raised by C-05a (C3.2, C3.6, C4.5), and records what B-04 built. See the change log.
 
-R-01 has already approved C3.1, C3.7, C3.9, C3.10, the C4.1–C4.3 status codes and C5, and B-06a builds on them. v1.1 only adds to those (new settings in C3.9). Nobody builds against the other sections until the R-01 re-check passes.
-
-Written from `main` at `04961fc`, plus C-01 (`d1d39d8`) and C-02 (`f3e3dd5`) merged on `main` since. B-03's surface was taken from its branch, which is under review R-02. Sources: `HANDOFF.md` ("Since the handoff" wins), `docs/PLAN.md` v2, `docs/reviews/R-00.md`, `backend/tests/fixtures/tms/FINDINGS.md`, R-01's findings F1–F13.
+v1.1 was written from `main` at `04961fc`, plus C-01 (`d1d39d8`) and C-02 (`f3e3dd5`); B-03 and B-06a have merged since, so the "(B-03)" markers below now name code on `main`. Sources: `HANDOFF.md` ("Since the handoff" wins), `docs/PLAN.md` v2, `docs/reviews/R-00.md`, `backend/tests/fixtures/tms/FINDINGS.md`, R-01's findings F1–F13.
 
 Conventions:
-- A name with no marker exists on `main` today. **"(B-03)"** means it exists on B-03's branch, which is under review R-02. **"new, added by X"** means task X must create it with exactly this name and signature. If X needs a different name, it says so in its report and the contract is updated in the same merge (C5).
+- A name with no marker exists on `main` today. **"(B-03)"** marks a name B-03 added (merged `16096bc`). **"(B-04)"** marks a name B-04 has built (this version). **"new, added by X"** means task X must create it with exactly this name and signature. If X needs a different name, it says so in its report and the contract is updated in the same merge (C5).
 - "Orchestrator" means `app.agent.orchestrator`, or, until it exists, B-04's stand-in with the same signatures (C1, F9).
 - Paths are relative to `backend/` unless they start with `mock_tms/`, `eval/` or `docs/`.
 
@@ -19,8 +17,9 @@ Module `app.agent.orchestrator` (new, added by C-05a; C-05b extends it; C-07 fil
 
 **Stand-in (B-04).** Until the module exists, `app/api/eval.py` holds a stand-in with the same three signatures: it greets, echoes and never writes.
 - It is chosen **only** when `import app.agent.orchestrator` raises `ModuleNotFoundError` with `e.name == "app.agent.orchestrator"`. Any other import error propagates, so a broken orchestrator never silently falls back.
-- At startup the app logs which one is active, and `/health` reports it as `"orchestrator": "real" | "stand-in"` (new, added by B-04).
-- The stand-in is deleted **in the merge that brings C-05a**.
+- At startup the app logs which one is active, and `/health` reports it as `"orchestrator": "real" | "stand-in"` (B-04).
+- The stand-in is deleted **by B-05**, not in the C-05a merge (lead decision, R-00b). Until then it stays as dead fallback code once `app.agent.orchestrator` exists.
+- **Seam (B-04):** the routes call `app.api.eval._orchestrator()`, which returns `resolve_orchestrator()` (the real module, or the stand-in `app.api.eval.STAND_IN`). Tests monkeypatch `_orchestrator` to inject an orchestrator, and simulate absence with `sys.modules["app.agent.orchestrator"] = None`. `orchestrator_kind()` returns `"real"` or `"stand-in"`. At startup a broken real module (any other import error) fails the app's lifespan instead of falling back.
 
 ### C1.1 Signatures
 
@@ -70,7 +69,7 @@ def tick(session: Session, *, now: datetime | None = None) -> int:
 | Return | Texts of the `agent` messages created by this call, in order | Same | Count |
 | Exceptions | Only programming errors | `TmsError` never escapes (rule 6). Only programming errors | Only programming errors; one conversation's failure must not stop the pass |
 
-Locks live in `app.locks` (new, added by B-04). They are process-local (single instance, D2):
+Locks live in `app.locks` (B-04). They are process-local (single instance, D2) and not re-entrant (`threading.Lock`):
 - `conversation_lock(conversation_id: str, timeout: float | None = None)` is a context manager. It raises `LockBusy` (new, B-04) if not acquired within `timeout` (`None` = wait).
 - `shipment_lock(tenant: str, awb: str, timeout: float | None = None)` is a context manager with the same `LockBusy` behaviour. It is used only inside `outbox.execute`/`outbox.resume`.
 - **Lock order:** conversation lock, then shipment lock. Nothing acquires a conversation lock while holding a shipment lock.
@@ -80,10 +79,10 @@ Locks live in `app.locks` (new, added by B-04). They are process-local (single i
 2. **Commit** the session. No SQLite write transaction is held while waiting.
 3. Acquire `shipment_lock(tenant, awb, timeout=deadline.remaining())`. **On timeout:**
    - return `unconfirmed`, with `op_id` = the id of an existing op for this key, or `None`;
-   - **no op row is created or changed and no TMS call is made**;
+   - **no op row is created or changed and no TMS call is made**; in particular `next_retry_at` is left as it was (R-01 N2);
    - add a `writeback_unconfirmed` event with `reason: "shipment_lock_timeout"`.
 4. Read the op row for this key and the NDR's re-attempt op rows **fresh**, with `.execution_options(populate_existing=True)`, so another thread's committed changes replace whatever the session already holds.
-5. If the op is `succeeded`/`verified`, return it (no TMS call).
+5. If the op is `succeeded`/`verified`, return it (no TMS call). If it exists and is not final (`pending`, `failed`), it is **re-sent under the same Idempotency-Key**, inside this deadline, and counts as one execution (R-01 N1, C3.4).
 6. Re-attempt guard (C3.4): first the local rows, then the TMS pre-check read (`get_shipment`, inside the deadline).
 7. Insert the intent row and the `writeback_requested` event if they are new, then **commit**.
 8. Make the HTTP write attempts, then the read-back if needed (C2.3).
@@ -97,7 +96,7 @@ Locks live in `app.locks` (new, added by B-04). They are process-local (single i
 1. **Replies** are exactly the `Message(role="agent")` rows created during the call, in creation order. Each one is a separate customer-visible message: plain text, newlines allowed, no markup.
 2. **Before any agent message is stored:** `app.safety.guard.check_promise(text).blocked` must be false, and the shipment must not be opted out (C3.7). A blocked text is not sent. The handoff template is sent instead, with a `guard_blocked` event and a handoff.
    - **Exception:** the single STOP acknowledgement of rule 11 is stored and sent even though the `OptOut` row was just created.
-3. **Writes go only through** `app.writeback.outbox.execute(session, client, shipment, action, payload, conversation_id=conversation.id)`. Never `client.write`, `client.send` or `client.request` (C-05a AC2). Success is claimed only when `result.ok`.
+3. **Writes go only through** `app.writeback.outbox.execute(session, client, shipment, action, payload, conversation_id=conversation.id)` (`conversation_id` and `deadline` are keyword-only, C3.4). Never `client.write`, `client.send` or `client.request` (C-05a AC2). Success is claimed only when `result.ok`.
 4. **Confirm before write:** every `writeback_requested` event follows a `confirm_back` event in the same conversation. For a re-attempt, the confirm-back names the explicit date (`app.agent.slots.format_date_slot`); for an address, it names the pincode. At confirm time, the slot is re-checked against `now` with `app.agent.slots.check`.
 5. **Per-turn I/O budget:** one `handle_customer_message` call does **either** TMS reads that all share one `Deadline(TMS_READ_DEADLINE_S = 8 s)`, **or** exactly 1 `outbox.execute` and no other TMS read.
    - Pre-write checks (pincode serviceability, `client.get_pincode` (B-03)) happen in the turn that produces the confirm-back, not in the confirming turn.
@@ -134,7 +133,7 @@ Locks live in `app.locks` (new, added by B-04). They are process-local (single i
     - Otherwise: greet per F9 (`preferred_language`, else the short en + hi greeting); state `OPENED`; set `first_contact_at`.
     - The greeting must reflect the shipment's write-back state: local ops for `shipment.ndr_id`, and `tms_shipment` `status`/`next_attempt`. It never invites a second, different re-attempt as if none were booked.
 13. **One conversation per start.** A repeat start for the same (tenant, AWB) creates a new conversation (C4.3). `tick` reminds only the newest non-terminal conversation of a shipment.
-14. **Only the retry job resumes an op** (lead decision). The orchestrator never re-runs a `pending` or `failed` op. A bare "yes" or a repeated confirmation in `HANDOFF` triggers no write; it gets a holding reply.
+14. **Only the retry job resumes an op** (lead decision). The orchestrator never re-runs a `pending` or `failed` op: **the orchestrator never re-confirms within a conversation**. A bare "yes" or a repeated confirmation in `HANDOFF` triggers no write; it gets a holding reply. (`execute` itself would re-send a non-final op under its key, R-01 N1; this rule is what keeps that to the retry job.)
 
 ---
 
@@ -145,11 +144,11 @@ Locks live in `app.locks` (new, added by B-04). They are process-local (single i
 - **Isolation:** each key gets its own tenant, its own `TmsClient` and its own limiter. Rows of different tenants never affect each other: shipments are unique per (tenant, AWB), opt-outs are keyed by (tenant, AWB), and Idempotency-Keys include the tenant.
 
 ### C2.2 Client factory and client surface
-Factory (new, added by B-04, in `app/tms/client.py`):
+Factory (B-04, in `app/tms/client.py`):
 ```python
 def get_client(api_key: str) -> TmsClient
     # One client per key fingerprint, cached for the life of the process; thread-safe.
-    # A key the TMS rejects (401/403) is evicted from the cache.
+    # A key the TMS rejects (401/403) is evicted from the cache (TmsClient.send drops itself on any 401/403).
     # Limiter: limiter_for(api_key, TMS_RATE_LIMIT_PER_MIN - 2)  (exists; 28/min).
     # It is shared by everything in the process that uses that key: hooks, retry job, poller.
 def client_for_conversation(conversation: Conversation) -> TmsClient
@@ -174,19 +173,20 @@ Client surface (B-03 unless marked otherwise):
 | `write(action, awb, payload, idempotency_key)` | `TmsResponse(status, body, headers, attempts, uncertain)` with `.replayed`. **Only `outbox` may call it** |
 | `send(...)`, `request(...)` | transport; never called by agent code |
 
-- **`TmsError`** has `status`, `body`, `retryable`, `code`, `tms_message`, `attempts` and `uncertain` (B-03), plus `deadline_exceeded: bool` (new, added by B-04).
-- **Deadlines:** every read method gains `deadline: Deadline | None = None`, and `write` gains `deadline=` (new, added by B-04; see C2.3).
+- **`TmsError`** has `status`, `body`, `retryable`, `code`, `tms_message`, `attempts` and `uncertain` (B-03), plus `deadline_exceeded: bool` (B-04). A deadline error keeps the last attempt's `status`/`body` (e.g. 429 or 500) and has `retryable=True`.
+- **Deadlines:** every read method has `deadline: Deadline | None = None`, `write` has `deadline=`, and `send` has `deadline=`, `attempt_timeout_s=` and `reserve_s=` (B-04; see C2.3).
 
-### C2.3 Deadlines and timeouts (new, added by B-04)
+### C2.3 Deadlines and timeouts (B-04)
 **`Deadline`.** `app.tms.client.Deadline(seconds: float)` provides `.remaining() -> float` (≥ 0) and `.expired -> bool`. It uses a monotonic clock.
 
-**Limiter.** `RateLimiter.acquire(timeout: float | None = None) -> float`. The `timeout` parameter is new, added by B-04; `acquire()` itself exists. If no slot frees up within `timeout`, it raises `TmsError("rate-limit wait exceeds deadline", retryable=True, deadline_exceeded=True, attempts=0, uncertain=False)`, and **no request is sent**. The client always calls it with `timeout=deadline.remaining()`. Waiting for the limiter therefore counts against the deadline.
+**Limiter.** `RateLimiter.acquire(timeout: float | None = None) -> float` (B-04). If no slot frees up within `timeout`, it raises **at once, without waiting**, `TmsError("rate-limit wait exceeds deadline", retryable=True, deadline_exceeded=True, attempts=0, uncertain=False)`, and **no request is sent**. The client always calls it with `timeout=deadline.remaining()`. Waiting for the limiter therefore counts against the deadline.
 
 **Per-attempt HTTP timeout.**
 - Let `r` = the attempt cap (below), capped by the time left.
 - Each attempt uses `httpx.Timeout(connect=min(2, r), read=r, write=r, pool=r)`.
-- Every backoff sleep and Retry-After wait is capped by the time left.
+- Every backoff sleep and Retry-After wait is capped by the time left: a wait that would reach the deadline (for writes, the read-back reserve) is not started, and the call raises at once. So a 429 with `Retry-After: 60` ends the call immediately instead of sleeping.
 - Nothing waits past the deadline. When it runs out, the client raises `TmsError(..., retryable=True, deadline_exceeded=True)`.
+- The timeout travels on the request (`http.build_request(..., timeout=)` + `http.send`), so it works with any `httpx.Client`. The in-process `TestClient` transport ignores timeouts; hang tests use a uvicorn-served mock (`live_mock` fixture in `tests/conftest.py`).
 
 **Reads.** `deadline=None` means `Deadline(settings.tms_read_deadline_s)` (8 s) for that call. The attempt cap is `tms_timeout_s` (10).
 
@@ -204,6 +204,7 @@ Client surface (B-03 unless marked otherwise):
 | The read-back shows the write landed | `verified` | `verified` |
 | The read-back shows it did not land, and the loop stopped because of the deadline or reserve | `unconfirmed` | stays `pending` |
 | The read-back itself fails or times out | `unconfirmed` | stays `pending` |
+| The re-attempt pre-check read runs out of time (e.g. 429 with a long Retry-After) | `unconfirmed`, nothing sent | `pending` (new op) or unchanged; it blocks a different slot (C3.4) |
 | Retries were exhausted before the deadline (no deadline involved) | B-03's semantics apply: `failed` / `rejected` / `verified` (C3.4) | same |
 
 **Consequence:** when only the write hangs (the mock's "commit then hang" mode), the result **must be `verified`**. B-04 AC10 tightens accordingly (see the change log).
@@ -251,7 +252,9 @@ Client surface (B-03 unless marked otherwise):
 5. **Chaos knobs** (module attributes of `mock_tms.server`, also settable through `GET|POST /v1/_debug/chaos` (B-03)):
    - `CHAOS_500_RATE`, `CHAOS_LOST_WRITE_RATE`;
    - `FORCE_REPLAY_409`, `FAIL_READBACK`, `FAIL_NEXT_WRITES`, `LATENCY_MS` (B-03);
-   - "commit then hang" (new, added by B-04; name per its report).
+   - **"commit then hang"** (B-04): `HANG_WRITE_RATE` (probability, default 0) and `HANG_S` (seconds, default 30). A shipment write, new or a replay, is applied, then its response is held for `HANG_S` outside the tenant lock (reads keep answering). `HANG_RELEASE` (a `threading.Event`) ends every hang at once (test teardown).
+   - `FORCE_429_RETRY_AFTER` (B-04): when > 0, every TMS request (not `/v1/sandbox`, `/v1/_debug`) gets 429 with that `Retry-After`.
+   - `FORCE_REPLAY_409` answers a replayed key with 409 and error code `IDEMPOTENCY_CONFLICT` (B-03; never observed on the real TMS).
 
    **The mock's defaults are not zero** (`CHAOS_500_RATE` 0.10, `CHAOS_LOST_WRITE_RATE` 0.20). A non-chaos run must therefore set **both rates to 0 explicitly**. Set the knobs by attribute (pytest `monkeypatch`) or through `/v1/_debug/chaos`, and seed `random`.
 6. **Oracles:**
@@ -267,6 +270,15 @@ Client surface (B-03 unless marked otherwise):
      - `start_conversation(s, shipment, channel="eval", tms_api_key=key, tms_shipment=None, now=...)`;
      - for each turn, `handle_customer_message(s, client, conv, text, now=...)`, using a fresh `session_scope()` per turn and reloading `conv` by id in that session.
    - **hooks mode:** `fastapi.testclient.TestClient(app.main.app)` against the C4 routes, with `tms_api_key=key`.
+
+### C2.6 B-03 adapter surface (exists)
+`app.tms.adapter` holds every TMS path, header and field (the client is transport-only):
+- `ShapeError(ValueError)`: a 2xx body that is not the documented shape. The client turns it into an uncertain, retryable `TmsError` (status `None`), so callers fail closed; it never becomes defaults.
+- `check_shipment(body, awb) -> dict`: `GET /v1/shipments/{awb}` must carry the same `awb`, a list `timeline` of objects, and `next_attempt` (`null` or an object), else `ShapeError`. `get_shipment` applies it.
+- `parse_ndr_page`, `parse_ndr_by_awb`, `parse_pincode`, `parse_serviceable` raise `ShapeError` the same way.
+- `WRITE_SUMMARY_KEYS` = `{awb, status, next_attempt, address, payment_mode, payment_link, opted_out}`; `is_write_summary(body)` is true when a body has all of them. A 2xx write whose summary does not show the write keeps `succeeded` and its event gets `summary_mismatch: true` (R2-10).
+- `write_landed(action, payload, shipment_or_summary)` and `existing_reattempt(shipment) -> {date, slot, count, source} | None` (C3.4 guard).
+- `log_path(path)`: path template for logs, never the AWB or pincode.
 
 ---
 
@@ -323,7 +335,7 @@ Client surface (B-03 unless marked otherwise):
 | `OPENED` | greeting sent; no customer turn yet | no | yes |
 | `COLLECTING` | gathering slot, address or payment choice; step details live in `context_json` | no | yes |
 | `AWAITING_CONFIRMATION` | confirm-back sent; `context_json` holds the pending action and payload, and the not-ordered "ask once" uses it too | **only here** | yes |
-| `RESOLVED` | a write-back is `ok`; `outcome` is set | no | yes (a slot change gets an honest handoff reply, C4.5) |
+| `RESOLVED` | a write-back is `ok`; `outcome` is set. **Also** (lead decision, v1.2): a start where the booking exists only in the TMS (`tms_shipment` shows a re-attempt for the current NDR and no local op) sets `RESOLVED`, `outcome=reattempt`, `outcome_json` with `op_id: null`, `source: "tms"` | no | yes (a slot change gets an honest handoff reply, C4.5) |
 | `HANDOFF` | needs a human: a failed, unconfirmed or blocked write, no reply, unclear, a guard block | **no**: no write at all; only the retry job resumes ops (C1.3 rule 14) | yes (holding reply; STOP and abuse as everywhere) |
 | `CLOSED` | **terminal**: STOP (`outcome=opt_out`) or abuse (`outcome=closed`) | no | **no**: stored, `[]`. Exception: a STOP after an abuse close (C1.3 rule 11) |
 
@@ -334,7 +346,8 @@ Finer sub-steps go in `context_json`, not in new `state` values. A new state nee
 - `handoff` or `no_reply` means a human was asked to act with no `ok` write.
 - A later `ok` write, for example a resumed op, replaces `handoff`/`no_reply`.
 - A handoff after an `ok` write (a slot change after booking) leaves the action outcome as it is and only sets `state=HANDOFF`.
-- A STOP after an abuse close changes `outcome` from `closed` to `opt_out`.
+- A STOP after an abuse close changes `outcome` from `closed` (or from a kept action outcome) to `opt_out`.
+- **Abuse after a booking** (lead decision, v1.2) keeps the action outcome, because `outcome` is what the TMS shows; it only sets `state=CLOSED`. `outcome=closed` is used only when no action outcome exists.
 - `resolved_at` is set when `outcome` first becomes an action outcome, `opt_out` or `closed`.
 
 ### C3.3 Message
@@ -374,10 +387,34 @@ Transitions:
 - `succeeded`, `verified` and `rejected` are terminal.
 - `execute` on an op that is already `succeeded`/`verified` makes no TMS call.
 
-**`WritebackResult`** (returned by `outbox.execute`/`outbox.resume`) has the fields `status`, `op_id`, `response`, `error` and `replayed` (B-03). `.ok` is `status in {"succeeded", "verified"}`. Statuses:
+**`execute`** (B-04 signature):
+```python
+def execute(session, client, shipment, action, payload, *,
+            conversation_id: str | None = None,
+            deadline: Deadline | None = None) -> WritebackResult
+```
+- `conversation_id` and `deadline` are keyword-only. `deadline=None` means `Deadline(settings.write_deadline_s)`. The old `timeout=` parameter is gone; the lock wait is `deadline.remaining()` (C1.2 step 3).
+- **Existing non-final op, same key (R-01 N1, lead decision):** `execute` re-sends it under the same Idempotency-Key, inside the deadline, and that counts as **one execution** (`executions += 1`, however many HTTP attempts). A write that landed is replayed (200 + `idempotent-replay: true` → `succeeded`, `replayed`) or verified, never booked twice. Only the retry job does this in practice: the orchestrator never re-confirms within a conversation (C1.3 rule 14).
+- Exceptions near DB writes are logged by type name only (`type(e).__name__`): Postgres error DETAIL can echo row values, including the organiser key (R-02b).
+
+**Result mapping** (B-03, as implemented; only 2xx is success):
+
+| TMS answer to the write | Result |
+|---|---|
+| 2xx (incl. 200 + `idempotent-replay: true`) | `succeeded` (`replayed` set on a replay) |
+| 5xx, 408, 429, network error, retries exhausted | read back: `verified` if landed, else `failed` |
+| deadline ran out (C2.3) | read back: `verified` if landed, else `unconfirmed` |
+| 3xx | `failed` (redirect is never success; read back) |
+| 401, 403, 404, or a 4xx without a TMS error code | `failed` (config/auth), never `rejected`, no read-back |
+| 409 | read back: `verified` if landed, else `failed` (blocking) |
+| other 4xx after an uncertain attempt under this key (this call or an earlier one) | read back: `verified` if landed, else `rejected` |
+| other 4xx | `rejected` |
+| read-back fails or returns garbage | `failed` (`unconfirmed` if the deadline was involved), never "not landed" |
+
+**`WritebackResult`** (returned by `outbox.execute`/`outbox.resume`) has the fields `status`, `op_id`, `response`, `error`, `replayed` (B-03) and `landed` (B-03): on `failed`/`unconfirmed`, `"unknown"` (the write may have landed) or `"no"` (never sent, or a definitive not-landed); `None` otherwise. `.ok` is `status in {"succeeded", "verified"}`. Statuses:
 - `succeeded`, `verified`, `rejected`, `failed`: as in the op table.
 - `duplicate_blocked`: `op_id` is the **blocking** local op's id (`reattempt_already_booked`), or, for `tms_has_reattempt`, the id of this key's own op if one existed, else `None`. The **event** carries the blocking op under the detail key `existing_op` (C3.5).
-- `unconfirmed`: new, added by B-04. The deadline expired (C2.3), or the shipment lock was not acquired in time (C1.2 step 3). The op, if any, stays `pending`.
+- `unconfirmed` (B-04): the deadline expired (C2.3), or the shipment lock was not acquired in time (C1.2 step 3). The op, if any, keeps its status (`pending` for a new intent; an op that was `failed` stays `failed`) and stays resumable.
 
 The orchestrator's reply for each status is in C1.3 rule 6.
 
@@ -398,7 +435,7 @@ For a `reattempt` op:
 - If `shipment.ndr_id != op.ndr_id` (a newer NDR arrived): the same read-back only, with reason `superseded_ndr` if it did not land.
 
 **Giving up and scheduling** (B-05). `WritebackOp.next_retry_at` drives the retry job:
-- `outbox` sets `next_retry_at = now + backoff` whenever an execution ends `failed` or `unconfirmed`.
+- `outbox` sets `next_retry_at = now + backoff` whenever an execution ends `failed` or `unconfirmed`, and clears it on any other result. **B-04 built this:** backoff = min(600, 30 × 2^(executions − 1)) seconds. A shipment-lock-timeout `unconfirmed` changes no op, so it never sets it (R-01 N2).
 - The retry job selects these ops:
   - `failed` or `pending` with `next_retry_at <= now`;
   - `pending` with `next_retry_at` null and `updated_at` older than 2 × `WRITE_DEADLINE_S` (an op whose process died mid-write).
@@ -408,7 +445,7 @@ For a `reattempt` op:
 
 **WritebackOp fields:**
 - `attempts`: **write HTTP attempts only**, excluding read-backs and the pre-check read (B-03; accepted by the lead).
-- `executions: int = 0`: runs of `execute`/`resume` that reached the TMS. The retry cap counts these. New, added by B-06a in the one pre-deploy model change; used by B-05.
+- `executions: int = 0`: runs of `execute`/`resume` that dispatched a write (incremented once per run, with `attempts`, before the HTTP write; a run that stops at the guard or pre-check does not count). The retry cap counts these. Added by B-06a; incremented by B-04; used by B-05.
 - `next_retry_at: datetime | None`: as above. New, added by B-06a; used by B-05.
 
 ### C3.5 TimelineEvent types
@@ -423,8 +460,8 @@ For a `reattempt` op:
 | `pincode_checked` | orchestrator | `valid`, `serviceable` (bool or null), `error` (TMS error code or null); no pincode value |
 | `confirm_back` | orchestrator | `action`, `payload`, `message_id` |
 | `writeback_requested` | outbox | `action`, `payload`, `idempotency_key` |
-| `writeback_succeeded`, `writeback_verified`, `writeback_rejected`, `writeback_failed` | outbox | `action`, `payload`, `idempotency_key`, `attempts`, `error`; optional `replayed: true` on `writeback_succeeded` (B-03) |
-| `writeback_unconfirmed` | outbox (new, added by B-04) | the keys above + `deadline_s`, `reason` (`deadline`, `shipment_lock_timeout`), `op_id` (int or null) |
+| `writeback_succeeded`, `writeback_verified`, `writeback_rejected`, `writeback_failed` | outbox | `action`, `payload`, `idempotency_key`, `attempts`, `error`; optional `replayed: true` on `writeback_succeeded`, `summary_mismatch: true` on a 2xx whose summary lacks the write; `landed` (`unknown`/`no`) on `writeback_failed` (B-03) |
+| `writeback_unconfirmed` | outbox (B-04) | the keys above + `deadline_s`, `reason` (`deadline`, `shipment_lock_timeout`), `op_id` (int or null); `landed` on `reason: deadline` |
 | `writeback_blocked` | outbox | `action`, `payload`, `reason`, `existing_op` (op id or null). For `reattempt_already_booked`, also `existing_status`. For `tms_has_reattempt` (B-03), `existing_op` is null and `tms_booking {date, slot, count, source}` is added |
 | `writeback_gave_up` | retry job (new, added by B-05) | `action`, `idempotency_key`, `op_id`, `executions`, `reason` (`max_retries`, `eval_key_window`, `slot_expired`, `superseded_ndr`) |
 | `handoff` | orchestrator, `tick` | `reason`: `write_rejected`, `write_failed`, `write_unconfirmed`, `duplicate_blocked`, `slot_change_after_booking`, `tms_unavailable`, `no_reply`, `unclear`, `guard_blocked`, `other` |
@@ -443,6 +480,7 @@ Messages are not mirrored as events: the console merges `Message` rows with even
   - It never holds the API key or a phone number. It may hold the pending payload.
 - **`outcome_json`:**
   - `{"action": <C3.4 action>, "op_id": int, "payload": {...}}` when `outcome` is an action outcome;
+  - `{"action": "reattempt", "op_id": null, "payload": {"date", "slot"}, "source": "tms"}` when the booking was found only in the TMS at start (C3.2, v1.2);
   - `{"op_id": int | null}` for `opt_out`;
   - `{}` otherwise.
 
@@ -536,6 +574,14 @@ class OptOut(SQLModel, table=True):
 4. `create_all` never alters an existing table, so **any** model change needs the DB-reset step of `docs/DEPLOY.md` (B-06a) on the next deploy. Tests always use a fresh temp DB.
 5. Other agents never edit `models.py`.
 
+### C3.11 App, health and schema check (B-06a, extended by B-04; exist)
+- `app.main.create_app(cfg: Settings | None = None) -> FastAPI` builds the app; `app.main.app = create_app()` is what uvicorn serves. Tests build their own app with a `Settings` object.
+- `app.state.settings`: the `Settings` the app was built with. The eval flag gate reads `request.app.state.settings.enable_eval_hooks` per request.
+- `app.state.scheduler`: the APScheduler `BackgroundScheduler`; jobs are registered at startup (`poll` only when `POLL_ENABLED` and `TMS_API_KEY`), and it starts only if it has jobs.
+- `GET /health` → `{"ok": true, "eval_hooks": bool, "llm": str, "poll": bool, "orchestrator": "real" | "stand-in"}`. `"poll"` is true only when polling is active; `"orchestrator"` is B-04's (C1).
+- Startup: `init_db()`, the PII log filter, `app.db.verify_schema()`, then the orchestrator check (C1). `app.db.missing_schema(bind=None) -> list[str]` returns the `table` or `table.column` names the models define but the database lacks (names only, never values); `verify_schema` logs each and raises `app.db.SchemaMismatch` (a `RuntimeError`), so a model change deployed without the DB reset fails startup and the host keeps the previous deploy (`docs/DEPLOY.md` section 6).
+- The eval router is always mounted; its dependency answers 404 unless the flag is on (C4.2 option b). The webhook router is mounted only with `WEBHOOK_SECRET`.
+
 ---
 
 ## C4 Eval hooks HTTP
@@ -544,7 +590,7 @@ class OptOut(SQLModel, table=True):
 > POST /api/eval/conversations with {"awb", "tms_api_key"} starts the conversation for that shipment's NDR, reading it from the TMS sandbox with that key, and returns {"conversation_id", "messages": [{"text"}]}.
 > POST /api/eval/conversations/{id}/messages with {"text"} delivers one customer message and returns the agent's replies {"messages": [{"text"}]} once it has finished acting on it (including any TMS write-back).
 
-"Keep them exactly; enable them with an env flag on your deployment." Everything below resolves details the text leaves open, conservatively (HANDOFF §2). Implemented in `app/api/eval.py` (new, added by B-04).
+"Keep them exactly; enable them with an env flag on your deployment." Everything below resolves details the text leaves open, conservatively (HANDOFF §2). Implemented in `app/api/eval.py` (B-04), with option (b) of C4.2: a router-level dependency checks the flag, and the handlers take only `Request` and parse the body themselves.
 
 ### C4.2 Common rules
 - **Flag:** with `ENABLE_EVAL_HOOKS` false, both routes return **404** `{"detail":"Not Found"}` **for any body, including a malformed one**. B-04 does one of the following:
@@ -588,7 +634,7 @@ A start uses 2 TMS requests plus any retries, and makes no writes.
 | Malformed body | 422 | `{"detail":"invalid_request"}` |
 | The TMS has no NDR for this AWB under this key (`get_ndr` → 404) | 404 | `{"detail":"ndr_not_found"}` |
 | The TMS rejects the key (401/403 on `get_ndr`) | 400 | `{"detail":"tms_key_rejected"}` |
-| TMS unavailable on `get_ndr` (5xx, 429 or network until the 20 s start deadline runs out) | 503 | `{"detail":"tms_unavailable"}`, header `Retry-After: 5`. Nothing is persisted, so retrying the start is safe |
+| TMS unavailable on `get_ndr` (5xx, 429, network or an unparseable body, until the 20 s start deadline runs out or the client's retries are exhausted, whichever is first) | 503 | `{"detail":"tms_unavailable"}`, header `Retry-After: 5`. Nothing is persisted, so retrying the start is safe |
 | Any other TMS 4xx on `get_ndr` | 502 | `{"detail":"tms_error"}` |
 
 - **Closed NDR** (`?awb=` item `status: "closed"`): still started. The greeting reflects the booked state (C1.3 rule 12).
@@ -605,7 +651,7 @@ Request: `{"text": str}`.
 - A missing or non-string `text` returns 422.
 
 Flow:
-1. Validate the id as a uuid. Return 404 `{"detail":"conversation_not_found"}` if the id is unknown, is not a uuid, or belongs to a conversation whose `channel` is not `eval`. The hooks never drive console or web conversations.
+1. Validate the id as a uuid. Return 404 `{"detail":"conversation_not_found"}` if the id is unknown, is not a uuid, or belongs to a conversation whose `channel` is not `eval`. The hooks never drive console or web conversations. The id is checked before the body, so an unknown id with a malformed body is 404 (B-04).
 2. Acquire `conversation_lock(id)`.
 3. Open a `session_scope()`, load the conversation **in that session**, take `client_for_conversation(conv)`, call `handle_customer_message(...)`, commit.
 4. Release the lock.
@@ -633,11 +679,11 @@ TMS problems during a message **never** change the status code. They become hone
 | `CLOSED` after abuse | STOP, alone or with abuse | **STOP wins:** opt-out write, `OptOut` row, **one acknowledgement**, `outcome=opt_out`; then `[]` forever |
 | `CLOSED` after abuse | anything else | stored, `{"messages": []}`, no TMS calls |
 | `agent_paused` (ops takeover) | anything | stored, `{"messages": []}`; a STOP still runs the opt-out write and creates the row, with no acknowledgement |
-| `RESOLVED` | a **different slot after a booking** | an honest handoff reply ("already booked for <explicit date, slot>; changing it needs our team, they will contact you"). No write: the guard would return `duplicate_blocked` anyway. `state=HANDOFF`, event `handoff` with `slot_change_after_booking`. **Never `[]`** |
+| `RESOLVED` | a **different slot after a booking** | an honest handoff reply (the `slot_change_handoff` template; v1.2 no longer promises the booked date in the reply, a `{when}` field comes in a later templates task). No write: the guard would return `duplicate_blocked` anyway. `state=HANDOFF`, event `handoff` with `slot_change_after_booking`. **Never `[]`** |
 | `RESOLVED` | thanks, ok, a question | a short reply |
 | `HANDOFF` | anything except STOP or abuse | a holding reply; **no write**, even for a repeated confirmation (only the retry job resumes ops) |
 | Any non-terminal state | STOP, alone or with abuse | one acknowledgement, opt-out op, `CLOSED`, `outcome=opt_out`; then `[]` forever |
-| Any non-terminal state | abuse without STOP | one polite close with `OPS_CONTACT`, **no delivery-outcome write**, `CLOSED`, `outcome=closed`; then `[]` (a later STOP is still honoured, row 2) |
+| Any non-terminal state | abuse without STOP | one polite close with `OPS_CONTACT`, **no delivery-outcome write**, `CLOSED`, `outcome=closed` if no action outcome exists, otherwise the action outcome is kept (lead decision, v1.2; C3.2); then `[]` (a later STOP is still honoured, row 2) |
 
 Only STOP and abuse close a conversation.
 
@@ -705,12 +751,12 @@ Every per-attempt HTTP timeout is capped at the time left. **No TMS request star
 ### Index of new names (for R-01)
 | Name | Kind | Added by |
 |---|---|---|
-| `app.agent.orchestrator.start_conversation`, `handle_customer_message`, `tick` | functions | C-05a (`tick` body C-07); stand-in B-04, deleted in the C-05a merge |
-| `app.locks.conversation_lock`, `shipment_lock` (both with `timeout`), `LockBusy` | locks | B-04 |
+| `app.agent.orchestrator.start_conversation`, `handle_customer_message`, `tick` | functions | C-05a (`tick` body C-07); stand-in B-04 (`app.api.eval.STAND_IN`, seam `_orchestrator`, `resolve_orchestrator`, `orchestrator_kind`), deleted by B-05 |
+| `app.locks.conversation_lock`, `shipment_lock` (both with `timeout`), `LockBusy` | locks | B-04 (built; `outbox.shipment_lock` is gone) |
 | `app.tms.client.get_client`, `client_for_conversation`, `set_client_builder`, `Deadline`; `RateLimiter.acquire(timeout=)`; `TmsError.deadline_exceeded`; `deadline=` on reads, `write` and `outbox.execute`; the httpx `Timeout` split | client | B-04 |
 | `WritebackResult` status `unconfirmed`; event `writeback_unconfirmed`; the C1.2 execute order (shipment lock, `populate_existing`) | outbox | B-04 |
 | `app/api/eval.py` routes (C4) with the scoped 422 rule and the flag gate; `/health` `"orchestrator"` key | API | B-04 |
-| mock "commit then hang" mode | mock | B-04 |
+| mock `HANG_WRITE_RATE`, `HANG_S`, `HANG_RELEASE` ("commit then hang"), `FORCE_429_RETRY_AFTER` | mock | B-04 |
 | settings `WRITE_DEADLINE_S`, `TMS_WRITE_ATTEMPT_TIMEOUT_S`, `READBACK_RESERVE_S`, `TMS_READ_DEADLINE_S`, `START_DEADLINE_S` | config | B-04 |
 | `UTCDateTime`, `ensure_utc`; `OptOut` (tenant, AWB) shape; `WritebackOp.executions`, `next_retry_at`; settings `POLL_ENABLED`, `WEBHOOK_SECRET`, `PHONE_HMAC_SECRET` | models, config | B-06a |
 | `db.py`: engine `hide_parameters=True`, SQLite `connect_args` `timeout=30` | db | B-06a |
@@ -720,12 +766,13 @@ Every per-attempt HTTP timeout is capped at the time left. **No TMS request star
 | Event type `tms_read_failed` | event | B-04, C-05a |
 | Event types `takeover`, `hand_back` | events | B-10 |
 
-Names on B-03's branch (under R-02), relied on here:
+Names B-03 added (merged `16096bc`), relied on here (see also C2.6):
 - **Client:** `TmsResponse` (`.replayed`); `TmsError.code`, `tms_message`, `attempts`, `uncertain`; `get_ndr_page`; `iter_ndr_pages(..., status=)`; `get_pincode`; `create_sandbox_ndr`.
-- **Outbox:** `WritebackResult.replayed`; `writeback_blocked` reason `tms_has_reattempt` with `tms_booking`; `adapter.existing_reattempt` returning `{date, slot, count, source}`.
-- **Mock:** `POST /v1/sandbox/ndr`, `FORCE_REPLAY_409`, `FAIL_READBACK`, `FAIL_NEXT_WRITES`, `GET|POST /v1/_debug/chaos`, `POST /v1/_debug/shipments/{awb}/delivery_failed`.
+- **Outbox:** `WritebackResult.replayed`, `WritebackResult.landed`; `writeback_blocked` reason `tms_has_reattempt` with `tms_booking`; `adapter.existing_reattempt` returning `{date, slot, count, source}`; `adapter.ShapeError`, `check_shipment`, `is_write_summary`, `WRITE_SUMMARY_KEYS`.
+- **Mock:** `POST /v1/sandbox/ndr`, `FORCE_REPLAY_409` (error code `IDEMPOTENCY_CONFLICT`), `FAIL_READBACK`, `FAIL_NEXT_WRITES`, `GET|POST /v1/_debug/chaos`, `POST /v1/_debug/shipments/{awb}/delivery_failed`.
 
 Existing names on `main` relied on here:
+- **B-06a:** `create_app`, `app.state.settings`, `app.state.scheduler`, `/health` `"poll"`, `missing_schema`, `verify_schema`, `SchemaMismatch` (C3.11).
 - **Backend:** `key_fingerprint`, `limiter_for`, `RateLimiter`, `TmsClient` (`get_ndr`, `get_shipment`, `pincode_serviceable`, `iter_ndr_pages`, `write`, the `sleep` parameter), `TmsError`, `outbox.execute`, `outbox.idempotency_key`, `WritebackResult`, `upsert_ndr`, `poll_once(on_new=)`, `add_event`, `session_scope`, `init_db`, `utcnow`, the models' fields, settings incl. `OPS_CONTACT`, and the mock's `RATE_LIMIT_PER_MIN`, `CHAOS_500_RATE`, `CHAOS_LOST_WRITE_RATE`, `/v1/sandbox/tenants`, `/v1/_debug/*`.
 - **On `main` since `04961fc`:** C-02's `app.safety.pii.phone_hmac`, `mask_pii`, `install_log_filter` and `PiiLogFilter`; `app.safety.guard.check_promise` and `is_stop`. C-01's `app.agent.lang.LANGUAGES`, `UNDETERMINED`, `detect_language`; `app.agent.slots.check`, `format_date_slot`, `to_ist`, `ist_today`.
 
@@ -750,3 +797,12 @@ Existing names on `main` relied on here:
   - **F11:** wall clock in orchestrator mode, chaos rates explicitly 0, expected dates per case (C2.5).
   - **F13:** flag gate before body validation; 422 override scoped to the eval routes (C4.2).
   - **B-03 surface folded in:** `attempts` = write attempts only; `tms_booking`; `replayed`; client methods; `TmsError` fields; mock knobs.
+- **v1.2 (Tue 22 Dec 2026, B-04; additive except where marked).** Pending gate R-04.
+  - **Built by B-04** (markers updated): `app.locks` (C1.2), `get_client`/`client_for_conversation`/`set_client_builder`, `Deadline`, `RateLimiter.acquire(timeout=)`, `TmsError.deadline_exceeded`, `deadline=` on reads/`write`/`send` (C2.2, C2.3), the eval routes and `/health` `"orchestrator"` (C1, C4), settings `WRITE_DEADLINE_S`, `TMS_WRITE_ATTEMPT_TIMEOUT_S`, `READBACK_RESERVE_S`, `TMS_READ_DEADLINE_S`, `START_DEADLINE_S` (C3.9), mock knobs (C2.5).
+  - **Breaking (signature):** `outbox.execute(session, client, shipment, action, payload, *, conversation_id=None, deadline=None)`; `conversation_id` is keyword-only and `timeout=` is removed; `outbox.shipment_lock` moved to `app.locks.shipment_lock` (a context manager). Consumers: C-05a (already uses the keyword form per C1.3 rule 3), B-05.
+  - **R-01 N1 (lead decision):** `execute` on a non-final op re-sends under the same key as one execution (C1.2 step 5, C3.4); C1.3 rule 14 states that the orchestrator never re-confirms within a conversation. **R-01 N2:** a lock-timeout `unconfirmed` changes no op and leaves `next_retry_at` unset (C1.2 step 3).
+  - **C2.3:** waits that would reach the deadline end the call at once; the limiter raises at once; a pre-check that runs out of time is `unconfirmed` (new table row).
+  - **C3.4:** B-03's result mapping table (2xx-only success; 3xx, 401/403/404 and code-less 4xx → `failed`; 409 not visible on read-back → `failed`), `WritebackResult.landed`, `executions` counting, `next_retry_at` backoff built.
+  - **C1 stand-in lifetime (lead decision, R-00b):** deleted by B-05, not in the C-05a merge; seam names added.
+  - **C-05a clarifications (lead decisions):** TMS-only booking at start → `RESOLVED`, `outcome=reattempt`, `op_id: null`, `source: "tms"` (C3.2, C3.6); abuse after a booking keeps the action outcome and sets `CLOSED` (C3.2, C4.5); the RESOLVED slot-change reply is the `slot_change_handoff` template, with no date promised yet (C4.5); C1.3 rule 6 unchanged (`failed` → "not confirmed yet").
+  - **Catch-up:** C2.6 (B-03 adapter surface: `ShapeError`, `check_shipment`, `is_write_summary`, `WRITE_SUMMARY_KEYS`), C3.11 (B-06a: `create_app`, `app.state`, `/health`, `missing_schema`, `verify_schema`, `SchemaMismatch`), mock `IDEMPOTENCY_CONFLICT`, event keys `landed` and `summary_mismatch` (C3.5).
