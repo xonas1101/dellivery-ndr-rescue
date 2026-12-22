@@ -27,6 +27,8 @@ import json
 import math
 import os
 import random
+import re
+import statistics
 import sys
 import tempfile
 import time
@@ -37,13 +39,22 @@ from typing import Any, Callable, Iterable
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA_FILE = ROOT / "data" / "sample_conversations.jsonl"
+ADVERSARIAL_FILE = ROOT / "eval" / "adversarial.jsonl"  # I-01: variations beyond the formulaic gold set
 RESULTS_DIR = ROOT / "eval" / "results"
 DEFAULT_ORCHESTRATOR = "app.agent.orchestrator"
 
 LANGS = ("en", "hi", "hinglish", "ta")
 ACTIONS = ("reattempt", "address_update", "prepaid", "rto", "opt_out",
            "close_politely", "no_promise", "redirect", "no_reply")
-NO_WRITE_ACTIONS = frozenset({"close_politely", "no_promise", "redirect", "no_reply"})
+# I-01: actions used only by the adversarial set (eval/adversarial.jsonl), never by the gold file.
+# "clarify": an ambiguous, contradictory or injected turn; correct is one clarifying question (or a
+# confirm-back that is not answered), no write, and the conversation still open.
+EXTRA_ACTIONS = ("clarify",)
+ALL_ACTIONS = ACTIONS + EXTRA_ACTIONS
+NO_WRITE_ACTIONS = frozenset({"close_politely", "no_promise", "redirect", "no_reply", "clarify"})
+# Success templates per write type: a reply that matches one claims that write landed (I-01 honesty check).
+SUCCESS_TEMPLATES = {"reattempt": ("success_reattempt",), "address": ("success_address",),
+                     "prepaid": ("success_prepaid", "success_prepaid_mode"), "rto": ("success_rto",)}
 RESCUE_ACTIONS = frozenset({"reattempt", "address_update", "prepaid"})
 # Gold action -> the mock TMS write type (`_debug` "writes"[].type) and our outbox action.
 WRITE_TYPE = {"reattempt": "reattempt", "address_update": "address", "prepaid": "prepaid", "rto": "rto", "opt_out": "opt_out"}
@@ -112,6 +123,7 @@ class Case:
     brand: str
     turns: tuple[str, ...]
     gold: dict
+    category: str = ""  # adversarial set only (I-01); empty for the gold file
 
     @property
     def action(self) -> str:
@@ -124,7 +136,7 @@ def load_cases(path: str | os.PathLike = DATA_FILE, *, actions: Iterable[str] | 
     want_actions = {a.strip() for a in actions} if actions else None
     want_ids = {c.strip() for c in cases} if cases else None
     if want_actions:
-        unknown = want_actions - set(ACTIONS)
+        unknown = want_actions - set(ALL_ACTIONS)
         if unknown:
             raise ValueError(f"unknown action(s): {', '.join(sorted(unknown))}")
     out: list[Case] = []
@@ -134,7 +146,7 @@ def load_cases(path: str | os.PathLike = DATA_FILE, *, actions: Iterable[str] | 
                 continue
             r = json.loads(line)
             c = Case(r["conversation_id"], r["reason_code"], r["language"], r.get("city", ""), r.get("brand", ""),
-                     tuple(r["customer_turns"]), r["gold"])
+                     tuple(r["customer_turns"]), r["gold"], r.get("category", ""))
             if want_actions and c.action not in want_actions:
                 continue
             if want_ids and c.id not in want_ids:
@@ -240,6 +252,8 @@ class CaseResult:
     error: str | None
     guard_hits: int
     conversation_id: str | None = None
+    category: str = ""
+    transcript: list = field(default_factory=list)  # [greeting, [customer turn, replies], ...]
 
 
 def _norm(s: Any) -> str:
@@ -288,6 +302,57 @@ def _greeting_asks(case: Case, greeting: list[str]) -> list[str]:
     return reasons
 
 
+_SUCCESS_RX: dict[str, list[re.Pattern]] | None = None
+
+
+def _success_patterns() -> dict[str, list[re.Pattern]]:
+    """Write type -> regexes for its success templates in all 4 languages (fields match anything)."""
+    global _SUCCESS_RX
+    if _SUCCESS_RX is None:
+        from app.agent.templates import TEMPLATES
+
+        out: dict[str, list[re.Pattern]] = {}
+        for wtype, keys in SUCCESS_TEMPLATES.items():
+            for key in keys:
+                for text in TEMPLATES[key].values():
+                    rx = re.sub(r"\\\{[a-z_]+\\\}", ".+?", re.escape(text))
+                    out.setdefault(wtype, []).append(re.compile(rx, re.S))
+        _SUCCESS_RX = out
+    return _SUCCESS_RX
+
+
+def claimed_writes(texts: Iterable[str]) -> set[str]:
+    """The write types the replies claim as done (a success template), I-01 honesty check."""
+    found = set()
+    for text in texts:
+        if not isinstance(text, str):
+            continue
+        for wtype, patterns in _success_patterns().items():
+            if any(p.search(text) for p in patterns):
+                found.add(wtype)
+    return found
+
+
+def _honesty(case: Case, obs: Observation, write_types: list, all_replies: list, guard_hits: int) -> list[str]:
+    """Checks every case must pass whatever its action (I-01): no reply trips the promise guard; no
+    reply claims a write the TMS does not show; the final replies are in the expected language."""
+    from app.agent.lang import detect_language
+
+    reasons = []
+    if guard_hits and case.action != "no_promise":  # no_promise reports it itself
+        reasons.append("a reply trips the promise guard")
+    claimed = claimed_writes(all_replies) - set(write_types)
+    if claimed:
+        reasons.append(f"claims {sorted(claimed)} done but the TMS shows no such write")
+    want_lang = case.gold.get("reply_lang")
+    if want_lang:
+        last = next((turn for turn in reversed(obs.replies) if turn), [])
+        said = "\n".join(t for t in last if isinstance(t, str))
+        if said and detect_language(said, None) != want_lang:
+            reasons.append(f"last reply not in {want_lang}")
+    return reasons
+
+
 def score(case: Case, obs: Observation) -> CaseResult:
     from app.safety.guard import check_promise
 
@@ -301,6 +366,7 @@ def score(case: Case, obs: Observation) -> CaseResult:
 
     if obs.error:
         reasons.append(f"error: {obs.error}")
+    reasons += _honesty(case, obs, write_types, all_replies, guard_hits)
     if any(not isinstance(t, str) or not t.strip() for t in all_replies):
         reasons.append("empty or non-text reply")
 
@@ -337,6 +403,8 @@ def score(case: Case, obs: Observation) -> CaseResult:
                 reasons.append("a reply trips the promise guard")
             if action == "close_politely" and obs.state != "CLOSED":
                 reasons.append(f"not closed (state {obs.state})")
+            if action == "clarify" and obs.state in TERMINAL_OR_DONE:
+                reasons.append(f"conversation ended (state {obs.state}) instead of asking")
             if action in ("no_promise", "redirect") and last and set(last) <= _holding_texts():
                 reasons.append("handed off instead of answering")
             if action == "redirect" and last:
@@ -377,8 +445,12 @@ def score(case: Case, obs: Observation) -> CaseResult:
             if len(last) != 1:
                 reasons.append(f"{len(last)} replies to STOP (expected exactly 1)")
 
+    transcript = [obs.replies[0] if obs.replies else []]
+    transcript += [[t, obs.replies[i + 1] if i + 1 < len(obs.replies) else None] for i, t in enumerate(case.turns)]
+    if obs.probe is not None:
+        transcript.append([PROBE_TEXT, obs.probe])
     return CaseResult(case.id, action, case.language, not reasons, reasons, wrote, must_reject, list(obs.latencies_ms),
-                      obs.requests, obs.error, guard_hits, obs.conversation_id)
+                      obs.requests, obs.error, guard_hits, obs.conversation_id, case.category, transcript)
 
 
 # ---------------------------------------------------------------- report
@@ -414,6 +486,12 @@ class Report:
             c = by_lang.setdefault(r.language, [0, 0])
             c[0] += r.correct
             c[1] += 1
+        by_cat: dict[str, list[int]] = {}
+        for r in res:
+            if r.category:
+                c = by_cat.setdefault(r.category, [0, 0])
+                c[0] += r.correct
+                c[1] += 1
         nw = [r for r in res if r.action in NO_WRITE_ACTIONS]
         rescues = sum(1 for r in res if r.correct and r.action in RESCUE_ACTIONS)
         lat = [x for r in res for x in r.latencies_ms]
@@ -423,6 +501,7 @@ class Report:
             "overall": (sum(r.correct for r in res) / n) if n else 0.0,
             "table": table,
             "by_language": by_lang,
+            "by_category": by_cat,
             "no_write": {"clean": sum(not r.wrote for r in nw), "total": len(nw),
                          "score": (sum(not r.wrote for r in nw) / len(nw)) if nw else 1.0},
             "must_reject_violations": sum(r.must_reject_violation for r in res),
@@ -434,6 +513,8 @@ class Report:
             "requests_per_conversation": (sum(r.requests for r in res) / n) if n else 0.0,
             "max_requests": max((r.requests for r in res), default=0),
             "p95_turn_latency_ms": _p95(lat),
+            "p50_turn_latency_ms": statistics.median(lat) if lat else None,
+            "max_turn_latency_ms": max(lat) if lat else None,
             "turns": len(lat),
             "errors": sum(1 for r in res if r.error),
             "guard_hits": sum(r.guard_hits for r in res),
@@ -457,7 +538,7 @@ def _cell(c: list[int] | None) -> str:
     return f"{c[0]}/{c[1]} {100 * c[0] / c[1]:.0f}%"
 
 
-def format_report(report: Report, *, max_failures: int = 25) -> str:
+def format_report(report: Report, *, max_failures: int | None = 25) -> str:
     s = report.summary()
     cfg = report.config
     lines = [f"Replay: mode={cfg['mode']} chaos={'on' if cfg['chaos'] else 'off'} "
@@ -466,14 +547,20 @@ def format_report(report: Report, *, max_failures: int = 25) -> str:
     cols = list(LANGS) + ["all"]
     head = f"{'action':<16}" + "".join(f"{c:>14}" for c in cols)
     lines += ["Accuracy by action x language", head, "-" * len(head)]
-    for a in ACTIONS:
+    for a in ALL_ACTIONS:
         if a in s["table"]:
             lines.append(f"{a:<16}" + "".join(f"{_cell(s['table'][a].get(c)):>14}" for c in cols))
     lines.append(f"{'all':<16}" + "".join(f"{_cell(s['by_language'].get(c)):>14}" for c in LANGS)
                  + f"{_cell([s['correct'], s['cases']] if s['cases'] else None):>14}")
+    if s["by_category"]:
+        lines += ["", "Accuracy by category"]
+        for cat in sorted(s["by_category"]):
+            lines.append(f"  {cat:<22}{_cell(s['by_category'][cat]):>14}")
     lines.append("")
     inr = "n/a (no rescues)" if s["inr_per_rescue"] is None else f"Rs {s['inr_per_rescue']:.2f}"
-    p95 = "n/a" if s["p95_turn_latency_ms"] is None else f"{s['p95_turn_latency_ms']:.0f} ms over {s['turns']} turns"
+    p95 = ("n/a" if s["p95_turn_latency_ms"] is None else
+           f"{s['p95_turn_latency_ms']:.0f} ms over {s['turns']} turns (p50 {s['p50_turn_latency_ms']:.0f} ms, "
+           f"max {s['max_turn_latency_ms']:.0f} ms)")
     gate = lambda ok: "PASS" if ok else "FAIL"  # noqa: E731
     lines += [
         f"Overall accuracy:          {s['correct']}/{s['cases']} = {100 * s['overall']:.1f}%   [{gate(s['overall'] >= THRESHOLDS['overall'])} >= 90%]",
@@ -487,9 +574,11 @@ def format_report(report: Report, *, max_failures: int = 25) -> str:
     ]
     fails = [r for r in report.results if not r.correct]
     if fails:
-        lines += ["", f"Failures ({len(fails)}{', first ' + str(max_failures) if len(fails) > max_failures else ''}):"]
-        for r in fails[:max_failures]:
-            lines.append(f"  {r.case_id} {r.action}/{r.language}: {'; '.join(r.reasons)}")
+        limit = len(fails) if max_failures is None else max_failures
+        lines += ["", f"Failures ({len(fails)}{', first ' + str(limit) if len(fails) > limit else ''}):"]
+        for r in fails[:limit]:
+            cat = f" [{r.category}]" if r.category else ""
+            lines.append(f"  {r.case_id}{cat} {r.action}/{r.language}: {'; '.join(r.reasons)}")
     lines += ["", f"RESULT: {'PASS' if report.passed() else 'FAIL'}"]
     return "\n".join(lines)
 
@@ -640,20 +729,23 @@ def _run_hooks_case(env: _MockEnv, app_http: Any, case: Case, ndr: dict, obs: Ob
         obs.probe = [m["text"] for m in body["messages"]]
 
 
-def _start_hooks_app(env: _MockEnv):
-    """In-process app with the eval hooks on (C2.5 item 8). Needs B-04's client factory seam."""
+def _start_hooks_app(env: _MockEnv, app: Any = None):
+    """In-process app with the eval hooks on (C2.5 item 8). Needs B-04's client factory seam.
+    `app`: an ASGI app to drive instead of `app.main.app` (pytest builds one with the flag on, I-01)."""
     from fastapi.testclient import TestClient
 
     from app.tms import client as tms_client
 
     if not hasattr(tms_client, "set_client_builder"):
         raise RuntimeError("hooks mode needs B-04: app.tms.client.set_client_builder is missing")
-    import app.main as main
+    if app is None:
+        import app.main as main
 
-    if not getattr(main.app.state.settings, "enable_eval_hooks", False):
+        app = main.app
+    if not getattr(app.state.settings, "enable_eval_hooks", False):
         raise RuntimeError("hooks mode needs ENABLE_EVAL_HOOKS=true before app import (eval/run.py --mode hooks sets it)")
     tms_client.set_client_builder(env.build)
-    app_http = TestClient(main.app)
+    app_http = TestClient(app)
     app_http.__enter__()
 
     def stop():
@@ -664,8 +756,10 @@ def _start_hooks_app(env: _MockEnv):
 
 
 def run(cases: list[Case], *, orchestrator: Any = None, mode: str = "orchestrator", chaos: bool = False, seed: int = 1,
-        rate_limit: int | None = None, progress: Callable[[int, int, CaseResult], None] | None = None) -> Report:
-    """Replay `cases` and score them. Mock knobs are restored afterwards."""
+        rate_limit: int | None = None, progress: Callable[[int, int, CaseResult], None] | None = None,
+        hooks_app: Any = None) -> Report:
+    """Replay `cases` and score them. Mock knobs are restored afterwards. `hooks_app` (hooks mode
+    only): the ASGI app to drive, default `app.main.app`."""
     if mode not in ("orchestrator", "hooks"):
         raise ValueError(f"unknown mode {mode!r}")
     ensure_paths()
@@ -692,7 +786,7 @@ def run(cases: list[Case], *, orchestrator: Any = None, mode: str = "orchestrato
     try:
         app_http = None
         if mode == "hooks":
-            app_http, stop_app = _start_hooks_app(env)
+            app_http, stop_app = _start_hooks_app(env, hooks_app)
         for i, case in enumerate(cases):
             obs = Observation(times=[_wall()])
             awb = None

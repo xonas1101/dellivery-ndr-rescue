@@ -223,6 +223,9 @@ _NOT_ORDERED = _lexicon(
     "did not place", "wrong person", "not mine", "never placed", "isn't mine", "is not mine",
     "re:(?<![a-z])(?:nobody|no\\s*one|noone|none\\s+of\\s+us)\\s+(?:[a-z]+\\s+){0,4}ordered(?![a-z])",
     "re:(?<![a-z])(?:isn'?t|is\\s+not|ain'?t)\\s+(?:my|our)\\s+order(?![a-z])",
+    # I-01: "Who ordered this? Not me", "someone else ordered it" (an order word is required).
+    "re:(?<![a-z])ordered(?![a-z])[^.!?\\n]{0,30}[.!?,]?\\s*(?:it'?s\\s+|it\\s+was\\s+|definitely\\s+)?not\\s+(?:me|us)(?![a-z])",
+    "re:(?<![a-z])(?:someone|somebody|some\\s+one)\\s+else\\s+(?:must\\s+have\\s+|has\\s+|might\\s+have\\s+)?ordered(?![a-z])",
     "not ours", "isn't ours", "wrong parcel", "wrong package",
     "re:(?<![a-z])(?:didn'?t|did\\s+not|didnt|never|haven'?t|have\\s+not)\\s+(?:buy|bought|purchase|purchased)(?![a-z])",
     # hinglish
@@ -275,6 +278,8 @@ _WANT_DELIVERY = _lexicon(
     # en
     "want it", "need it", "deliver", "redeliver", "re-deliver", "come again", "try again",
     "send again", "reattempt", "re-attempt", "another time", "send it", "bring it", "come",
+    # I-01: "I want the parcel", "still need my order" (a refusal word still wins: "don't want the parcel").
+    "re:(?<![a-z])(?:want|need)\\s+(?:the|my|this|that|our)\\s+(?:parcel|order|package|delivery|product|item)(?![a-z])",
     # hinglish
     "chahiye", "chaiye", "bhej do", "bhejo", "bhejiye", "bhej dena", "aa jao", "aao", "aaiye",
     "aa jaiye", "dobara", "phir se", "de jao", "de jaiye",
@@ -367,6 +372,24 @@ _OPENER = _lexicon(
     "வீட்டில் இல்லை", "வீட்டில் இல்ல", "மன்னிக்கவும்", "சாரி",
 )
 
+# Greetings and small talk that contain a slot or day word ("Good morning", "How are you doing
+# today?", "शुभ प्रभात", "காலை வணக்கம்"): replaced by "hello" before any parsing, so they are openers,
+# never slot requests (I-01). A real request in the same turn is still read ("Good morning, deliver
+# tomorrow evening").
+_GREETING_TIME = re.compile(
+    r"(?<![a-z])good\s+(?:morning|mrng|mornin|afternoon|evening|evng|night|nite|day)(?![a-z])"
+    r"|(?<![a-z])(?:have|wish\s+you)\s+an?\s+(?:good|nice|great|lovely)\s+(?:day|morning|afternoon|evening|night)(?![a-z])"
+    r"|(?<![a-z])how\s+(?:are|r)\s+(?:you|u)(?:\s+(?:doing|keeping))?(?:\s+(?:today|this\s+(?:morning|evening)))?(?![a-z])"
+    r"|(?<![a-z])(?:suprabhat|shubh\s+prabhat|good\s+morning\s+ji)(?![a-z])"
+    r"|शुभ\s*(?:प्रभात|संध्या|रात्रि|दिन)|सुप्रभात"
+    r"|(?:காலை|மாலை|இனிய\s+காலை|இனிய\s+மாலை)\s*வணக்கம்",
+    re.I)
+
+
+def _neutral_greetings(text: str) -> str:
+    return _GREETING_TIME.sub(" hello ", text)
+
+
 # ---------------------------------------------------------------- bare confirmations
 
 _YES_PHRASES = """
@@ -380,7 +403,9 @@ haan|haa|han|ha|haanji|haan ji|ji|ji haan|jee|theek hai|thik hai|theek|thik|sahi
 accha|acha|achha|chalega|ho jayega|kar do|pakka|theek h|thik h|sahi h|
 हाँ|हां|हा|हाँजी|हांजी|जी|जी हाँ|जी हां|ठीक है|ठीक|सही है|सही|बिल्कुल|बिलकुल|ओके|हाँ जी|हां जी|
 कर दो|कर दीजिए|चलेगा|
-ஆம்|ஆமாம்|ஆமா|ஆமாங்க|சரி|சரிங்க|சரிதான்|சரி தான்|ஓகே|ஓக்கே|செய்யுங்கள்
+ஆம்|ஆமாம்|ஆமா|ஆமாங்க|சரி|சரிங்க|சரிதான்|சரி தான்|ஓகே|ஓக்கே|செய்யுங்கள்|
+corect|currect|corret|correcct|corrct|crct|rite|ryt|ryte|thats rite|that's rite|yesh|yas|okie|okies|
+hn|hnji|hn ji|hanji|haa ji|sahi he|theek he|thik he|thik hai ji|सही हे|ठीक हे|aama|aamam|aamaa|sari|seri
 """
 _NO_PHRASES = """
 no|nope|nah|n|not correct|incorrect|wrong|that's wrong|thats wrong|is wrong|not right|
@@ -504,9 +529,17 @@ _LEADING_FILLER = re.compile(
     r"^\s*(?:(?:sorry|ok|okay|yes|so|and)\s*[,.]?\s*)?"
     r"(?:it\s+is|it's|its|this\s+is|here\s+is|my\s+(?:new\s+|correct\s+|full\s+)?address\s+is|"
     r"(?:the\s+)?(?:new\s+|correct\s+|full\s+|right\s+)?address\s*(?:is)?\s*[:\-]?|"
+    r"(?:mera|meraa|hamara)\s+(?:naya\s+|sahi\s+|pura\s+|poora\s+)?(?:address|pata)\s*(?:hai|is|h)?|"
+    r"(?:naya|sahi|pura|poora)\s+(?:address|pata)\s*(?:hai|is|h)?|"
     r"मेरा\s+पता|नया\s+पता|सही\s+पता|पता)\s*[:\-]?\s*",
     re.I,
 )
+# I-01: a greeting before the address ("Hi, my address is ...", "namaste, mera address hai ...") is
+# never part of line1. Dropped (repeatedly) before the leading filler.
+_LEADING_GREETING = re.compile(
+    r"^\s*(?:hi+|hello|helo|hey|namaste|namaskar|vanakkam|नमस्ते|नमस्कार|வணக்கம்)"
+    r"(?:\s+(?:there|sir|madam|mam|ji|jee|bhaiya|bhai|team))?\s*[,.!]+\s*|^\s*(?:sir|madam|ji|bhaiya)\s*[,.!]+\s*",
+    re.I)
 _LANDMARK_PREFIX = re.compile(
     r"^(?:landmark|near(?:by)?|nr\.?|close\s+to|next\s+to|beside)(?![a-z])\s*(?:is\b)?\s*[:\-]?\s*(.+)$", re.I)
 _LANDMARK_KEEP_PREFIX = re.compile(r"^(?:opp(?:osite)?\.?|behind|in\s+front\s+of)\s+.+$", re.I)
@@ -623,6 +656,8 @@ def _parse_address(text: str, lenient: bool, now: datetime | None = None) -> Add
         stripped = stripped[:start] + "," + stripped[end:]
     stripped = _ABBREVIATION_DOT.sub(r"\1", stripped)
     body = stripped[_address_start(stripped):]
+    while (trimmed := _LEADING_GREETING.sub("", body, count=1)) != body:
+        body = trimmed
     body = _LEADING_FILLER.sub("", body, count=1)
 
     raw_parts = []
@@ -875,8 +910,9 @@ def understand(
     detector (`safety.guard.is_stop`); without it STOP is never reported. Its exceptions propagate.
     """
     original = _nfc((text or "")[:MAX_CHARS]).replace("’", "'")  # curly apostrophe
-    lowered = original.lower()
     lang = detect_language(original, lang_context)
+    original = _neutral_greetings(original)
+    lowered = original.lower()
     no_phone = _PHONE.sub(" , ", original)
     no_phone_lower = no_phone.lower()
 
