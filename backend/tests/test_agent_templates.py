@@ -26,6 +26,7 @@ SAMPLE = {
     "city": "Bengaluru",
     "ops_contact": "ops desk 080-0000-0000",
     "options": [(date(2026, 12, 22), "afternoon"), (date(2026, 12, 22), "evening")],
+    "amount": "399",
 }
 
 
@@ -185,12 +186,18 @@ def test_injected_promise_in_a_field_is_blocked():
         T.render("greeting_refused", "hinglish", brand="Free delivery mein")
 
 
-def test_prepaid_mentions_link_but_never_an_amount():
+def test_prepaid_mentions_link_and_only_the_confirm_back_names_the_amount():
+    # C-05b: the confirm-back names the COD amount read from the TMS; nothing else quotes a price.
     for lang in LANGUAGES:
-        for key in ("confirm_prepaid", "success_prepaid", "greeting_cod_not_ready"):
+        for key in ("confirm_prepaid", "confirm_prepaid_no_amount", "success_prepaid", "greeting_cod_not_ready"):
             text = rendered(key, lang)
-            assert "₹" not in text and not re.search(r"\b(?:rs|inr)\b", text, re.I), (key, lang)
             assert re.search(r"link|लिंक|லிங்க்", text, re.I), (key, lang)
+            if key == "confirm_prepaid":
+                assert "₹399" in text, (key, lang)
+            else:
+                assert "₹" not in text and not re.search(r"\b(?:rs|inr)\b", text, re.I), (key, lang)
+        for key in ("success_prepaid_mode", "confirm_retry_prepaid"):
+            assert "₹" not in rendered(key, lang), (key, lang)
 
 
 # ---------------------------------------------------------------- AC5: yes/no inventory

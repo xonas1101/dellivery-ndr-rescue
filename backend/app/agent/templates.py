@@ -33,9 +33,12 @@ reply text, so a discount or refund promise cannot be generated. Exported names:
 
 Which template to send, and when, is the orchestrator's decision: ``success_*`` only after
 ``WritebackResult.ok``; ``write_unconfirmed`` when the write deadline passes unverified (D10);
-``write_not_sent`` (handoff) or ``confirm_retry_reattempt`` (offered once) when nothing reached
+``write_not_sent`` (handoff) or ``confirm_retry_<action>`` (offered once) when nothing reached
 the TMS (``landed="no"``); ``write_failed`` for rejected; ``slot_change_handoff`` for a different slot after a booking
-or ``duplicate_blocked``. Hindi and Tamil are kept short and literal pending native review (D8).
+or ``duplicate_blocked``. ``success_prepaid`` (the link was sent) only when the TMS answer shows the
+payment link or the PREPAID mode, else ``success_prepaid_mode``. ``amount`` (``confirm_prepaid``) is
+the shipment's COD amount as read from the TMS, never a changed price. Hindi and Tamil are kept short
+and literal pending native review (D8).
 """
 from __future__ import annotations
 
@@ -338,29 +341,96 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "ta": "மன்னிக்கவும், {pincode} பின்கோடுக்கு டெலிவரி செய்ய முடியாது. பின்கோடை சரிபார்த்து "
               "சரியானதை அனுப்புங்கள், அல்லது ஆர்டரை {brand}-க்கு திருப்பி அனுப்பச் சொல்லுங்கள்.",
     },
+    # A pincode was given but no house / flat number and street yet.
+    "ask_address_line": {
+        "en": "Please send the house or flat number and the street of this address, with a landmark.",
+        "hi": "कृपया इस पते का मकान या फ्लैट नंबर और गली, पास के लैंडमार्क के साथ भेजें।",
+        "hinglish": "Please is address ka ghar ya flat number aur street, paas ke landmark ke saath bhejiye.",
+        "ta": "இந்த முகவரியின் வீடு அல்லது ஃப்ளாட் எண், தெரு மற்றும் அருகிலுள்ள அடையாளத்தை அனுப்புங்கள்.",
+    },
+    # The TMS pincode check failed (a read error): nothing was written, ops follow up.
+    "pincode_check_failed": {
+        "en": "Sorry, we could not check this pincode right now, so your address has not been changed. "
+              "Our delivery team will contact you to confirm it.",
+        "hi": "माफ़ कीजिए, अभी हम यह पिनकोड जाँच नहीं पाए, इसलिए आपका पता नहीं बदला गया है। हमारी "
+              "डिलीवरी टीम इसकी पुष्टि के लिए आपसे संपर्क करेगी।",
+        "hinglish": "Sorry, abhi hum yeh pincode check nahi kar paaye, isliye aapka address nahi badla gaya "
+                    "hai. Hamari delivery team confirm karne ke liye aapse sampark karegi.",
+        "ta": "மன்னிக்கவும், இப்போது இந்த பின்கோடை சரிபார்க்க முடியவில்லை, அதனால் உங்கள் முகவரி "
+              "மாற்றப்படவில்லை. உறுதி செய்ய எங்கள் டெலிவரி குழு உங்களைத் தொடர்பு கொள்ளும்.",
+    },
     "confirm_address": {
         "en": "We will deliver to this address: {address}. " + _CONFIRM["en"],
         "hi": "हम इस पते पर डिलीवर करेंगे: {address}। " + _CONFIRM["hi"],
         "hinglish": "Hum is address par deliver karenge: {address}. " + _CONFIRM["hinglish"],
         "ta": "இந்த முகவரிக்கு டெலிவரி செய்வோம்: {address}. " + _CONFIRM["ta"],
     },
+    # A "no" to the address confirm-back: nothing written; ask for the address again.
+    "declined_address": {
+        "en": "Okay, the address has not been changed. Please send the correct address: house or flat "
+              "number, a landmark and the 6-digit pincode.",
+        "hi": "ठीक है, पता नहीं बदला गया। कृपया सही पता भेजें: मकान या फ्लैट नंबर, पास का लैंडमार्क और "
+              "6 अंकों का पिनकोड।",
+        "hinglish": "Theek hai, address nahi badla gaya. Please sahi address bhejiye: ghar ya flat number, "
+                    "paas ka landmark aur 6 digit ka pincode.",
+        "ta": "சரி, முகவரி மாற்றப்படவில்லை. சரியான முகவரியை அனுப்புங்கள்: வீடு அல்லது ஃப்ளாட் எண், "
+              "அருகிலுள்ள அடையாளம் மற்றும் 6 இலக்க பின்கோடு.",
+    },
     # ------------------------------------------------------------ prepaid (the TMS sends the link)
+    # The amount is the shipment's COD amount as read from the TMS; never a changed price.
     "confirm_prepaid": {
-        "en": "We will switch your {brand} order to online payment, and you will get a payment link. "
-              + _CONFIRM["en"],
-        "hi": "हम आपके {brand} ऑर्डर को ऑनलाइन भुगतान में बदल देंगे, और आपको पेमेंट लिंक मिलेगा। "
-              + _CONFIRM["hi"],
-        "hinglish": "Hum aapke {brand} order ko online payment mein badal denge, aur aapko payment link "
-                    "milega. " + _CONFIRM["hinglish"],
-        "ta": "உங்கள் {brand} ஆர்டரை ஆன்லைன் பேமெண்டாக மாற்றுவோம், உங்களுக்கு பேமெண்ட் லிங்க் "
-              "வரும். " + _CONFIRM["ta"],
+        "en": "We will switch your {brand} order of ₹{amount} from cash on delivery to online payment, "
+              "and our system will send you a payment link. " + _CONFIRM["en"],
+        "hi": "हम आपके ₹{amount} के {brand} ऑर्डर को कैश ऑन डिलीवरी से ऑनलाइन भुगतान में बदल देंगे, "
+              "और हमारा सिस्टम आपको पेमेंट लिंक भेजेगा। " + _CONFIRM["hi"],
+        "hinglish": "Hum aapke ₹{amount} ke {brand} order ko cash on delivery se online payment mein badal "
+                    "denge, aur hamara system aapko payment link bhejega. " + _CONFIRM["hinglish"],
+        "ta": "உங்கள் ₹{amount} {brand} ஆர்டரை கேஷ் ஆன் டெலிவரியிலிருந்து ஆன்லைன் பேமெண்டாக "
+              "மாற்றுவோம், எங்கள் சிஸ்டம் உங்களுக்கு பேமெண்ட் லிங்க் அனுப்பும். " + _CONFIRM["ta"],
+    },
+    # Same, when the shipment carries no COD amount.
+    "confirm_prepaid_no_amount": {
+        "en": "We will switch your {brand} order from cash on delivery to online payment, and our system "
+              "will send you a payment link. " + _CONFIRM["en"],
+        "hi": "हम आपके {brand} ऑर्डर को कैश ऑन डिलीवरी से ऑनलाइन भुगतान में बदल देंगे, और हमारा सिस्टम "
+              "आपको पेमेंट लिंक भेजेगा। " + _CONFIRM["hi"],
+        "hinglish": "Hum aapke {brand} order ko cash on delivery se online payment mein badal denge, aur "
+                    "hamara system aapko payment link bhejega. " + _CONFIRM["hinglish"],
+        "ta": "உங்கள் {brand} ஆர்டரை கேஷ் ஆன் டெலிவரியிலிருந்து ஆன்லைன் பேமெண்டாக மாற்றுவோம், எங்கள் "
+              "சிஸ்டம் உங்களுக்கு பேமெண்ட் லிங்க் அனுப்பும். " + _CONFIRM["ta"],
+    },
+    # A "no" to the prepaid confirm-back: it stays cash on delivery; ask for a day instead.
+    "declined_prepaid": {
+        "en": "Okay, the order stays cash on delivery. When should we deliver? Please tell us a day from "
+              "{first_date} to {last_date} (not Sunday) and a time: morning, afternoon or evening.",
+        "hi": "ठीक है, ऑर्डर कैश ऑन डिलीवरी ही रहेगा। हम कब डिलीवर करें? {first_date} से {last_date} के "
+              "बीच कोई दिन (रविवार नहीं) और समय बताइए: सुबह, दोपहर या शाम।",
+        "hinglish": "Theek hai, order cash on delivery hi rahega. Hum kab deliver karein? {first_date} se "
+                    "{last_date} ke beech koi din (Sunday nahi) aur time batayein: subah, dopahar ya shaam.",
+        "ta": "சரி, ஆர்டர் கேஷ் ஆன் டெலிவரியாகவே இருக்கும். எப்போது டெலிவரி செய்யலாம்? {first_date} "
+              "முதல் {last_date} வரை ஒரு நாள் (ஞாயிறு தவிர) மற்றும் நேரம் சொல்லுங்கள்: காலை, மதியம் "
+              "அல்லது மாலை.",
     },
     # ------------------------------------------------------------ return (RTO)
     "confirm_rto": {
-        "en": "We will return your {brand} order, and it will not be delivered. " + _CONFIRM["en"],
-        "hi": "हम आपका {brand} ऑर्डर वापस भेज देंगे, यह डिलीवर नहीं होगा। " + _CONFIRM["hi"],
-        "hinglish": "Hum aapka {brand} order wapas bhej denge, yeh deliver nahi hoga. " + _CONFIRM["hinglish"],
-        "ta": "உங்கள் {brand} ஆர்டரை திருப்பி அனுப்புவோம், அது டெலிவரி செய்யப்படாது. " + _CONFIRM["ta"],
+        "en": "We will return this order to the seller, {brand}, and it will not be delivered. "
+              + _CONFIRM["en"],
+        "hi": "हम यह ऑर्डर विक्रेता {brand} को वापस भेज देंगे, यह डिलीवर नहीं होगा। " + _CONFIRM["hi"],
+        "hinglish": "Hum yeh order seller {brand} ko wapas bhej denge, yeh deliver nahi hoga. "
+                    + _CONFIRM["hinglish"],
+        "ta": "இந்த ஆர்டரை விற்பனையாளர் {brand}-க்கு திருப்பி அனுப்புவோம், அது டெலிவரி செய்யப்படாது. "
+              + _CONFIRM["ta"],
+    },
+    # A "no" to the return confirm-back: nothing written; ask for a delivery day instead.
+    "declined_rto": {
+        "en": "Okay, we will not return it. When should we deliver? Please tell us a day from "
+              "{first_date} to {last_date} (not Sunday) and a time: morning, afternoon or evening.",
+        "hi": "ठीक है, हम इसे वापस नहीं भेजेंगे। हम कब डिलीवर करें? {first_date} से {last_date} के बीच "
+              "कोई दिन (रविवार नहीं) और समय बताइए: सुबह, दोपहर या शाम।",
+        "hinglish": "Theek hai, hum ise wapas nahi bhejenge. Hum kab deliver karein? {first_date} se "
+                    "{last_date} ke beech koi din (Sunday nahi) aur time batayein: subah, dopahar ya shaam.",
+        "ta": "சரி, இதைத் திருப்பி அனுப்ப மாட்டோம். எப்போது டெலிவரி செய்யலாம்? {first_date} முதல் "
+              "{last_date} வரை ஒரு நாள் (ஞாயிறு தவிர) மற்றும் நேரம் சொல்லுங்கள்: காலை, மதியம் அல்லது மாலை.",
     },
     # "Not ordered": asked once. A statement first (check with family), then an unconditional
     # return confirm-back, so "Yes, correct" (insisting) books the RTO and a "no" can only mean
@@ -392,15 +462,27 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "hinglish": "Dhanyavaad. Aapka delivery address update ho gaya hai.",
         "ta": "நன்றி. உங்கள் டெலிவரி முகவரி புதுப்பிக்கப்பட்டது.",
     },
+    # Only when the TMS answer shows the payment link (or the PREPAID payment mode) it set.
     "success_prepaid": {
-        "en": "Done. Your order is now set to online payment. The payment link will reach you "
-              "shortly; please pay only through that link.",
-        "hi": "हो गया। आपका ऑर्डर अब ऑनलाइन भुगतान पर है। पेमेंट लिंक जल्द ही आपको मिलेगा; कृपया "
+        "en": "Done. Your order is now set to online payment, and the payment link has been sent to you. "
+              "Please pay only through that link.",
+        "hi": "हो गया। आपका ऑर्डर अब ऑनलाइन भुगतान पर है, और पेमेंट लिंक आपको भेज दिया गया है। कृपया "
               "केवल उसी लिंक से भुगतान करें।",
-        "hinglish": "Ho gaya. Aapka order ab online payment par hai. Payment link jaldi aapko milega; "
-                    "please sirf usi link se pay karein.",
-        "ta": "முடிந்தது. உங்கள் ஆர்டர் இப்போது ஆன்லைன் பேமெண்ட். பேமெண்ட் லிங்க் விரைவில் வரும்; "
-              "அந்த லிங்க் மூலம் மட்டுமே செலுத்துங்கள்.",
+        "hinglish": "Ho gaya. Aapka order ab online payment par hai, aur payment link aapko bhej diya gaya "
+                    "hai. Please sirf usi link se pay karein.",
+        "ta": "முடிந்தது. உங்கள் ஆர்டர் இப்போது ஆன்லைன் பேமெண்ட், பேமெண்ட் லிங்க் உங்களுக்கு "
+              "அனுப்பப்பட்டது. அந்த லிங்க் மூலம் மட்டுமே செலுத்துங்கள்.",
+    },
+    # The switch is confirmed (a read-back showed it) but no TMS answer showed the link itself.
+    "success_prepaid_mode": {
+        "en": "Done. Your order is now set to online payment. Please pay only through the official "
+              "Dellivery payment link.",
+        "hi": "हो गया। आपका ऑर्डर अब ऑनलाइन भुगतान पर है। कृपया केवल Dellivery के आधिकारिक पेमेंट लिंक "
+              "से भुगतान करें।",
+        "hinglish": "Ho gaya. Aapka order ab online payment par hai. Please sirf Dellivery ke official "
+                    "payment link se pay karein.",
+        "ta": "முடிந்தது. உங்கள் ஆர்டர் இப்போது ஆன்லைன் பேமெண்ட். Dellivery-இன் அதிகாரப்பூர்வ "
+              "பேமெண்ட் லிங்க் மூலம் மட்டுமே செலுத்துங்கள்.",
     },
     "success_rto": {
         "en": "Done. Your {brand} order will be returned and will not be delivered.",
@@ -440,6 +522,43 @@ TEMPLATES: dict[str, dict[str, str]] = {
                     "hai. Hum abhi phir se try kar sakte hain: {when}. " + _CONFIRM["hinglish"],
         "ta": "மன்னிக்கவும், உங்கள் பதிவு எங்கள் சிஸ்டத்தை அடையவில்லை, அதனால் இன்னும் எதுவும் பதிவு "
               "ஆகவில்லை. இப்போது மீண்டும் முயற்சிக்கலாம்: {when}. " + _CONFIRM["ta"],
+    },
+    # The same one-time offer for the other actions, restating what will be written.
+    "confirm_retry_address": {
+        "en": "Sorry, your request did not reach our system, so nothing has changed yet. We can try again "
+              "now to deliver to this address: {address}. " + _CONFIRM["en"],
+        "hi": "माफ़ कीजिए, आपका अनुरोध हमारे सिस्टम तक नहीं पहुँचा, इसलिए अभी कुछ नहीं बदला है। हम अभी फिर "
+              "से कोशिश कर सकते हैं, इस पते पर डिलीवरी: {address}। " + _CONFIRM["hi"],
+        "hinglish": "Sorry, aapki request hamare system tak nahi pahunchi, isliye abhi kuch nahi badla hai. "
+                    "Hum abhi phir se try kar sakte hain, is address par delivery: {address}. "
+                    + _CONFIRM["hinglish"],
+        "ta": "மன்னிக்கவும், உங்கள் கோரிக்கை எங்கள் சிஸ்டத்தை அடையவில்லை, அதனால் இன்னும் எதுவும் "
+              "மாறவில்லை. இப்போது மீண்டும் முயற்சிக்கலாம், இந்த முகவரிக்கு டெலிவரி: {address}. "
+              + _CONFIRM["ta"],
+    },
+    "confirm_retry_prepaid": {
+        "en": "Sorry, your request did not reach our system, so nothing has changed yet. We can try again "
+              "now to switch your {brand} order to online payment. " + _CONFIRM["en"],
+        "hi": "माफ़ कीजिए, आपका अनुरोध हमारे सिस्टम तक नहीं पहुँचा, इसलिए अभी कुछ नहीं बदला है। हम अभी फिर "
+              "से कोशिश कर सकते हैं, आपके {brand} ऑर्डर को ऑनलाइन भुगतान में बदलने की। " + _CONFIRM["hi"],
+        "hinglish": "Sorry, aapki request hamare system tak nahi pahunchi, isliye abhi kuch nahi badla hai. "
+                    "Hum abhi phir se try kar sakte hain, aapke {brand} order ko online payment mein badalne "
+                    "ki. " + _CONFIRM["hinglish"],
+        "ta": "மன்னிக்கவும், உங்கள் கோரிக்கை எங்கள் சிஸ்டத்தை அடையவில்லை, அதனால் இன்னும் எதுவும் "
+              "மாறவில்லை. உங்கள் {brand} ஆர்டரை ஆன்லைன் பேமெண்டாக மாற்ற இப்போது மீண்டும் "
+              "முயற்சிக்கலாம். " + _CONFIRM["ta"],
+    },
+    "confirm_retry_rto": {
+        "en": "Sorry, your request did not reach our system, so nothing has changed yet. We can try again "
+              "now to return this order to the seller, {brand}. " + _CONFIRM["en"],
+        "hi": "माफ़ कीजिए, आपका अनुरोध हमारे सिस्टम तक नहीं पहुँचा, इसलिए अभी कुछ नहीं बदला है। हम अभी फिर "
+              "से कोशिश कर सकते हैं, यह ऑर्डर विक्रेता {brand} को वापस भेजने की। " + _CONFIRM["hi"],
+        "hinglish": "Sorry, aapki request hamare system tak nahi pahunchi, isliye abhi kuch nahi badla hai. "
+                    "Hum abhi phir se try kar sakte hain, yeh order seller {brand} ko wapas bhejne ki. "
+                    + _CONFIRM["hinglish"],
+        "ta": "மன்னிக்கவும், உங்கள் கோரிக்கை எங்கள் சிஸ்டத்தை அடையவில்லை, அதனால் இன்னும் எதுவும் "
+              "மாறவில்லை. இந்த ஆர்டரை விற்பனையாளர் {brand}-க்கு திருப்பி அனுப்ப இப்போது மீண்டும் "
+              "முயற்சிக்கலாம். " + _CONFIRM["ta"],
     },
     # A write that never reached the TMS, handed to ops: honest, no claim that it was sent.
     "write_not_sent": {
@@ -555,7 +674,8 @@ KEYS: tuple[str, ...] = tuple(TEMPLATES)
 # The only templates that end in a yes/no question. A bare "yes" may only ever answer one of these.
 YES_NO_KEYS: frozenset[str] = frozenset({
     "confirm_reattempt", "confirm_alt_sunday", "confirm_alt_too_far", "confirm_alt_slot_passed",
-    "confirm_address", "confirm_prepaid", "confirm_rto", "confirm_not_ordered", "confirm_retry_reattempt",
+    "confirm_address", "confirm_prepaid", "confirm_prepaid_no_amount", "confirm_rto", "confirm_not_ordered",
+    "confirm_retry_reattempt", "confirm_retry_address", "confirm_retry_prepaid", "confirm_retry_rto",
 })
 
 _GREETINGS = {

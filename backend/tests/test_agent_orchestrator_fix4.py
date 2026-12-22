@@ -128,12 +128,14 @@ def test_f1_soft_handoff_non_actionable_turns_get_holding_reply(fake, text):
     assert conv_of(cid).state == "HANDOFF" and fake.calls == []
 
 
-def test_f1_soft_handoff_part_b_intent_resumes_then_hands_off_hard(fake):
+def test_f1_soft_handoff_part_b_intent_resumes_into_the_rto_confirm_back(fake):
+    # C-05b: a not-ordered turn resumes a soft handoff like any actionable intent.
     _, cid = _soft_handoff()
-    assert say(cid, "I never ordered this") == [templates.render("handoff", "en")]
-    assert events(cid, "handoff")[-1][1] == {"reason": "other"}
-    assert say(cid, "deliver tomorrow morning") == [templates.render("handoff", "en")]  # now hard
-    assert fake.calls == []
+    assert say(cid, "I never ordered this") == [templates.render("confirm_not_ordered", "en", brand="Plum")]
+    assert events(cid, "handoff_resumed") == [("handoff_resumed", {"reason": "unclear"})]
+    assert conv_of(cid).state == "AWAITING_CONFIRMATION" and fake.calls == []
+    assert say(cid, "Yes, correct") == [templates.render("success_rto", "en", brand="Plum")]
+    assert [c["payload"] for c in fake.actions("rto")] == [{"reason": "CUSTOMER_NOT_ORDERED"}]
 
 
 def test_f1_soft_handoff_stop_and_abuse_still_win(fake):

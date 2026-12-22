@@ -256,7 +256,9 @@ _REFUSE = _lexicon(
     "re:(?<![a-z])(?:don'?t|do\\s+not|dont)\\s+(?:want|need)(?![a-z])(?!\\s+to\\s+pay)",
     "re:(?<![a-z])(?:don'?t|do\\s+not|dont)\\s+(?:deliver|send|bring)(?![a-z])",
     "no longer want", "no longer need", "not interested", "return it", "send it back",
-    "take it back", "cancel*", "reject*", "refuse*",
+    "take it back", "cancel*", "reject*", "refuse*", "return to seller", "return to the seller",
+    "return to sender", "return the order", "return the parcel", "return this", "send it back to",
+    "re:(?<![a-z])rto(?![a-z])",
     # hinglish
     # "mat bhejo" / "मत भेजो" are left out: "message mat bhejo" is a STOP for C-02's detector.
     "nahi chahiye", "nahin chahiye", "nhi chahiye", "nai chahiye", "nahi chaiye", "wapas le jao", "wapas le jaiye", "wapas bhej do", "vapas le jao", "nahi lena", "nahi leni",
@@ -597,8 +599,21 @@ def _clean_part(part: str) -> str:
     return _TRAILING_COPULA.sub("", part).strip(" \t.।-:")
 
 
-def _parse_address(text: str, lenient: bool) -> AddressInfo:
-    """Address fields from one turn. `text` is NFC, original case, phones removed."""
+def _schedule_only(part: str, now: datetime | None) -> bool:
+    """A part that only asks for a day or time ("deliver tomorrow morning", "kal subah"): it has a
+    date or slot mention and neither a digit nor an address unit word. Never part of an address."""
+    if now is None or re.search(r"\d", part):
+        return False
+    lowered = part.lower()
+    if _ADDRESS_UNIT.search(lowered):
+        return False
+    found = find_mentions(lowered, now)
+    return bool(found.dates or found.slots)
+
+
+def _parse_address(text: str, lenient: bool, now: datetime | None = None) -> AddressInfo:
+    """Address fields from one turn. `text` is NFC, original case, phones removed. With `now`, a
+    part that only names a day or time is left out of the address (C-05b)."""
     candidates = _pincode_candidates(text)
     pincode = candidates[-1][2] if candidates and _is_valid_pincode(candidates[-1][2]) else None
     invalid = tuple(dict.fromkeys(d for _, _, d in candidates if not _is_valid_pincode(d)))
@@ -620,7 +635,7 @@ def _parse_address(text: str, lenient: bool) -> AddressInfo:
 
     line_parts, landmark = [], None
     for part in raw_parts:
-        if not part or _PART_FILLER.match(part):
+        if not part or _PART_FILLER.match(part) or _schedule_only(part, now):
             continue
         if _ADDRESS_PROBLEM.search(part) and not re.search(r"\d", part):
             continue  # "Address galat hai" describes the address; it is not part of it
@@ -648,6 +663,22 @@ def _has_address_signal(text: str, lowered: str) -> bool:
     return bool(re.search(r"\d", no_clock)) or len(_ADDRESS_UNIT.findall(lowered)) >= 2
 
 
+# Unit words that describe where inside a building to come, not the postal address itself.
+_NOTE_UNIT = _lexicon("floor", "wing", "tower", "building", "bldg")
+
+
+def _weak_address(text: str, lowered: str) -> bool:
+    """An address signal that is only a delivery note ("I'm on the 2nd floor"): its single unit word
+    is a floor / wing / tower, with no pincode, no address keyword, no "address is wrong" phrase and
+    no landmark. Such a turn is a note on a re-attempt request, not an address change."""
+    if _pincode_candidates(text) or _ADDRESS_STRONG.search(lowered) or _ADDRESS_PROBLEM.search(text):
+        return False
+    units = _ADDRESS_UNIT.findall(lowered)
+    if len(units) != 1 or not _NOTE_UNIT.fullmatch(units[0]):
+        return False
+    return _parse_address(text, lenient=False).landmark is None
+
+
 # ---------------------------------------------------------------- understanding
 
 @dataclass(frozen=True)
@@ -658,6 +689,7 @@ class Understanding:
     slot: SlotRequest | None  # None on address turns: dates are never read from an address
     address: AddressInfo | None  # set when the turn had an address signal (or expecting="address")
     leading_yes: bool = False  # the first non-filler word is a yes ("Yes, but ...", "haan, kal")
+    address_note: bool = False  # a floor / unit note read as part of a re-attempt request, not an address
 
 
 # ---------------------------------------------------------------- negation scope for dates
@@ -858,11 +890,22 @@ def understand(
 
     address = None
     if _has_address_signal(no_phone, no_phone_lower):
-        address = _parse_address(no_phone, lenient=False)
-    is_address_turn = address is not None and not address.is_empty
-    slot, undated = (None, lowered) if is_address_turn else _slot_request(lowered, now)
-    strong_slot = slot is not None and slot.slot is not None
+        address = _parse_address(no_phone, lenient=False, now=now)
     delivery_verb = bool(_WANT_DELIVERY.search(lowered)) and not _NEGATED_DELIVERY.search(lowered)
+    address_note = False
+    if address is not None and _weak_address(no_phone, no_phone_lower):
+        # C-05b: "I'm on the 2nd floor, come tomorrow afternoon" is a re-attempt with a delivery note,
+        # not an address change: one unit word, no pincode / address keyword, and a slot (or a
+        # date with a delivery verb) in the turn.
+        trial, trial_undated = _slot_request(lowered, now)
+        if not trial.ambiguous and (trial.slot is not None or (trial.date is not None and delivery_verb)):
+            address, address_note = None, True
+    is_address_turn = address is not None and not address.is_empty
+    if address_note:
+        slot, undated = trial, trial_undated
+    else:
+        slot, undated = (None, lowered) if is_address_turn else _slot_request(lowered, now)
+    strong_slot = slot is not None and slot.slot is not None
     off_topic_marker = bool(_OFF_TOPIC.search(lowered))
     strong_reschedule = strong_slot or (slot is not None and slot.date is not None and delivery_verb)
 
@@ -905,8 +948,9 @@ def understand(
             found.append(CONFIRM_YES)
         elif bare == "no":
             found.append(CONFIRM_NO)
-        elif expecting == "address" and original.strip():
-            lenient = _parse_address(no_phone, lenient=True)
+        elif expecting == "address" and original.strip() and not _OPENER.search(lowered):
+            # "Hi, who is this?" after an address question is an opener, never an address line.
+            lenient = _parse_address(no_phone, lenient=True, now=now)
             if not lenient.is_empty:
                 address, slot = lenient, None
                 found.append(ADDRESS)
@@ -921,4 +965,5 @@ def understand(
         slot=slot,
         address=address if ADDRESS in found else None,
         leading_yes=leading_yes,
+        address_note=address_note and RESCHEDULE in found,
     )
