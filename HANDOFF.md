@@ -248,32 +248,28 @@ Writes accept `Idempotency-Key`. 30 requests/min per key, with 429 + Retry-After
 
 ---
 
-## Since the handoff (updated Tue 22 Dec 2026, end of day 2)
+## Since the handoff (updated Tue 22 Dec 2026, late evening)
 This section is newer than everything above it. Where they disagree, trust this section.
 
-### State
-- **Milestones:** M0 walking skeleton and **M1 "hooks live" both met on Tue 22**, about half a day ahead of `docs/PLAN.md` (v2.2). Freeze Sun 27 Dec 20:00 IST (D7).
-- **Repo:** `main` pushed, CI green (backend-tests, backend-tests-postgres, docker-image, frontend). Suite about 3420 tests. Shared venv: `/c/Users/aarus/dellivery-ndr-rescue/.venv/Scripts/python`.
-- **Deploy:** https://dellivery-ndr-rescue-r8vn.onrender.com (Render free + Neon free, UptimeRobot keep-warm on `/health`, about 0.2 s warm). `/health` reports `orchestrator: real`, `autostart: false`, `poll: false`, `llm: none`. Render env: `DATABASE_URL`, `PHONE_HMAC_SECRET`, `ENABLE_EVAL_HOOKS=true`, `TMS_BASE_URL`, `OPS_CONTACT` (a dedicated support Gmail the user created), `GEMINI_API_KEY`. `/health` shows no commit id.
-- **Local `backend/.env`:** `TMS_API_KEY`, `TMS_BASE_URL`, `GEMINI_API_KEY` (verified working, model `gemini-2.5-flash-lite` available) and `DATABASE_URL` pointing at **Neon (production)**. The user chose not to rotate the Neon password. Tests and eval always force a temp SQLite, but a local server with eval hooks or polling on would share production data and run a second retry job: keep those flags off locally.
-- **Built and merged today (all reviewed):**
-  - B-04 eval hooks + D10 deadline; C-06 eval harness; C-05a/C-05b orchestrator (re-attempt, STOP, abuse, no-promise, redirect, address, prepaid, RTO/not-ordered, `on_hand_back`); B-05 retry job; B-16 auto-start (flag off); I-01 integration gate.
-  - B-09 console API contract (CONTRACTS v2.x: C6 console, C7 SSE, C8 demo), with R-06 fixes; F-01 console scaffold (Next.js static export in `frontend/`); C-14 Hindi/Tamil review sheet `eval/template_review.md` (regenerate with `eval/export_templates.py`).
-  - Review rounds R-04 (two rounds plus re-checks) and R-06 drove fixes for: unclear dead ends, rate-limit exhaustion, slow lost writes, harness honesty, retry job booking a declined slot, refused returns being written, junk in address lines, STOP after a greeting, "No. 12" addresses.
-- **Quality:** gold 300/300 and adversarial set (`eval/adversarial.jsonl`, 207 cases) pass in hooks mode with chaos; 0 double bookings; 0 must-reject pincodes written. Occasional single misses under chaos are honest "not confirmed"/503 outcomes.
-- **Live smoke (B-07, `backend/scripts/live_smoke.py`):** 20/20 fresh sandbox NDRs passed through the deployed hooks, TMS state matched every reply, about 109 requests, hook p95 0.51 s. Gap: not every action in all 4 languages (6 more NDRs needed at a planned rerun Fri 25 or Sat 26).
+### State (late Tue 22)
+- **Milestones:** M0, M1 "hooks live" and **P0 done** all met on Tue 22, about two days ahead of the original plan (`docs/PLAN.md` v2.5). Deadline **Sun 27 Dec 23:59 IST** (organisers' page); our freeze stays Sun 27 20:00.
+- **Repo:** `main` at `fbf40e5`, pushed, CI green (backend-tests, backend-tests-postgres, docker-image with the Node frontend stage, frontend). About 3980 backend tests and 239 frontend tests. Shared venv: `/c/Users/aarus/dellivery-ndr-rescue/.venv/Scripts/python`. No worktrees open.
+- **Live:** https://dellivery-ndr-rescue-r8vn.onrender.com running `fbf40e5`. `/health`: eval hooks on, `llm: gemini`, `console_auth: true`, `frontend: true`, `demo: false`, `tick: true`, poll/autostart/webhook off. The console at `/console/` works behind Basic auth and shows Live (user-checked). Render env: `DATABASE_URL`, `PHONE_HMAC_SECRET`, `ENABLE_EVAL_HOOKS`, `TMS_BASE_URL`, `OPS_CONTACT`, `GEMINI_API_KEY`, `LLM_PROVIDER=gemini`, `CONSOLE_USER`, `CONSOLE_PASSWORD`, `FORWARDED_ALLOW_IPS=*`, `AUTH_TRUSTED_PROXY_HOPS=3` (Render chains three X-Forwarded-For hops, measured with the `xff_shape` log line).
+- **Gemini:** `gemini-2.5-flash-lite` answers 404 for new keys; we use `gemini-3.5-flash-lite` with `thinkingLevel: low`, 4.5 s timeout. Live check: 5/6 correct readings, 1 safe timeout, about Rs 0.02.
+- **Render auto-deploy caveat:** `cfbe8e9` deployed although its CI failed, so `checksPass` is not a reliable gate. Check CI before trusting a deploy.
+- **Local `backend/.env`:** `DATABASE_URL` points at production Neon. Tests and eval force temp SQLite; any local server or probe must export a temp SQLite `DATABASE_URL` first (PLAN §0 BROWSER_CHECK runbook). `LLM_MODEL` there is `gemini-3.5-flash-lite`.
+- **Built today, all reviewed:** B-04/C-05/C-06/B-05/B-16/I-01 (hooks, agent, harness, retry job, auto-start), C-07 reminders + `tick`, C-08 LLM extraction fallback, C-09 (native digits, spaced pincodes, regional injection phrases, `remind_now`), B-08 auth/CORS/headers/webhook secret/`/me`/commit in `/health`, B-10 console API + SSE, B-11 demo endpoints + `/remind` + static frontend + Node Docker stage, F-01..F-04 (console, takeover/composer/metrics, customer chat + demo panel, code only). Reviews R-04, R-06, R-00c (approve with fixes, applied), R-05 (approve with fixes, applied).
+- **Quality:** gold 300/300, adversarial 215/215, extra 64/64, unclear set with a hostile fake LLM 16/16, all in hooks mode with chaos; 0 double bookings; 0 must-reject pincodes written.
 
-### Running at end of day 2 (wave W7, worktrees)
-- C-07 reminders + handoff tick (conversation agent).
-- B-10 console backend API per C6/C7, plus CONTRACTS notes (`address_unclear`, third re-ask hands off, line1 drops a trailing city).
-- F-02 console inbox/thread/trace with the real client and SSE (frontend agent).
-- Merge each after the lead re-runs suite + evals; then stop for the day (user's instruction).
-
-### Next steps
-1. Merge W7 results; then C-08 (Gemini extraction fallback; set `LLM_PROVIDER=gemini` in Render after merge) and B-08 (auth middleware, CSRF, webhook secret path). Then R-05.
-2. User: console credentials `CONSOLE_USER`/`CONSOLE_PASSWORD` in Render (password at least 12 characters) before B-08 deploys; sandbox `TMS_API_KEY` in Render for the demo (Fri 25); `WEBHOOK_SECRET` before B-15 (Sat 26); Hindi review of `eval/template_review.md` by Fri 25 12:00 (Tamil by back-translation).
-3. Before turning `AUTOSTART_ENABLED` on in Render (with the webhook), ask the user.
-4. Live writes: D1(b) approved (about 20 fresh NDRs, about 150 requests over about 10 min, up to 4 runs Dec 23 to 27). Never seeded shipments, never `DLVSA3C87753`.
+### Next steps (from Wed 23; user starts the next wave)
+1. **F-04 browser check against a real backend** (main checkout, BROWSER_CHECK runbook): locally with temp SQLite + mock TMS, then live after the user sets U2.
+2. **Thu 24 PM (user):** `TMS_API_KEY` (sandbox key) and `ENABLE_DEMO=true` in Render, then the paced live demo check (create NDR, chaos 1.0 shows one booking, remind).
+3. **Fri 25 AM:** redeploy checks (cold start, persistence, B-06b AC6/AC7), the 6-NDR B-07 top-up (address en, prepaid ta, RTO hi, opt-out en/hi/ta) with `ENABLE_DEMO=false` during it, then R-07 (console + demo review) and F-R7 fixes.
+4. **Fri 25 12:00 (user):** Hindi review of `eval/template_review.md`, Tamil by back-translation; then C-14 fixes (audited in R-08).
+5. **Fri 25 PM:** F-06 browser voice (card v2.5: tap-to-send only, local voices only, framework-free tested modules). **Fri 25 evening:** voice check with the user on the Render URL (fallback Sat 10:00).
+6. **Sat 26:** README + runbook draft (AM), B-15 webhook (user sets `WEBHOOK_SECRET`; ask before `AUTOSTART_ENABLED`), R-08 at 13:00, final deploy by 22:00.
+7. **Sun 27:** walkthrough prep; `ENABLE_DEMO=false` from the 20:00 freeze through the evaluation (U8).
+8. Live writes: D1(b) approved (about 20 fresh NDRs, about 150 requests over about 10 min per run, up to 4 runs to Dec 27). Never seeded shipments, never `DLVSA3C87753`.
 
 ### Team and working rules
 - Five project subagents (planner, backend, conversation agent, frontend, independent reviewer); the main session is the lead and the only committer. Worktrees for coding tasks that need neither `.env` nor a browser; never `cd` into a worktree from the lead shell on Windows (use `git -C` and subshells).
