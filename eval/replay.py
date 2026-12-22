@@ -42,6 +42,7 @@ from typing import Any, Callable, Iterable
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA_FILE = ROOT / "data" / "sample_conversations.jsonl"
+EXTRA_FILE = ROOT / "eval" / "extra_cases.jsonl"  # C-09 robustness set (gold schema + category)
 ADVERSARIAL_FILE = ROOT / "eval" / "adversarial.jsonl"  # I-01: variations beyond the formulaic gold set
 RESULTS_DIR = ROOT / "eval" / "results"
 DEFAULT_ORCHESTRATOR = "app.agent.orchestrator"
@@ -200,13 +201,19 @@ def resolve_orchestrator(spec: Any = None) -> Any:
 def expected_booking(gold: dict, now: datetime) -> tuple[date, str] | None:
     """The (date, slot) a correct agent books for a re-attempt gold at `now`.
 
-    The gold date is IST today + day_offset. When that slot is not bookable at `now` (a Sunday,
-    past its same-day cut-off, outside the window), the confirmed nearest valid option counts
-    (`app.agent.slots.nearest_valid`, same slot preferred, Sunday -> Monday).
+    The gold date is IST today + day_offset, or (C-09 extra cases) the next occurrence of
+    `weekday` (0 = Monday ... 6 = Sunday, today included, as the agent reads a weekday name). When
+    that slot is not bookable at `now` (a Sunday, past its same-day cut-off, outside the window),
+    the confirmed nearest valid option counts (`app.agent.slots.nearest_valid`, same slot
+    preferred, Sunday -> Monday).
     """
     from app.agent import slots
 
-    d = slots.ist_today(now) + timedelta(days=int(gold["day_offset"]))
+    today = slots.ist_today(now)
+    if gold.get("weekday") is not None:
+        d = today + timedelta(days=(int(gold["weekday"]) - today.weekday()) % 7)
+    else:
+        d = today + timedelta(days=int(gold["day_offset"]))
     slot = gold["slot"]
     if slots.check(d, slot, now) == "ok":
         return d, slot
