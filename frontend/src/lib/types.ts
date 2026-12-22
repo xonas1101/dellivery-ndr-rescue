@@ -1,39 +1,24 @@
-// Shared vocabulary, copied from docs/CONTRACTS.md v1.3.1.
+// Shared vocabulary and payload shapes, copied from docs/CONTRACTS.md v2.2.
 // - C3.2: Conversation.state, Conversation.outcome, Conversation.language, channel
 // - C3.3: Message.role
 // - C3.4: WritebackOp.status and write-back actions
 // - C3.5: TimelineEvent.type
+// - C6.3-C6.8: console API payloads; C7: live update events
 //
-// The *shapes* below (ConversationSummary, ConversationDetail, ThreadItem) are PROVISIONAL:
-// the console API contract (C6, task B-09) is not published yet. F-02 replaces these shapes
-// with the C6 payloads verbatim; the vocabularies above stay.
+// Field names are exactly the contract's. Consumers ignore unknown keys and unknown event
+// types (C6.6), so string unions below are widened with `string` where the server may add values.
 
 export const LANGUAGES = ["en", "hi", "hinglish", "ta"] as const;
 export type Language = (typeof LANGUAGES)[number];
 
-export const STATES = [
-  "OPENED",
-  "COLLECTING",
-  "AWAITING_CONFIRMATION",
-  "RESOLVED",
-  "HANDOFF",
-  "CLOSED",
-] as const;
+export const STATES = ["OPENED", "COLLECTING", "AWAITING_CONFIRMATION", "RESOLVED", "HANDOFF", "CLOSED"] as const;
 export type ConversationState = (typeof STATES)[number];
 
-export const OUTCOMES = [
-  "reattempt",
-  "address_update",
-  "prepaid",
-  "rto",
-  "opt_out",
-  "closed",
-  "handoff",
-  "no_reply",
-] as const;
+export const OUTCOMES = ["reattempt", "address_update", "prepaid", "rto", "opt_out", "closed", "handoff", "no_reply"] as const;
 export type Outcome = (typeof OUTCOMES)[number];
 
-export type Channel = "eval" | "web";
+export const CHANNELS = ["eval", "web"] as const;
+export type Channel = (typeof CHANNELS)[number];
 
 export const MESSAGE_ROLES = ["customer", "agent", "ops", "system"] as const;
 export type MessageRole = (typeof MESSAGE_ROLES)[number];
@@ -55,6 +40,7 @@ export type ReasonCode = (typeof REASON_CODES)[number];
 
 export const TIMELINE_EVENT_TYPES = [
   "ndr_received",
+  "auto_start",
   "conversation_started",
   "intent",
   "slot_checked",
@@ -77,86 +63,269 @@ export const TIMELINE_EVENT_TYPES = [
   "opt_out",
   "conversation_closed",
   "guard_blocked",
+  "ops_message",
   "tms_read_failed",
+  "retry_applied",
+  "retry_hook_failed",
   "takeover",
   "hand_back",
+  "hand_back_applied",
 ] as const;
 export type TimelineEventType = (typeof TIMELINE_EVENT_TYPES)[number];
 
-/** C3.5: `detail_json` is an object; consumers ignore unknown keys. */
-export type EventDetail = Record<string, unknown>;
+/** C6.6 `category`, computed by the server. */
+export const TIMELINE_CATEGORIES = [
+  "ingest",
+  "conversation",
+  "understanding",
+  "slot",
+  "confirm",
+  "writeback",
+  "retry",
+  "handoff",
+  "safety",
+  "ops",
+  "tms",
+  "other",
+] as const;
+export type TimelineCategory = (typeof TIMELINE_CATEGORIES)[number];
 
-export interface TimelineEvent {
-  id: number;
-  type: TimelineEventType;
-  /** ISO 8601, aware UTC (C3.1). */
-  created_at: string;
-  detail: EventDetail;
+export type SlaPart = "met" | "breached" | "pending" | "n/a";
+
+/** C6.3 `sla`. */
+export interface Sla {
+  first_contact: SlaPart;
+  first_contact_due_at: string | null;
+  resolve: SlaPart;
+  resolve_due_at: string | null;
+  breached: boolean;
 }
 
-export interface Message {
-  id: number;
+/** C6.3 `last_message`: newest message, masked, cut to 140 characters. */
+export interface LastMessage {
   role: MessageRole;
-  language: Language | null;
   text: string;
   created_at: string;
-  /** PROVISIONAL: ops user label on `ops` messages. */
-  author?: string | null;
 }
 
-/** PROVISIONAL (C6 pending): one inbox row. No phone, no address line, no API key. */
-export interface ConversationSummary {
+/** C6.3 `writeback`. */
+export interface WritebackSummary {
+  latest_action: WritebackAction | string | null;
+  latest_status: OpStatus | string | null;
+  unresolved_ops: number;
+}
+
+/** C6.3 inbox item (also the C7 `conversation` event payload). */
+export interface InboxItem {
   id: string;
   awb: string;
   brand: string;
   reason_code: ReasonCode | string;
   channel: Channel;
+  tenant: string;
   state: ConversationState;
   outcome: Outcome | null;
   language: Language;
   agent_paused: boolean;
   taken_over_by: string | null;
+  needs_human: boolean;
+  opted_out: boolean;
+  customer_initials: string | null;
   cod_amount: number | null;
-  /** NDR attempted_at (TMS), ISO UTC. */
-  ndr_at: string;
+  cod_and_rto_cost_at_risk_inr: number;
+  last_message: LastMessage | null;
+  writeback: WritebackSummary;
   created_at: string;
   first_contact_at: string | null;
   last_customer_at: string | null;
-  last_agent_at: string | null;
   resolved_at: string | null;
-  /** Last message preview, already masked server-side. */
-  preview: string | null;
-  preview_role: MessageRole | null;
-  preview_language: Language | null;
+  last_activity_at: string;
+  sla: Sla;
 }
 
-/** PROVISIONAL (C6 pending): shipment facts shown in the detail pane, masked. */
-export interface ShipmentFacts {
+export interface InboxCounts {
+  open: number;
+  needs_human: number;
+  taken_over: number;
+  sla_breached: number;
+}
+
+/** C6.3 response. */
+export interface InboxPage {
+  items: InboxItem[];
+  page: number;
+  per_page: number;
+  total: number;
+  next_page: number | null;
+  counts: InboxCounts;
+  cursor: string;
+}
+
+export const SORT_KEYS = ["last_activity", "created_at", "cod_and_rto_cost_at_risk_inr", "sla_due"] as const;
+export type SortKey = (typeof SORT_KEYS)[number];
+
+/** C6.3 query parameters. List-valued ones are sent comma-separated. */
+export interface InboxQuery {
+  state?: ConversationState[];
+  outcome?: (Outcome | "none")[];
+  reason?: string[];
+  language?: Language[];
+  brand?: string[];
+  channel?: Channel[];
+  tenant?: string[];
+  needs_human?: boolean;
+  taken_over?: boolean;
+  sla_breach?: boolean;
+  awb?: string;
+  sort?: SortKey;
+  order?: "asc" | "desc";
+  page?: number;
+  per_page?: number;
+}
+
+/** C6.4 `shipment`, masked by the server. */
+export interface ShipmentView {
   awb: string;
+  ndr_id: string;
   brand: string;
   reason_code: string;
   courier_remark: string | null;
   attempt_no: number;
+  attempted_at: string | null;
   payment_mode: string;
   cod_amount: number | null;
-  city: string | null;
-  /** Masked by the server, e.g. "1100••". */
-  pincode_masked: string | null;
   tms_status: string | null;
-  next_attempt: { date: string; slot: string } | null;
+  preferred_language: Language | null;
+  customer: { initials: string | null; phone: string | null };
+  address: { line1: string | null; city: string | null; pincode: string | null };
+  items: { sku: string; name: string; qty: number }[];
 }
 
-export interface ConversationDetail {
-  summary: ConversationSummary;
-  shipment: ShipmentFacts;
-  messages: Message[];
-  events: TimelineEvent[];
+/** C6.4 `ops[]`. */
+export interface OpView {
+  id: number;
+  action: WritebackAction | string;
+  payload: Record<string, unknown>;
+  status: OpStatus | string;
+  not_sent: boolean;
+  attempts: number;
+  executions: number;
+  idempotency_key: string;
+  next_retry_at: string | null;
+  last_error: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
-export interface InboxFilters {
-  state?: ConversationState | "needs_human" | "open";
-  reason?: string;
-  language?: Language;
-  brand?: string;
-  slaBreach?: boolean;
+/** C6.4 response: every inbox item field, plus these. */
+export interface ConversationDetail extends InboxItem {
+  outcome_detail: Record<string, unknown>;
+  reminder_sent_at: string | null;
+  shipment: ShipmentView;
+  ops: OpView[];
+  other_conversations: { id: string; state: ConversationState; created_at: string }[];
+  cursor: string;
+}
+
+/** C6.5 message item. */
+export interface Message {
+  id: number;
+  role: MessageRole;
+  text: string;
+  language: Language | null;
+  created_at: string;
+  author: string | null;
+}
+
+export interface MessagesPage {
+  items: Message[];
+  next_after_id: number | null;
+  cursor: string;
+}
+
+/** C3.5: `detail` is an object; consumers ignore unknown keys. */
+export type EventDetail = Record<string, unknown>;
+
+/** C6.6 timeline item. */
+export interface TimelineItem {
+  id: number;
+  type: TimelineEventType | string;
+  category: TimelineCategory | string;
+  conversation_id: string | null;
+  created_at: string;
+  detail: EventDetail;
+}
+
+export interface TimelinePage {
+  items: TimelineItem[];
+  next_after_id: number | null;
+  cursor: string;
+}
+
+/** C6.7 response (takeover and hand-back). */
+export interface ControlResponse {
+  id: string;
+  state: ConversationState;
+  agent_paused: boolean;
+  taken_over_by: string | null;
+  needs_human: boolean;
+}
+
+/** C6.5 POST response (ops composer). */
+export interface OpsSendResponse {
+  message: Message;
+  delivered: boolean;
+  warnings: string[];
+}
+
+/** C6.8 response. Ratios 0..1, money in rupees. */
+export interface MetricsResponse {
+  window: { since: string | null; until: string | null; channel: Channel | null; tenant: string | null };
+  funnel: {
+    ndrs_ingested: number;
+    conversations: number;
+    contacted: number;
+    replied: number;
+    outcome_collected: number;
+    rescued: number;
+  };
+  outcomes: Record<string, number>;
+  rto_requested_rate: number | null;
+  reattempt_success: number | null;
+  reattempt_success_note?: string;
+  median_time_to_resolve_s: number | null;
+  first_contact_within_30m: number | null;
+  first_contact_from_ingest_within_30m: number | null;
+  reply_rate: number | null;
+  handoffs: number;
+  handoff_reasons: Record<string, number>;
+  cost: { llm_inr: number; messaging_inr: number; inr_per_rescue: number | null };
+  writeback: {
+    ops: Record<string, number>;
+    blocked_duplicates: number;
+    duplicate_reattempt_ndrs: number;
+    resumed_ok: number;
+  };
+  targets: Record<string, number>;
+  assumptions: Record<string, unknown>;
+}
+
+export interface MetricsQuery {
+  since?: string;
+  until?: string;
+  channel?: Channel;
+  tenant?: string;
+}
+
+/** C7 event kinds. */
+export type LiveEvent =
+  | { event: "message"; id: string; data: Message & { conversation_id: string } }
+  | { event: "timeline"; id: string; data: TimelineItem }
+  | { event: "conversation"; id: string; data: InboxItem };
+
+/** C7.2 response. */
+export interface ChangesResponse {
+  items: LiveEvent[];
+  cursor: string;
+  more: boolean;
 }

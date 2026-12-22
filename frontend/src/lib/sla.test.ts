@@ -1,53 +1,52 @@
 import { describe, expect, it } from "vitest";
-import { needsHuman, slaStatus } from "./sla";
-import type { ConversationSummary } from "./types";
+import { slaStatus, writebackLabel } from "./sla";
+import type { Sla } from "./types";
 
-const NOW = Date.parse("2026-12-22T10:00:00Z");
-const ago = (min: number) => new Date(NOW - min * 60_000).toISOString();
+const NOW = Date.parse("2026-12-23T04:20:00Z");
+const inMin = (min: number) => new Date(NOW + min * 60_000).toISOString();
 
-function conv(p: Partial<ConversationSummary>): ConversationSummary {
-  return {
-    id: "x", awb: "A", brand: "B", reason_code: "COD_NOT_READY", channel: "web",
-    state: "COLLECTING", outcome: null, language: "en", agent_paused: false, taken_over_by: null,
-    cod_amount: 100, ndr_at: ago(10), created_at: ago(10), first_contact_at: ago(9),
-    last_customer_at: null, last_agent_at: null, resolved_at: null,
-    preview: null, preview_role: null, preview_language: null, ...p,
-  };
-}
+const sla = (p: Partial<Sla>): Sla => ({
+  first_contact: "met",
+  first_contact_due_at: inMin(-30),
+  resolve: "pending",
+  resolve_due_at: inMin(60),
+  breached: false,
+  ...p,
+});
+const row = (p: Partial<Sla>, state: "COLLECTING" | "CLOSED" | "RESOLVED" = "COLLECTING") => ({ sla: sla(p), state });
 
-describe("slaStatus", () => {
-  it("measures first contact against 30 minutes", () => {
-    expect(slaStatus(conv({ first_contact_at: null, ndr_at: ago(10) }), NOW).tone).toBe("ok");
-    expect(slaStatus(conv({ first_contact_at: null, ndr_at: ago(25) }), NOW).tone).toBe("warn");
-    const s = slaStatus(conv({ first_contact_at: null, ndr_at: ago(42) }), NOW);
-    expect(s.tone).toBe("breach");
-    expect(s.label).toBe("No contact 42m");
+describe("slaStatus reads the server's C6.3 sla object", () => {
+  it("counts down to first contact and warns in the last quarter", () => {
+    expect(slaStatus(row({ first_contact: "pending", first_contact_due_at: inMin(20), resolve: "n/a", resolve_due_at: null }), NOW)).toMatchObject({ tone: "ok", label: "Contact due 20m" });
+    expect(slaStatus(row({ first_contact: "pending", first_contact_due_at: inMin(5), resolve: "n/a", resolve_due_at: null }), NOW).tone).toBe("warn");
   });
-  it("measures open conversations against 2 hours from first contact", () => {
-    expect(slaStatus(conv({ first_contact_at: ago(60) }), NOW).tone).toBe("ok");
-    expect(slaStatus(conv({ first_contact_at: ago(100) }), NOW).tone).toBe("warn");
-    expect(slaStatus(conv({ first_contact_at: ago(121) }), NOW)).toMatchObject({ tone: "breach", label: "Open 2h 01m" });
+  it("counts down to resolve once contacted", () => {
+    expect(slaStatus(row({ resolve_due_at: inMin(61) }), NOW)).toMatchObject({ tone: "ok", label: "Resolve due 1h 01m" });
+    expect(slaStatus(row({ resolve_due_at: inMin(20) }), NOW).tone).toBe("warn");
   });
-  it("reports resolution time only for rescue outcomes", () => {
-    const done = conv({ state: "RESOLVED", outcome: "reattempt", first_contact_at: ago(90), resolved_at: ago(74) });
-    expect(slaStatus(done, NOW)).toMatchObject({ tone: "done", label: "Resolved in 16m" });
-    const slow = conv({ state: "RESOLVED", outcome: "prepaid", first_contact_at: ago(300), resolved_at: ago(100) });
-    expect(slaStatus(slow, NOW).tone).toBe("breach");
+  it("shows the server's breach, whichever part breached", () => {
+    expect(slaStatus(row({ first_contact: "breached", breached: true }), NOW)).toMatchObject({ tone: "breach", label: "Contact late" });
+    expect(slaStatus(row({ resolve: "breached", breached: true }), NOW)).toMatchObject({ tone: "breach", label: "Resolve late" });
   });
-  it("a handoff with no ok write keeps the clock running", () => {
-    const h = conv({ state: "HANDOFF", outcome: "handoff", first_contact_at: ago(150) });
-    expect(slaStatus(h, NOW).tone).toBe("breach");
+  it("reports met and n/a without a clock", () => {
+    expect(slaStatus(row({ resolve: "met" }, "RESOLVED"), NOW).tone).toBe("done");
+    expect(slaStatus(row({ resolve: "n/a", resolve_due_at: null }, "CLOSED"), NOW).tone).toBe("stopped");
   });
-  it("stops the clock on STOP or abuse", () => {
-    expect(slaStatus(conv({ state: "CLOSED", outcome: "opt_out" }), NOW).tone).toBe("stopped");
-    expect(slaStatus(conv({ state: "CLOSED", outcome: "closed" }), NOW).tone).toBe("stopped");
+  it("matches the C6.3 example row", () => {
+    const s = slaStatus(
+      { state: "HANDOFF", sla: { first_contact: "met", first_contact_due_at: "2026-12-23T04:40:00Z", resolve: "pending", resolve_due_at: "2026-12-23T06:15:01Z", breached: false } },
+      NOW,
+    );
+    expect(s).toMatchObject({ tone: "ok", label: "Resolve due 1h 55m" });
   });
 });
 
-describe("needsHuman", () => {
-  it("is true on handoff or when ops holds the conversation", () => {
-    expect(needsHuman({ state: "HANDOFF", agent_paused: false })).toBe(true);
-    expect(needsHuman({ state: "COLLECTING", agent_paused: true })).toBe(true);
-    expect(needsHuman({ state: "COLLECTING", agent_paused: false })).toBe(false);
+describe("writebackLabel never calls an unconfirmed write done", () => {
+  it("only succeeded and verified read as written", () => {
+    expect(writebackLabel({ latest_action: "reattempt", latest_status: "succeeded", unresolved_ops: 0 })?.tone).toBe("done");
+    expect(writebackLabel({ latest_action: "reattempt", latest_status: "verified", unresolved_ops: 0 })?.tone).toBe("done");
+    expect(writebackLabel({ latest_action: "reattempt", latest_status: "pending", unresolved_ops: 1 })).toEqual({ tone: "pending", text: "Not confirmed" });
+    expect(writebackLabel({ latest_action: "reattempt", latest_status: "failed", unresolved_ops: 2 })?.text).toBe("2 writes not confirmed");
+    expect(writebackLabel({ latest_action: null, latest_status: null, unresolved_ops: 0 })).toBeNull();
   });
 });

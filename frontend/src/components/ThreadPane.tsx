@@ -1,17 +1,21 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef } from "react";
-import { reasonLabel } from "@/lib/format";
-import type { ConversationDetail } from "@/lib/types";
+import { useEffect, useMemo, useRef } from "react";
+import { formatTimeIST, reasonLabel } from "@/lib/format";
+import { describeEvent, isThreadMarker, mergeThread } from "@/lib/trace";
+import type { Bundle } from "@/lib/liveApply";
+import type { TimelineItem } from "@/lib/types";
 import { ControlBadge, LangTag, StateBadge } from "./Badges";
 import { Bubble } from "./Bubble";
 import { Button } from "./Button";
 import { Icon } from "./Icon";
 import { EmptyState, ErrorState, LoadingRows } from "./StateViews";
 
+export type ConversationBundle = Bundle;
+
 export function ThreadPane({
-  detail,
+  bundle,
   loading,
   error,
   onRetry,
@@ -20,7 +24,7 @@ export function ThreadPane({
   onToggleTrace,
   traceOpen,
 }: {
-  detail: ConversationDetail | null;
+  bundle: ConversationBundle | null;
   loading: boolean;
   error: string | null;
   onRetry: () => void;
@@ -29,13 +33,27 @@ export function ThreadPane({
   onToggleTrace: () => void;
   traceOpen: boolean;
 }) {
-  const endRef = useRef<HTMLDivElement>(null);
-  const id = detail?.summary.id;
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const id = bundle?.detail.id;
+  const count = bundle?.messages.length ?? 0;
 
-  // New conversation: show its latest messages, as a desk agent expects.
+  const entries = useMemo(
+    () => (bundle ? mergeThread(bundle.messages, bundle.timeline.filter((e) => isThreadMarker(e.type))) : []),
+    [bundle],
+  );
+
+  // New conversation: show its latest messages, as a desk agent expects. Only the message box
+  // scrolls (scrollIntoView would also scroll the page).
   useEffect(() => {
-    endRef.current?.scrollIntoView({ block: "end" });
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
   }, [id]);
+
+  // A live message arrives: follow it only if the reader is already near the bottom.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 160) el.scrollTop = el.scrollHeight;
+  }, [count]);
 
   if (error) {
     return (
@@ -46,24 +64,25 @@ export function ThreadPane({
       </section>
     );
   }
-  if (!detail) {
+  if (!bundle) {
     return (
       <section className="pane pane--thread" aria-label="Conversation" id="thread">
         {loading ? (
           <LoadingRows rows={4} label="Loading the conversation" />
         ) : (
           <EmptyState title="Pick a conversation from the queue.">
-            Conversations that need a human are at the top. Use the arrow keys or j and k to move through the queue.
+            Use the arrow keys or j and k to move through the queue, and Enter to open one.
           </EmptyState>
         )}
       </section>
     );
   }
 
-  const s = detail.summary;
+  const s = bundle.detail;
   const held = !!s.taken_over_by;
+  const readOnly = s.channel === "eval";
   return (
-    <section className="pane pane--thread" aria-labelledby="thread-title" id="thread">
+    <section className="pane pane--thread" aria-labelledby="thread-title" id="thread" aria-busy={loading || undefined}>
       <header className="thread__head">
         <Link href={backHref} className="btn btn--quiet btn--sm thread__back">
           <Icon name="back" /> Queue
@@ -76,6 +95,12 @@ export function ThreadPane({
             {s.brand}
             <span className="sep" aria-hidden="true" />
             {reasonLabel(s.reason_code)}
+            {s.customer_initials ? (
+              <>
+                <span className="sep" aria-hidden="true" />
+                <span title="Customer initials (the name is masked)">{s.customer_initials}</span>
+              </>
+            ) : null}
           </span>
         </div>
         <div className="thread__badges">
@@ -95,54 +120,63 @@ export function ThreadPane({
             : s.state === "HANDOFF"
               ? "Nobody has taken this over. The agent sends holding replies only and makes no writes."
               : s.state === "CLOSED"
-                ? "The customer opted out or the conversation was closed for abuse."
-                : "The agent answers the customer. Take over to reply yourself."}
+                ? "The customer opted out or the conversation was closed for abuse. Nothing more is sent."
+                : "The agent answers the customer."}
         </span>
       </div>
 
-      <div className="thread__scroll" tabIndex={0} aria-label="Messages">
-        <ol className="messages">
-          {detail.messages.map((m) => (
-            <Bubble key={m.id} message={m} highlighted={m.id === highlightId} />
-          ))}
-        </ol>
-        <div ref={endRef} />
+      <div className="thread__scroll" tabIndex={0} aria-label="Messages" ref={scrollRef}>
+        {entries.length === 0 ? (
+          <p className="pane__placeholder">No messages yet.</p>
+        ) : (
+          <ol className="messages" aria-live="polite" aria-relevant="additions">
+            {entries.map((x) =>
+              x.kind === "message" ? (
+                <Bubble key={`m${x.message.id}`} message={x.message} highlighted={x.message.id === highlightId} />
+              ) : (
+                <ThreadMarker key={`e${x.event.id}`} event={x.event} />
+              ),
+            )}
+          </ol>
+        )}
       </div>
 
-      <form className={`composer ${held ? "composer--ops" : ""}`} onSubmit={(e) => e.preventDefault()} aria-label="Reply as ops">
-        {held ? (
-          <>
-            <label htmlFor="composer-text" className="sr-only">
-              Reply to the customer as {s.taken_over_by}
-            </label>
-            <textarea id="composer-text" className="input input--area composer__text" rows={2} placeholder={`Reply as ${s.taken_over_by}`} disabled aria-describedby="composer-note" />
-            <div className="composer__actions">
-              <span id="composer-note" className="composer__note">
-                Sending connects with the console API (F-03).
-              </span>
-              <Button variant="secondary" size="sm" disabled>
+      <div className="composer" role="group" aria-label="Desk actions">
+        <div className="composer__actions">
+          <span id="composer-note" className="composer__note">
+            {readOnly
+              ? "Organiser test conversation: read-only for the desk."
+              : s.state === "CLOSED"
+                ? "This conversation is closed. Nothing more is sent to the customer."
+                : held
+                  ? `${s.taken_over_by} holds this conversation. Replying and handing back are not enabled in this build yet.`
+                  : "Taking over is not enabled in this build yet."}
+          </span>
+          {!readOnly && s.state !== "CLOSED" ? (
+            held ? (
+              <Button variant="secondary" size="sm" disabled aria-describedby="composer-note">
                 Hand back to agent
               </Button>
-              <Button variant="ops" size="sm" type="submit" disabled>
-                Send
+            ) : (
+              <Button variant="ops" size="sm" disabled aria-describedby="composer-note">
+                <Icon name="hand" /> Take over
               </Button>
-            </div>
-          </>
-        ) : s.state === "CLOSED" ? (
-          <div className="composer__actions">
-            <span className="composer__note">This conversation is closed. Nothing more is sent to the customer.</span>
-          </div>
-        ) : (
-          <div className="composer__actions">
-            <span id="composer-note" className="composer__note">
-              Taking over pauses the agent for this customer. Takeover connects with the console API (F-03).
-            </span>
-            <Button variant="ops" size="sm" disabled aria-describedby="composer-note">
-              <Icon name="hand" /> Take over
-            </Button>
-          </div>
-        )}
-      </form>
+            )
+          ) : null}
+        </div>
+      </div>
     </section>
+  );
+}
+
+/** One-line marker for a decision that matters while reading the conversation. */
+function ThreadMarker({ event }: { event: TimelineItem }) {
+  const step = describeEvent(event);
+  return (
+    <li className={`marker marker--${step.tone}`}>
+      <span className={`marker__dot marker__dot--${step.tone}`} aria-hidden="true" />
+      <span className="marker__text">{step.title}</span>
+      <time dateTime={event.created_at}>{formatTimeIST(event.created_at)}</time>
+    </li>
   );
 }

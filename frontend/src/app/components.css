@@ -495,11 +495,15 @@
 /* ============================================================== panes */
 
 .panes {
+  /* Always the last (1fr) row of .app, whether or not the sample-data bar is shown. */
+  grid-row: 3;
   display: grid;
   grid-template-columns: var(--pane-inbox) minmax(0, 1fr) var(--pane-trace);
   min-height: 0;
   position: relative;
   overflow: hidden;
+  /* clip, not just hidden: focusing the off-canvas trace drawer must not scroll the panes sideways */
+  overflow: clip;
 }
 
 .pane {
@@ -1627,4 +1631,392 @@
     order: 3;
     flex-basis: 100%;
   }
+}
+
+/* ============================================================== F-02 additions */
+
+/* Server-masked spans: a quiet inset chip that reads as "withheld", never as content. */
+.masked {
+  display: inline-block;
+  padding: 0 4px;
+  margin: 0 1px;
+  border-radius: var(--r-1);
+  background: var(--sunken);
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--ink-3);
+  font-size: 0.86em;
+  font-style: italic;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+/* Write-back state on a row or op: only "done" is green. */
+.wbtag {
+  font-size: var(--fs-11);
+  font-weight: 600;
+  padding: 0 5px;
+  border-radius: var(--r-1);
+  white-space: nowrap;
+  line-height: 1.6;
+}
+
+.wbtag--done {
+  color: var(--done);
+  background: var(--done-weak);
+}
+
+.wbtag--pending {
+  color: var(--pending);
+  background: var(--pending-weak);
+}
+
+.wbtag--blocked {
+  color: var(--warn);
+  background: var(--warn-weak);
+}
+
+.row__chip {
+  font-size: var(--fs-11);
+  color: var(--ink-2);
+  box-shadow: inset 0 0 0 1px var(--line);
+  border-radius: var(--r-1);
+  padding: 0 5px;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.row__cod--none {
+  color: var(--ink-3);
+  font-weight: 400;
+}
+
+/* Live feed indicator in the header. */
+.live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-12);
+  font-weight: 600;
+  white-space: nowrap;
+  padding: 1px 7px;
+  border-radius: var(--r-1);
+}
+
+.live--done {
+  color: var(--done);
+}
+
+.live--pending {
+  color: var(--pending);
+  background: var(--pending-weak);
+}
+
+.live--quiet {
+  color: var(--ink-3);
+}
+
+.live--breach {
+  color: var(--breach);
+  background: var(--breach-weak);
+}
+
+.appbar__status {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+}
+
+/* Queue filter bar */
+.tabs--wrap .tabs__item {
+  flex: 0 1 auto;
+}
+
+.filters__search {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--s-2);
+  align-items: center;
+}
+
+.filters__error {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+.filters__grid .check {
+  align-self: end;
+  padding-bottom: 6px;
+}
+
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+  padding: var(--s-2) var(--s-4);
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.pager__where {
+  font-size: var(--fs-12);
+  color: var(--ink-3);
+}
+
+/* Decision markers inside the thread: one hairline row, centred between bubbles. */
+.marker {
+  align-self: center;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 90%;
+  font-size: var(--fs-12);
+  color: var(--ink-2);
+  padding: 2px 8px;
+  border-radius: var(--r-1);
+  background: var(--sunken);
+}
+
+.marker time {
+  color: var(--ink-3);
+}
+
+.marker--done {
+  color: var(--done);
+}
+
+.marker--failed {
+  color: var(--breach);
+}
+
+.marker--human {
+  color: var(--ops);
+}
+
+.marker__dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.marker__dot--pending {
+  background: transparent;
+  border: 1.5px dashed var(--pending);
+}
+
+.marker__dot--blocked {
+  border-radius: 1px;
+  background: transparent;
+  border: 1.5px solid var(--warn);
+}
+
+.marker__dot--failed {
+  border-radius: 1px;
+  transform: rotate(45deg);
+}
+
+.marker__dot--human {
+  border-radius: 1px;
+}
+
+.marker__dot--info {
+  background: transparent;
+  border: 1.5px solid var(--ink-3);
+}
+
+/* Trace: category label next to the tone word */
+.stop__cat {
+  display: inline-block;
+  font-size: var(--fs-11);
+  color: var(--ink-3);
+  margin-right: var(--s-2);
+}
+
+/*
+ * The write-back slip: the one loud object in the trace. The idempotency key heads it,
+ * because the key is the identity of the intent; below it, every status in order.
+ */
+.slip {
+  margin-top: var(--s-2);
+  border: 1px solid var(--line-strong);
+  border-left-width: 3px;
+  border-radius: var(--r-2);
+  background: var(--raised);
+  padding: var(--s-2) var(--s-3);
+}
+
+.stop--done .slip {
+  border-left-color: var(--done);
+}
+
+.stop--pending .slip {
+  border-left-color: var(--pending);
+  border-left-style: dashed;
+}
+
+.stop--failed .slip {
+  border-left-color: var(--breach);
+}
+
+.stop--blocked .slip {
+  border-left-color: var(--warn);
+}
+
+.slip__key {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-2);
+  margin: 0 0 var(--s-2);
+  padding-bottom: var(--s-2);
+  border-bottom: 1px dashed var(--line);
+  font-size: var(--fs-12);
+}
+
+.slip__label {
+  color: var(--ink-3);
+}
+
+.slip__op {
+  margin-left: auto;
+  color: var(--ink-3);
+}
+
+.slip__steps {
+  list-style: none;
+  margin: 0 0 var(--s-1);
+  padding: 0 0 0 1px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.slip__step {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--fs-12);
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.slip__step time {
+  font-weight: 400;
+  color: var(--ink-3);
+}
+
+.slip__step + .slip__step {
+  position: relative;
+}
+
+/* A short vertical tie from the previous mark, so the steps read as one sequence. */
+.slip__step + .slip__step::before {
+  content: "";
+  position: absolute;
+  left: 3.5px;
+  top: -5px;
+  width: 1px;
+  height: 6px;
+  background: var(--line-strong);
+}
+
+.slip__step--done {
+  color: var(--done);
+}
+
+.slip__step--pending {
+  color: var(--pending);
+}
+
+.slip__step--failed {
+  color: var(--breach);
+}
+
+.slip__step--blocked {
+  color: var(--warn);
+}
+
+.slip__mark {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.slip__mark--pending {
+  background: transparent;
+  border: 1.5px dashed currentColor;
+}
+
+.slip__mark--blocked {
+  background: transparent;
+  border: 1.5px solid currentColor;
+  border-radius: 1px;
+}
+
+.slip__mark--failed {
+  border-radius: 1px;
+  transform: rotate(45deg) scale(0.85);
+}
+
+.slip__warn {
+  margin: var(--s-2) 0 0;
+  padding: var(--s-2);
+  font-size: var(--fs-12);
+  color: var(--ink);
+  background: var(--warn-weak);
+  border-radius: var(--r-1);
+}
+
+/* Shipment facts and op list */
+.facts__wide {
+  grid-column: 1 / -1;
+}
+
+.facts__sub {
+  display: block;
+  font-size: var(--fs-12);
+  color: var(--ink-3);
+}
+
+.oplist,
+.others {
+  list-style: none;
+  margin: 0 0 var(--s-4);
+  padding: 0;
+  font-size: var(--fs-12);
+}
+
+.oplist__row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 2px var(--s-2);
+  align-items: baseline;
+  padding: var(--s-1) 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.oplist__id {
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.oplist__action {
+  font-weight: 600;
+  text-transform: capitalize;
+}
+
+.oplist__meta {
+  grid-column: 2 / -1;
+  color: var(--ink-3);
+}
+
+.others li {
+  padding: 2px 0;
+}
+
+.others__state {
+  color: var(--ink-3);
 }

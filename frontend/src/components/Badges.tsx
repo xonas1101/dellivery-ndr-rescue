@@ -1,3 +1,4 @@
+import type { LiveMode, LiveStatus } from "@/lib/api/live";
 import { LANGUAGE_LABEL, LANGUAGE_SHORT } from "@/lib/format";
 import { STATE_DESCRIPTION, STATE_LABEL, type SlaStatus } from "@/lib/sla";
 import type { ConversationState, Language } from "@/lib/types";
@@ -66,6 +67,34 @@ export function ControlBadge({ takenOverBy, state }: { takenOverBy: string | nul
     <span className="control control--agent">
       <span className="glyph glyph--agent" aria-hidden="true" />
       Agent replying
+    </span>
+  );
+}
+
+const LIVE_TEXT: Record<LiveMode, string> = {
+  off: "Updates off",
+  connecting: "Connecting",
+  live: "Live",
+  reconnecting: "Reconnecting",
+  polling: "Polling every 3 s",
+};
+
+const LIVE_DESC: Record<LiveMode, string> = {
+  off: "Live updates are off. Reload to see new messages.",
+  connecting: "Opening the live stream.",
+  live: "New messages and events arrive as they happen.",
+  reconnecting: "The live stream dropped; reconnecting from the last event received.",
+  polling: "The live stream kept failing, so the console asks for changes every 3 seconds.",
+};
+
+/** Connection state of the live feed (C7). Shape + word, never colour alone. */
+export function LiveBadge({ status }: { status: LiveStatus }) {
+  const tone = status.error ? "breach" : status.mode === "live" ? "done" : status.mode === "off" ? "quiet" : "pending";
+  const text = status.error ? "Updates failing, retrying" : LIVE_TEXT[status.mode];
+  return (
+    <span className={`live live--${tone}`} title={LIVE_DESC[status.mode]} role="status">
+      <span className={`glyph glyph--${tone === "breach" ? "human" : tone}`} aria-hidden="true" />
+      {text}
     </span>
   );
 }

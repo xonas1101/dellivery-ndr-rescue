@@ -20,7 +20,7 @@ export function ChatView() {
   const params = useSearchParams();
   const raw = params.get("l");
   const lang: Language = (LANGUAGES as readonly string[]).includes(raw ?? "") ? (raw as Language) : "hi";
-  const conv = MOCK_CONVERSATIONS.find((c) => c.summary.id === SAMPLE_BY_LANG[lang])!;
+  const conv = MOCK_CONVERSATIONS.find((c) => c.detail.id === SAMPLE_BY_LANG[lang])!;
   const copy = CHAT_COPY[lang];
   const tag = langTag(lang);
 
