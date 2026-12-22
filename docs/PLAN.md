@@ -1,6 +1,8 @@
 # Dellivery NDR Rescue: implementation plan and tracker
 
-**Plan status: v2.2: tracker updated; voice re-planned as browser voice (new F-06; B-14 and C-13 replaced), plus the C-14 card and the cut order, are `awaiting independent review` (R-00c).** Later waves still need the user's go-ahead.
+**Plan status: v2.3: tracker updated. The v2.2 voice re-plan (F-06; B-14 and C-13 replaced) and the cut order are still `awaiting independent review` (R-00c, required before F-06 is dispatched). The timeline pull-forward in §1 is a proposal for the user, not yet applied.** Later waves still need the user's go-ahead.
+
+**v2.3 status (Tue 22 Dec evening, main at `eeb1273`, suite `3580 passed, 1 skipped, 2 warnings in 178.77s` re-run by the planner on main; worktrees for B-08 and C-08 at `eeb1273`):** **M1 "hooks live" met Tue 22** (B-07 `3ff8bad`: 20/20 fresh sandbox NDRs through the deployed hooks, hook p95 0.51 s). Merged since v2.2: C-05b (`907b6cf`), F-01 (`981bc45`), R-06 fixes (`3b49b12`), C-14 export (`4cff8f0`), B-16 (`476bfd4`), I-01 (`600f628`), R-04 part 2 fixes (`6bf0408`), C-fix6 (R-04 re-check fixes, `68988e9`), C-07 (`501a3c2`), F-02 (`766f151`), B-10 (`52de4f5`, Postgres fix `eeb1273`). CONTRACTS is v2.3. **W8 running (worktrees):** B-08 (auth and safety middleware), C-08 (LLM fallback). Next: R-05 → "P0 done", then B-11, F-03, F-04, C-09, C-14 fixes, F-06 (after R-00c).
 
 **v2.2 status (Tue 22 Dec, main at `9e64ba8`):** B-09 done (merged `21cfc7c` / `9e64ba8`: CONTRACTS v2 with C6–C8, plus the reconcile hook catch-up fix). R-06 in progress. Voice (D6) changed by the user on 22 Dec: browser voice in the customer chat (Web Speech API), no Twilio.
 
@@ -34,17 +36,27 @@ Written by project-planner, Mon 21 Dec 2026, from HEAD `912c90f` (15 passed in 7
 | **Mon 21 evening–night (day 1)**; spill-over into Tue 22 AM is likely and acceptable | W2 | free | B-03 (cont.) · B-06a (after R-01) · C-03 (after C-01 merged) · C-04 (after C-01, C-02 merged) | R-02 (B-03, B-06a), R-03 (C-01..C-04). Commit **"Phase 0 done"** |
 | Tue 22 AM | W3 | B-06b first deploy (**done**) | B-04 · C-06 · C-05a (**done**) | R-04 round 1 + re-check (**done**) |
 | Tue 22 PM | W4 | B-06b **walking skeleton** (**done**: start 200 in 1.1 s on the real sandbox, real orchestrator) | B-05 (**done**, `f567ac1`) | **M0 met Tue 22** |
-| **Tue 22 PM–night (now)** | W5 | free (B-06b leftovers only: AC1, AC6, AC7) | C-05b · B-09 (+ reconcile hook fix) · F-01 | R-06 on B-09 |
-| Wed 23 AM | W6 | B-06b redeploy → B-07 live smoke (after R-04 part 2) | I-01 · B-16 · C-14 export | **R-04 part 2** (C-05b, I-01). Milestone **M1 "hooks live"**: Wed 23 PM; latest Thu 24 12:00 |
-| Wed 23 PM | W7 | C-08 live check (≤ 1 h, once the user has put the Gemini key in) | C-07 · C-08 · B-10 · F-02 | |
-| Thu 24 AM | W8 | | B-08 | R-05. Commit **"P0 done"** |
+| Tue 22 PM | W5 | free (B-06b leftovers only: AC1, AC6, AC7) | C-05b · B-09 (+ reconcile hook fix) · F-01 (**all done**) | R-06 on B-09 (**done**, fixes `3b49b12`) |
+| ~~Wed 23 AM~~ **done Tue 22** | W6 | B-06b redeploy → B-07 live smoke (**done**, `3ff8bad`) | I-01 · B-16 · C-14 export (**all done**) | R-04 part 2 (**done**, fixes `6bf0408`, re-check fixes C-fix6 `68988e9`). **M1 "hooks live" met Tue 22** |
+| ~~Wed 23 PM~~ **done Tue 22** | W7 | (C-08 live check moved to W8) | C-07 · B-10 · F-02 (**all done**) | |
+| **Tue 22 evening–Wed 23 (now)** | W8 | C-08 live check (≤ 1 h; `GEMINI_API_KEY` is already in `backend/.env` and on Render) | **B-08 · C-08 (running)** | R-05. Commit **"P0 done"** (planned Thu 24 AM; see the proposal below) |
 | Thu 24 PM | W9 | F-03 | B-11 · C-09 | |
 | Fri 25 AM | W10 | F-04 (incl. paced live demo, D1(c)) | C-14 fixes (after the user's Hindi review and the Tamil back-translation, both due Fri 25 12:00) | |
-| Fri 25 PM | W10 (cont.) | redeploy; B-07 rerun; then F-06 browser check (≤ 1 h, only after "P1 done"; may spill to Sat 26 AM before R-08) | F-06 code (after F-04 merged) · P2 in cut order (§2) | R-07. Commit **"P1 done"** |
+| Fri 25 PM | W10 (cont.) | redeploy; B-07 top-up rerun (about 6 NDRs, see B-07; or Sat 26); then F-06 browser check (≤ 1 h, only after "P1 done"; may spill to Sat 26 AM before R-08) | F-06 code (after F-04 merged) · P2 in cut order (§2) | R-07. Commit **"P1 done"** |
 | Sat 26 | W11 | B-15 webhook registration; B-07 rerun; R-08 live part | remaining P2 in cut order | R-08 at 13:00 on a pinned commit; final deploy by 22:00 |
 | Sun 27 | buffer | lead: README, runbook, walkthrough prep | none | final live smoke; **freeze 20:00 IST** |
 
 Slack: we are about half a day ahead of the W4 plan (M0 met Tue 22, W5 started Tue 22). M1 is planned for Wed 23 PM against a latest date of Thu 24 12:00 (about a day). If a critical-path task slips more than 2 h, the lead pauses voice (F-06) and delays F-02 dispatches, then applies the cut order.
+
+**Slack check (v2.3, Tue 22 evening).** M1, W6 and W7 all landed on Tue 22, so the plan is at least half a day ahead (W8 was planned for Thu 24 AM and is running Tue 22 evening). Fixed dates that do not move: the user's Hindi review and the Tamil back-translation (Fri 25 12:00), so C-14 fixes stay Fri 25 PM; R-08 Sat 26 13:00; freeze Sun 27 20:00.
+
+**Proposal (not applied; needs the lead's and the user's yes).** Only cards whose inputs are already met move; nothing is reordered on the same-file chains (§4):
+1. R-05 and **"P0 done"** on **Wed 23** (was Thu 24 AM), as soon as B-08 and C-08 merge.
+2. **F-03 code from Wed 23** in a worktree (was Thu 24 PM, main checkout): its inputs F-02 and B-10 are merged and its files are `frontend/` only, disjoint from B-08 and C-08. Its browser check (AC1, AC3) stays a main-checkout step and needs B-08 merged (auth), so it runs Wed 23 PM or Thu 24 AM.
+3. **B-11 Wed 23 PM / Thu 24 AM** (was Thu 24 PM): it is next on the `main.py` chain after B-08, so it starts when B-08 merges, not earlier.
+4. **C-09 Wed 23 PM / Thu 24 AM** (was Thu 24 PM): starts when C-08 merges (`nlu.py` chain C-08 → C-09). Finishing early gives C-14 fixes a merged base by Fri 25 12:00.
+5. **F-04 Thu 24 PM** (was Fri 25 AM), after F-03 and B-11 merge. Then redeploy and R-07 can run Fri 25 AM, "P1 done" Fri 25 midday, and the F-06 browser check Fri 25 PM, leaving Sat 26 AM for P2 and fixes before R-08.
+If adopted, the freed Fri 25 AM main-checkout slot goes to the redeploy and the B-07 top-up rerun, not to new scope.
 
 ## 2. Critical path, cut order, risks
 
@@ -57,6 +69,14 @@ C-01..C-04 → R-03 ──┴─→ C-06 ∥ C-05a → C-05b → I-01 → R-04 �
 - B-06a (POLL_ENABLED off, webhook gated, OptOut scope, Docker/Render files) must be merged before the **first** deploy.
 - B-05 (hardening), B-09, B-16 and everything P1 are off the critical path.
 - **Progress (Tue 22):** everything up to and including M0 is done; C-06 ∥ C-05a done; B-05 done. Remaining critical path: **C-05b → I-01 → R-04 part 2 → B-06b redeploy → B-07 (M1)**.
+- **Progress (v2.3, Tue 22 evening):** the P0 critical path above is done through **M1** (B-07 `3ff8bad`). The remaining path to the freeze:
+  ```
+  B-08 ∥ C-08 → R-05 → "P0 done"
+  B-08 → B-11 (main.py) ─┐
+  F-02 ✓, B-10 ✓ → F-03 ─┴→ F-04 → redeploy → B-07 top-up → R-07 → "P1 done" → F-06 browser check → R-08 (Sat 26 13:00) → final deploy (Sat 26 22:00)
+  C-08 → C-09 → C-14 fixes (needs the user's review, Fri 25 12:00) ─┘ (before R-07)
+  ```
+  The longest chain is **B-08 → B-11 → F-04 → R-07**: B-11 (demo endpoints, static serving, Node Docker stage) is the one P1 backend card left and F-04 cannot finish without it.
 - **Cut order** under time pressure (cut first → last; v2.1, after D6 = build): C-11 (G2) → C-10 (pincode sanity) → B-13/F-05 (health, ₹-at-risk) → F-06 (browser voice; replaces B-14/C-13 in v2.2) → B-15 (webhook registration, ~30 min). C-09 (robustness) is never cut.
 - **Voice yields to P0/P1 (explicit rule).** D6 moved voice out of first place in the cut order, but it is still P2. If any P0/P1 critical-path task slips more than 2 h, the lead pauses F-06 before squeezing any P0/P1 task. Voice never takes main-checkout time from B-07, F-03 or F-04, and its browser check happens only once "P1 done" is committed.
 
@@ -76,6 +96,9 @@ C-01..C-04 → R-03 ──┴─→ C-06 ∥ C-05a → C-05b → I-01 → R-04 �
 | 10 | Template quality (D8): the user reviews Hindi; **Tamil has no native reviewer**, only a Google Translate back-translation, which catches wrong meaning but not unnatural phrasing or the wrong register | C-14: short literal templates, a back-translation column per Tamil string, explicit dates in digits; Tamil phrasing risk stated in the walkthrough |
 | 11 | Voice (D6, browser voice since 22 Dec): (a) Web Speech API support: `SpeechRecognition` works in Chrome/Edge only (not Firefox), and a Tamil (`ta-IN`) TTS voice may be missing on the demo machine; (b) mic permission prompt, and it needs a secure context (HTTPS on Render, or localhost); (c) recognition accuracy for Hinglish code-mixing and Tamil is uncertain; (d) privacy: Chrome/Edge send the audio/speech to the browser vendor's cloud recogniser, outside our masking; (e) judges may read "voice for non-responders" as phone calls, so the bonus may score below a call | F-06: feature-detect and fall back to text with a visible note (no mic button without the API; text only when no voice exists for the language); the transcript is shown in the composer and goes through the same message endpoint and orchestrator, so confirm-back and every safety rule are unchanged (a misheard "yes" still faces the explicit-date confirm-back); no backend change, no secrets, no new dependency. **Demo notes (walkthrough):** say it is Chrome/Edge only, that speech is processed by the browser vendor's recogniser (customer opt-in by pressing the mic), that Tamil TTS depends on installed voices, and why phone calls were dropped (Twilio trial needs a paid upgrade for a number and calls verified numbers only) |
 | 12 | D1(c) live demo needs our sandbox key on the host, but D1(e) keeps `TMS_API_KEY` off the host | **Settled in C8 (B-09 merged `21cfc7c`):** `TMS_API_KEY` set on Render by the user, used only by the demo tenant and the retry job for demo conversations; eval hooks never use it; `POLL_ENABLED` stays off. Pacing ≤ 25 req/min shared with any smoke run |
+| 13 | (v2.3) HTTP Basic (B-08) vs the console in the browser: `EventSource` cannot set an `Authorization` header, and a `next dev` origin is cross-origin to the API, so SSE and fetches need either the same origin (browser-cached Basic credentials) or CORS with credentials. F-03/F-04 browser checks could stall on 401s or a silent SSE failure | B-11 serves `frontend/out` from FastAPI (same origin), so the deployed console is fine. For browser checks before B-11 merges: run against a locally built `frontend/out` served by the backend, or set `CORS_ORIGINS` to the dev origin per C6.0/C6.1. The F-03 brief says which; the lead confirms the chosen path with backend-engineer before the check |
+| 14 | (v2.3) The B-08 deploy returns 503 `console_auth_not_configured` until the user sets `CONSOLE_USER`/`CONSOLE_PASSWORD` (≥ 12 chars) in Render; HANDOFF's Render env list does not show them yet | User action before the B-08 redeploy (§5 note). The eval hooks and `/health` are exempt, so the organisers' path is unaffected either way |
+| 15 | (v2.3) B-11 adds a Node build stage to the Docker image: Render free builds are slower and memory-limited, and a failing frontend build would block every backend redeploy after it | B-11 AC4 (CI docker job builds the frontend stage). The lead redeploys right after B-11 merges, quotes the build time, and keeps the pre-B-11 image SHA as the rollback. Demo endpoints must also keep the retry and tick jobs running when only `ENABLE_DEMO` is on (CONTRACTS C3.11 note on `retry_active`) |
 
 ## 3. Status board
 
@@ -84,7 +107,7 @@ C-01..C-04 → R-03 ──┴─→ C-06 ∥ C-05a → C-05b → I-01 → R-04 �
 | X-00 | Baseline: client, outbox, ingest, mock, 15 tests | backend-engineer | done | main | — | done (`912c90f`: 15 passed in 7.03 s) |
 | R-00 | Review of plan v1 | independent-reviewer | day 1 | read-only | — | done (`docs/reviews/R-00.md`: changes required, F1–F17; addressed in v2) |
 | R-00b | Re-check of plan v2 | independent-reviewer | before W3 | read-only | — | not recorded here; W3 was dispatched and merged on the lead's go-ahead |
-| R-00c | Review of v2.2 voice re-plan (F-06; B-14/C-13 replaced), C-14, cut order | independent-reviewer | before W6 (C-14 export) | read-only | — | todo |
+| R-00c | Review of v2.2 voice re-plan (F-06; B-14/C-13 replaced), C-14, cut order | independent-reviewer | **before F-06 dispatch** | read-only | — | todo (the C-14 export merged `4cff8f0` without it; the remaining scope is F-06, the C-14 fixes phase and the cut order; must pass before F-06 is dispatched) |
 | B-01 | CONTRACTS.md v1 (C1–C5) | backend-engineer | P0 · W1 | worktree | R-01 | done (`f3a7e8b`; R-01 approved v1.1 on re-check) |
 | B-02 | Live TMS probe + fixtures + FINDINGS | backend-engineer | P0 · W1 | main | — | done (`1fd5870`; 30 requests; lead verified no PII/key in fixtures; 15 passed) |
 | B-03 | Align adapter/client/mock to the real API; write-back guard (F1) | backend-engineer | P0 · W1–W2 | worktree | R-02 | done (`16096bc`; R-02 approve with fixes, applied; 135 tests; stress max 1 booking/NDR) |
@@ -92,12 +115,12 @@ C-01..C-04 → R-03 ──┴─→ C-06 ∥ C-05a → C-05b → I-01 → R-04 �
 | B-04 | Eval hooks API + write deadline (D10) + C1 stand-in | backend-engineer | P0 · W3 | worktree | R-04 | done (`34f8593`; Deadline clamp `81050b4`; R-04 round 1 fixes merged, re-check resolved) |
 | B-06b | Deploy to Render + Neon; keep-warm; walking skeleton; redeploys | backend-engineer | P0 · W3/W4/W6 | main | (R-08) | in-progress (M0 met Tue 22: `/health` `"orchestrator":"real"`; start 200 in 1.1 s on the real sandbox; empty body 422; UptimeRobot on, `/health` ~0.2 s; `OPS_CONTACT` verified live. Open: AC1 build-log quote, AC6 cold start, AC7 redeploy persistence, W6 redeploy) |
 | B-05 | TMS hardening: headroom polling, retry job, pincode cache | backend-engineer | P0 · W4 | worktree | R-05 | done (`f567ac1`, with R-04 fixes; follow-up `02ee4a7`; R-05 still to audit) |
-| B-07 | Live smoke: deployed hooks vs real sandbox | backend-engineer | P0 · W6 | main | — | todo |
-| B-16 | Auto-start conversations from ingested NDRs (flag) | backend-engineer | P0 · W7 | worktree | R-05 | todo |
-| B-08 | Safety wiring: handler-level PII filter, reminder job, CORS, auth, webhook secret path | backend-engineer | P0 · W8 | worktree | R-05 | todo (D5 = A, HTTP Basic) |
-| B-09 | CONTRACTS.md v2 (C6–C8) + reconcile hook fix | backend-engineer | P1 · W5 | worktree | R-06 | done (`21cfc7c`, merged `9e64ba8`; R-06 running) |
-| B-10 | Console API + SSE + metrics | backend-engineer | P1 · W7 | worktree | R-07 | todo |
-| B-11 | Demo endpoints, chaos injector, static serving, frontend CI | backend-engineer | P1 · W9 | worktree | R-07 | todo |
+| B-07 | Live smoke: deployed hooks vs real sandbox | backend-engineer | P0 · W6 | main | — | done for M1 (`3ff8bad`: 20/20 fresh sandbox NDRs, TMS state matched every reply, about 109 requests, hook p95 0.51 s). **Gap:** AC2 not covered in all 4 languages; top-up rerun of about 6 NDRs (address en, prepaid ta, RTO hi, opt-out en/hi/ta) planned Fri 25 or Sat 26 |
+| B-16 | Auto-start conversations from ingested NDRs (flag) | backend-engineer | P0 · W7 | worktree | R-05 | done (`92ba31c`, merged `476bfd4`; flag off on Render; R-05 still to audit) |
+| B-08 | Safety wiring: handler-level PII filter, CORS, auth, webhook secret path (reminder job already wired by B-10) | backend-engineer | P0 · W8 | worktree | R-05 | **in-progress** (dispatched W8, Tue 22 evening; D5 = A, HTTP Basic) |
+| B-09 | CONTRACTS.md v2 (C6–C8) + reconcile hook fix | backend-engineer | P1 · W5 | worktree | R-06 | done (`21cfc7c`, merged `9e64ba8`; R-06 fixes merged `3b49b12`; CONTRACTS now v2.3) |
+| B-10 | Console API + SSE + metrics (+ C-07 tick job wiring) | backend-engineer | P1 · W7 | worktree | R-07 | done (`ec6d230`, merged `52de4f5`; Postgres fix `eeb1273`; R-07 still to audit) |
+| B-11 | Demo endpoints, chaos injector, static serving of `frontend/out`, Node Docker stage | backend-engineer | P1 · W9 | worktree | R-07 | todo (next after B-08 on the `main.py` chain; the CI `frontend` job already exists from F-01) |
 | B-12 | Eval accuracy in CI | backend-engineer | P2 · W11 | worktree | — | todo |
 | B-13 | TMS health + ₹-at-risk API | backend-engineer | P2 · W11 | worktree | R-08 | todo |
 | B-14 | ~~Voice call for non-responders~~ | backend-engineer | — | — | — | replaced by F-06 (22 Dec: Twilio dropped; no backend work) |
@@ -109,23 +132,24 @@ C-01..C-04 → R-03 ──┴─→ C-06 ∥ C-05a → C-05b → I-01 → R-04 �
 | C-fix2 | R-03 fix round 2: negation scope, STOP recall, not-ordered recall, false ambiguity, guard, confirm words | conversation-agent-engineer | P0 · W2 | worktree | R-03 re-check | done (`c91002b`; fresh probes 0 misses except 2 accepted by the lead) |
 | C-06 | Replay/score library + eval CLI (single engine) | conversation-agent-engineer | P0 · W3 | worktree | R-04 | done (`d7277bf`; R-04 round 1 resolved) |
 | C-05a | Orchestrator part a: re-attempt, confirm→write, STOP, abuse, no-promise, redirect | conversation-agent-engineer | P0 · W3–W4 | worktree | R-04 | done (`69cb5ed`, `d7ff8bb`; R-04 fixes `f7b4cbd`, `02ee4a7`; re-check resolved) |
-| C-05b | Orchestrator part b: address, prepaid, RTO / not-ordered | conversation-agent-engineer | P0 · W5 | worktree | R-04 | in-progress (dispatched W5, Tue 22) |
-| I-01 | Integration: harness through the hooks | conversation-agent-engineer | P0 · W6 | worktree | R-04 | todo |
-| C-07 | Reminders + handoff tick | conversation-agent-engineer | P0 · W7 | worktree | R-05 | todo |
-| C-08 | Extraction-only LLM fallback | conversation-agent-engineer | P0 · W7 | worktree (+ main ≤ 1 h) | R-05 | todo (D3 = yes; live part once the user has put the Gemini key in `backend/.env`) |
+| C-05b | Orchestrator part b: address, prepaid, RTO / not-ordered | conversation-agent-engineer | P0 · W5 | worktree | R-04 | done (`c0c38d5`, merged `907b6cf`; R-04 part 2 fixes `6bf0408`) |
+| I-01 | Integration: harness through the hooks | conversation-agent-engineer | P0 · W6 | worktree | R-04 | done (`d501702`, merged `600f628`; per HANDOFF gold 300/300 and adversarial 207 pass in hooks mode with chaos, 0 double bookings) |
+| C-fix6 | R-04 re-check fixes: address, city and return loops | conversation-agent-engineer | P0 · W6 | worktree | R-04 re-check | done (`b97dbcf`, merged `68988e9`) |
+| C-07 | Reminders + handoff tick | conversation-agent-engineer | P0 · W7 | worktree | R-05 | done (`c1e2351`, merged `501a3c2`; tick job wired by B-10 `52de4f5`; R-05 still to audit) |
+| C-08 | Extraction-only LLM fallback | conversation-agent-engineer | P0 · W7 | worktree (+ main ≤ 1 h) | R-05 | **in-progress** (dispatched W8, Tue 22 evening; `GEMINI_API_KEY` is in `backend/.env` and Render, so the live part can run once the code merges) |
 | C-09 | Robustness pass for hidden conversations | conversation-agent-engineer | P1 · W9 | worktree | R-07 | todo |
 | C-10 | Pincode sanity: prefix vs city | conversation-agent-engineer | P2 · W11 | worktree | R-08 | todo |
 | C-11 | G2 per-brand config | conversation-agent-engineer | P2 · W11 | worktree | R-08 | todo |
 | C-12 | Harness CI mode | conversation-agent-engineer | P2 · W11 | worktree | — | todo |
 | C-13 | ~~Voice script + keypad mapping~~ | conversation-agent-engineer | — | — | — | replaced (folded into F-06; no keypad, replies are spoken as displayed) |
-| C-14 | Export hi/ta templates for review; apply review fixes (D8) | conversation-agent-engineer | P1 · W6 export, W10 fixes | worktree | — (lead checks) | todo |
-| F-01 | Next.js static-export scaffold + design system | frontend-engineer | P1 · W5 | worktree | — | in-progress (dispatched W5, Tue 22) |
-| F-02 | Inbox, thread, decision trace, API client, SSE | frontend-engineer | P1 · W7 | worktree | R-07 | todo |
+| C-14 | Export hi/ta templates for review; apply review fixes (D8) | conversation-agent-engineer | P1 · W6 export, W10 fixes | worktree | — (lead checks) | in-progress (export done `4cff8f0`: `eval/template_review.md`; fixes wait for the user's Hindi review and the Tamil back-translation, due Fri 25 12:00, and for C-09) |
+| F-01 | Next.js static-export scaffold + design system | frontend-engineer | P1 · W5 | worktree | — | done (`057daec`, merged `981bc45`; CI `frontend` job added) |
+| F-02 | Inbox, thread, decision trace, API client, SSE | frontend-engineer | P1 · W7 | worktree | R-07 | done (`d8d8869`, merged `766f151`; R-07 still to audit) |
 | F-03 | Takeover / hand-back, ops composer, metrics | frontend-engineer | P1 · W9 | main | R-07 | todo |
 | F-04 | Customer chat, slot chips, demo panel | frontend-engineer | P1 · W10 | main | R-07 | todo (D1(c) = yes, paced) |
 | F-05 | TMS health panel, ₹-at-risk sort | frontend-engineer | P2 · W11 | worktree | R-08 | todo |
-| F-06 | Browser voice in the customer chat (Web Speech API) | frontend-engineer | P2 · W10 code, browser check after "P1 done" | worktree (+ main ≤ 1 h) | R-08 | todo (D6 = build, browser voice) |
-| R-01..R-08 | Review gates (§9) | independent-reviewer | per wave | read-only | — | **R-06 (C6–C8) in progress**; R-01 done (changes required → approved v1.1); R-02 done (approve with fixes, applied); R-02b done (approve with fixes, applied); R-03 approve with fixes (round 1 merged `844a384`, round 2 = C-fix2 merged `c91002b`); R-04 round 1 on B-04/C-05a/C-06 done, fixes merged (`f7b4cbd`, `f567ac1`, `02ee4a7`), re-check resolved (lead verified N1 with probe7/7b); **R-04 part 2 (C-05b, I-01) todo**; R-05..R-08 todo |
+| F-06 | Browser voice in the customer chat (Web Speech API) | frontend-engineer | P2 · W10 code, browser check after "P1 done" | worktree (+ main ≤ 1 h) | R-08 | todo (D6 = build, browser voice; blocked on R-00c and F-04 merged) |
+| R-01..R-08 | Review gates (§9) | independent-reviewer | per wave | read-only | — | **v2.3: R-04 part 2 done (fixes `6bf0408`, re-check fixes `68988e9`); R-06 done (fixes `3b49b12`); R-05 next (after B-08, C-08); R-07, R-08 todo.** Verdict reports for R-04 part 2 and R-06 are not filed under `docs/reviews/` (only `R-00.md` is); evidence is the merged fix commits and HANDOFF. Earlier: R-01 done (changes required → approved v1.1); R-02 done (approve with fixes, applied); R-02b done (approve with fixes, applied); R-03 approve with fixes (round 1 merged `844a384`, round 2 = C-fix2 merged `c91002b`); R-04 round 1 on B-04/C-05a/C-06 done, fixes merged (`f7b4cbd`, `f567ac1`, `02ee4a7`), re-check resolved (lead verified N1 with probe7/7b); **R-04 part 2 (C-05b, I-01) todo**; R-05..R-08 todo |
 
 ## 4. Integration order and concurrency rules
 
@@ -137,6 +161,8 @@ C-01..C-04 → R-03 ──┴─→ C-06 ∥ C-05a → C-05b → I-01 → R-04 �
 5. W7/W8: R-06 before B-10 and F-02. B-16 after B-05 and C-05b. Then B-10 → B-08 (`main.py`). C-07 and C-08 either order. Then R-05.
 6. W9/W10: B-11 after B-10 and F-01. F-03 after B-10. F-04 after B-11. C-09 in parallel. Redeploy → B-07 rerun → R-07. F-06 (P2) after F-04 merges; its browser check after "P1 done".
 7. W11: P2 merged one at a time; R-08 at a pinned commit; fixes; final deploy.
+
+**Progress (v2.3, Tue 22 evening):** steps 4 and the W7 part of 5 are done (B-16, I-01, C-07, B-10, F-02 merged; R-04 part 2 and R-06 passed). **W8 now:** B-08 and C-08 in separate worktrees; their file sets are disjoint (B-08: `main.py`, `config.py`, `api/webhooks.py`, auth/security tests; C-08: `llm/`, `agent/nlu.py`, `safety/pii.py`, `test_llm_*`), and both build against CONTRACTS v2.3. Merge order: either first; the lead re-runs the full suite and the gold + adversarial evals after each. Then R-05 on the merged head, then "P0 done". After that: B-11 (after B-08), C-09 (after C-08), F-03, then F-04 (after F-03 and B-11).
 
 **Same-file sequencing** (never parallel):
 - `backend/app/main.py`: B-06a → B-04 → B-05 → B-16 → B-10 → B-08 → B-11
@@ -153,7 +179,9 @@ C-01..C-04 → R-03 ──┴─→ C-06 ∥ C-05a → C-05b → I-01 → R-04 �
 - Frontend chat files: F-04 → F-06 (F-06 starts from main after F-04 merges; it adds its own voice files and only wires a mic button into F-04's composer)
 - `docs/CONTRACTS.md` C9 (voice): **not needed** in v2.2. Browser voice uses the existing C8 play-customer message endpoint unchanged. If a backend change ever appears, backend-engineer writes C9 first through the C5 process
 
-**Main-checkout occupancy (v2.2):** B-02 (done) → B-06b (done Tue 22; leftovers now) → B-06b redeploy/B-07 (Wed 23 AM) → C-08 live (Wed 23 PM, ≤ 1 h) → F-03 (Thu 24 PM) → F-04 (Fri 25 AM) → B-07 rerun, then F-06 browser check (Fri 25 PM after "P1 done", ≤ 1 h) → B-15, B-07 rerun, R-08 live (Sat 26). Worktree tasks never need `backend/.env`.
+**Main-checkout occupancy (v2.3):** B-07 done (Tue 22) → C-08 live check (≤ 1 h, after C-08 merges) → B-08 redeploy (after the user sets the console credentials) → F-03 browser check → F-04 → redeploy, B-07 top-up rerun → F-06 browser check (after "P1 done" and R-00c) → B-15, R-08 live (Sat 26). Never two of these at once; never a B-07 run during a live demo or C-08 live check that uses the sandbox key.
+
+*v2.2 occupancy, superseded:* B-02 (done) → B-06b (done Tue 22; leftovers now) → B-06b redeploy/B-07 (Wed 23 AM) → C-08 live (Wed 23 PM, ≤ 1 h) → F-03 (Thu 24 PM) → F-04 (Fri 25 AM) → B-07 rerun, then F-06 browser check (Fri 25 PM after "P1 done", ≤ 1 h) → B-15, B-07 rerun, R-08 live (Sat 26). Worktree tasks never need `backend/.env`.
 
 **Phase commits (rule 6):** "Phase 0 done" (R-02 + R-03), "walking skeleton" (B-04 + M0), "hooks live" (R-04 + B-07), "P0 done", "P1 done", "final".
 
@@ -346,7 +374,7 @@ C-01..C-04 → R-03 ──┴─→ C-06 ∥ C-05a → C-05b → I-01 → R-04 �
   3. Every re-attempt case shows exactly one `REATTEMPT_SCHEDULED` after the latest `DELIVERY_FAILED`. Re-sending the same final confirmation on the same conversation adds no second one. *This exercises our local DONE short-circuit, not TMS dedupe* (that is covered by B-02 and B-03 AC5).
   4. Prints requests per conversation and hook latency p50/p95/max; p95 ≤ 10 s and max < 30 s.
   5. Total requests ≤ 150 (quoted); no key or PII in the output.
-- **Status** todo · **Evidence** —
+- **Status** done for M1 (AC1, AC3, AC4, AC5 met; AC2 partial) · **Evidence** `3ff8bad` "Hooks live: add the live smoke script (B-07)"; lead-reported run against the deployed hooks on Tue 22: 20/20 fresh sandbox NDRs passed, TMS state matched every reply, about 109 requests, hook p95 0.51 s. **Gap (AC2):** not every writing action ran in all 4 languages. **Top-up rerun** (main checkout, Fri 25 or Sat 26, never during a demo or another smoke run, D1(b) run budget): about 6 fresh NDRs covering address en, prepaid ta, RTO hi, opt-out en/hi/ta; quote the table, request count and p95. AC2 is met when the union of the two runs covers every writing action in every language.
 
 #### B-16 · Auto-start conversations from ingested NDRs (F6)
 - **P0** · W7 · worktree · gate R-05 · **Criterion** TMS integration 15, Conversation agent 20 (first contact within 30 min)
@@ -357,7 +385,7 @@ C-01..C-04 → R-03 ──┴─→ C-06 ∥ C-05a → C-05b → I-01 → R-04 �
   1. Flag on: a new mock NDR gets a first agent message within one poll cycle (test).
   2. An NDR older than service start, or for an opted-out AWB, gets no message; a second poll creates no duplicate conversation.
   3. Flag off → no conversation is started. Full suite green.
-- **Status** todo · **Evidence** —
+- **Status** done · **Evidence** `92ba31c`, merged `476bfd4` (shipment-lock note `c6860a8`); `AUTOSTART_ENABLED` off on Render (ask the user before turning it on). R-05 still audits it.
 
 #### B-08 · Safety wiring: PII log filter, reminder job, CORS, auth, webhook secret path
 - **P0 Phase 4** · W8 · worktree · gate R-05 · **Criterion** Safety 10, Engineering 15
@@ -366,13 +394,14 @@ C-01..C-04 → R-03 ──┴─→ C-06 ∥ C-05a → C-05b → I-01 → R-04 �
 - **Acceptance** (`cd "$ROOT/backend" && $PY -m pytest -q tests/test_api_security.py`)
   1. **F11:** the C-02 filter is attached to the handlers (root and uvicorn) or via a LogRecordFactory; a record from a child logger (`logging.getLogger("tms")`) containing a 10-digit phone and a pincode appears **masked in the handler's output** (stream inspected, not only `caplog`).
   2. A full hook conversation with the key and an address in the body leaves no key, phone, address line or pincode in handler output.
-  3. The reminder tick is scheduled at a configurable interval (scheduler inspected).
+  3. The reminder tick is scheduled at a configurable interval (scheduler inspected). *(v2.3: already wired by B-10, `TICK_INTERVAL_S`, CONTRACTS C3.11; B-08 keeps the existing test green and does not re-implement it.)*
   4. With `CORS_ORIGINS` unset, a foreign origin gets no `access-control-allow-origin`.
   5. Auth per D5 (A): console, demo and static routes → 401 without and 200 with credentials; `/health`, `/api/eval/*`, the webhook need none.
   6. With `WEBHOOK_SECRET` set, the webhook accepts only the secret path/header; otherwise 404.
   7. B-04's hook tests unchanged and passing; full suite green.
   8. **R-03 F12:** message text, `line1` and `landmark` never go to a logger: a grep test over `backend/app` finds no logger call taking them, and the AC2 run shows none in handler output. The LLM fallback stays intent-gated and off address flows (C-08 AC8).
-- **Status** todo · **Evidence** —
+- **Deploy note (v2.3):** the user must set `CONSOLE_USER`/`CONSOLE_PASSWORD` (≥ 12 chars) in Render before the B-08 redeploy, or the console returns 503 `console_auth_not_configured` (risk #14). Auth semantics follow CONTRACTS C6.0/C6.1 (deny by default, CSRF, 401 rate limit).
+- **Status** in-progress (dispatched W8, Tue 22 evening, worktree at `eeb1273`) · **Evidence** —
 
 #### B-09 · `docs/CONTRACTS.md` v2: console API, SSE, demo (P1)
 - **P1** · W5 · worktree · gate R-06 (blocks B-10, F-02) · **Criterion** Ops console 15
@@ -393,15 +422,16 @@ C-01..C-04 → R-03 ──┴─→ C-06 ∥ C-05a → C-05b → I-01 → R-04 �
   2. Takeover → `agent_paused`; a customer message during takeover gets no agent reply and is stored; hand-back resumes; ops messages stored with role `ops`.
   3. **F14:** an ops send to an opted-out conversation → 409 and nothing stored as sent; ops text containing a promise is warned or blocked per C6 (test).
   4. No 10-digit phone, full address line or `tms_api_key` in any console response (regex over responses on a seeded DB).
-  5. SSE delivers a new message within 2 s; reconnect with `Last-Event-ID` replays nothing twice.
+  5. SSE delivers a new message within 2 s; on reconnect with `Last-Event-ID`, rows at or below the cursor from the last 60 s are re-sent (C7 look-back, `SSE_LOOKBACK_S`, CONTRACTS v2.1) and clients dedupe by id; no row newer than the cursor is skipped. *(v2.3 wording fix: replaces "replays nothing twice", which contradicted the v2.1 contract.)*
   6. Metrics on a seeded DB (with reloaded naive datetimes) equal hand-computed values. Full suite green.
-- **Status** todo · **Evidence** —
+- **Status** done · **Evidence** `ec6d230` "Console API, live stream and the reminder job (B-10)", merged `52de4f5`; Postgres follow-up `eeb1273` (stream cursors beyond the id column range rejected; console tests Postgres-clean). Also wires the C-07 `tick` job (C3.11). CONTRACTS v2.3 records the built C6/C7 details (C6.10). R-07 still audits it.
 
 #### B-11 · Demo endpoints, lost-response injector, static serving, frontend CI (P1)
 - **P1** · W9 · worktree · gate R-07 · **Criterion** Ops console 15, Write-back 15, Engineering 15
-- **Depends on** B-10, F-01 merged; C8 approved
+- **Depends on** B-10, F-01 merged (both done); **B-08 merged** (`main.py` chain, v2.3); C8 approved (R-06 done)
 - **Files** create `backend/app/api/demo.py`, `backend/tests/test_api_demo.py`; modify `backend/app/main.py`, `backend/app/tms/client.py` (drop the response of a **successful** write, demo tenant only), `Dockerfile` (frontend stage), `.github/workflows/ci.yml` (frontend job)
 - **Acceptance** 1. `test_chaos_never_affects_eval_tenants`: chaos on, a hook conversation books once with no injected loss; a demo write ends `succeeded`/`verified` via a same-key retry, 1 booking. 2. Demo create-NDR returns a conversation the play-customer endpoint can drive (mock). 3. FastAPI serves `frontend/out` at `/` and query-param routes; `/api/*`, `/health` take precedence. 4. `grep -n "npm run build" "$ROOT/.github/workflows/ci.yml"` matches; the CI docker job shows the frontend stage. 5. Full suite green.
+- **v2.3 notes.** The CI `frontend` job (npm ci, test, typecheck) already exists from F-01, so the `ci.yml` change is only what AC4 still needs (the docker job building the Node stage; the build step if missing). The Node stage builds `frontend/out` and the final Python image copies it; FastAPI serves it with HTTP Basic per D5 (static routes are protected, C6.0). If the demo can run with eval hooks, polling and auto-start all off, extend `retry_active`/`tick_active` for `ENABLE_DEMO` (CONTRACTS C3.11 note), with a test. Depends on B-08 merged (`main.py` chain). Redeploy right after merge and quote the Render build time (risk #15).
 - **Status** todo · **Evidence** —
 
 #### B-12 · Eval accuracy in CI (P2)
@@ -537,7 +567,7 @@ C-01..C-04 → R-03 ──┴─→ C-06 ∥ C-05a → C-05b → I-01 → R-04 �
   3. Not-ordered asks exactly once; "Yes, correct" to that question books RTO.
   4. A sandbox-style NDR (`ADDRESS_ISSUE` or `COD_NOT_READY` with the remark "Phone switched off, no answer at door") gets the flow of its `reason_code` (test).
   5. Full suite green.
-- **Status** in-progress (dispatched W5, Tue 22) · **Evidence** —
+- **Status** done · **Evidence** `c0c38d5`, merged `907b6cf`; R-04 part 2 fixes `6bf0408`; R-04 re-check fixes (C-fix6) `b97dbcf`, merged `68988e9`.
 
 #### I-01 · Integration gate: harness through the eval hooks
 - **P0 Phase 2 exit** · W6 · worktree (from main after C-05b, B-04, C-06 merged) · gate R-04 · **Criterion** Conversation agent 20, Write-back 15
@@ -546,7 +576,7 @@ C-01..C-04 → R-03 ──┴─→ C-06 ∥ C-05a → C-05b → I-01 → R-04 �
   1. `cd "$ROOT" && PYTHONIOENCODING=utf-8 $PY eval/run.py --mode hooks --chaos --seed 1` → exit 0 with C-06 thresholds; table quoted. Same for `--seed 2` and `--seed 3`.
   2. **F5:** `... --mode hooks --limit 10 --rate-limit 30` (real limits, no stubbed sleep) reports requests per conversation (happy path ≤ 4 on average) and no 429-caused failures; p95 hook latency printed.
   3. Every bug found has a named regression test. Full suite green.
-- **Status** todo · **Evidence** —
+- **Status** done · **Evidence** `d501702`, merged `600f628`; R-04 part 2 passed after fixes `6bf0408` and `68988e9`. HANDOFF (end of day 2): gold 300/300 and `eval/adversarial.jsonl` (207 cases) pass in hooks mode with chaos, 0 double bookings, 0 must-reject pincodes written.
 
 #### C-07 · No reply: one reminder, then handoff
 - **P0 Phase 4** · W7 · worktree · gate R-05 · **Criterion** Conversation agent 20, Safety 10 · **Depends on** I-01 done
@@ -557,7 +587,7 @@ C-01..C-04 → R-03 ──┴─→ C-06 ∥ C-05a → C-05b → I-01 → R-04 �
   3. A reply after the reminder resumes normally.
   4. Opted-out, paused, closed or resolved conversations are never reminded.
   5. `PYTHONIOENCODING=utf-8 $PY eval/run.py --mode orchestrator --chaos --seed 1` scores `no_reply` 21/21 and exits 0. Full suite green.
-- **Status** todo · **Evidence** —
+- **Status** done · **Evidence** `c1e2351` "Reminders and the no-reply handoff (C-07)", merged `501a3c2`; the scheduler `tick` job was wired by B-10 (`52de4f5`, CONTRACTS C3.11: quiet hours 21:00–09:00 IST, at most 1 reminder). R-05 still audits reminder idempotency.
 
 #### C-08 · Extraction-only LLM fallback with cost logging
 - **P0 Phase 4** · W7 · worktree; ≤ 1 h live check in main · gate R-05 · **Criterion** Conversation agent 20, Safety 10, G1 · **Depends on** C-02, C-03, C-05b merged; D3 for the live check
@@ -571,7 +601,8 @@ C-01..C-04 → R-03 ──┴─→ C-06 ∥ C-05a → C-05b → I-01 → R-04 �
   6. Live check (D3 = yes, free tier; the user puts `GEMINI_API_KEY` in `backend/.env` and Render themselves; ≤ 1 h in the main checkout once it is in): 5 masked long-tail messages extracted correctly; rows and total ₹ quoted. The code and ACs 1–5, 7, 8 don't wait for the key.
   7. `git diff main -- backend/requirements.txt` empty. Full suite green.
   8. **R-03 F12:** the fallback is gated on intent (called only on "unclear") and never on address flows; message text, `line1` and `landmark` never reach a logger, proven by a grep test over `backend/app/agent`, `backend/app/llm`, `backend/app/safety` for logger calls taking those values.
-- **Status** todo · **Evidence** —
+- **v2.3 note.** CONTRACTS C3 (v2.3) requires committing before any slow network call so a `Message`/`TimelineEvent` id becomes visible within the SSE look-back: the LLM call must not run inside an open write transaction. After merge, the lead sets `LLM_PROVIDER=gemini` in Render (HANDOFF next steps).
+- **Status** in-progress (dispatched W8, Tue 22 evening, worktree at `eeb1273`; AC6 live check in the main checkout after merge, key already present) · **Evidence** —
 
 #### C-09 · Robustness pass for hidden conversations (P1)
 - W9 · worktree · R-07 · **Criterion** Conversation agent 20, Safety 10 · **Depends on** C-07, C-08 merged
@@ -618,7 +649,7 @@ C-01..C-04 → R-03 ──┴─→ C-06 ∥ C-05a → C-05b → I-01 → R-04 �
   2. Export phase: `git -C "$ROOT" status --porcelain` lists only the three export files.
   3. Fixes phase: every reviewer note is either applied or answered in the sheet; changed strings still pass C-04 AC1–AC5 (re-run `tests/test_agent_templates.py`); keys added by C-09 are re-exported and marked "not reviewed".
   4. Gold harness still exits 0 (`PYTHONIOENCODING=utf-8 $PY eval/run.py --mode orchestrator --seed 1`). Full suite green.
-- **Status** todo · **Evidence** —
+- **Status** in-progress: export phase done (`4cff8f0` "Export Hindi and Tamil templates for review (C-14)"; `eval/template_review.md` present on main; no AC report on file, so the lead re-runs AC1 when the fixes phase starts), fixes phase todo (waits for the user's review, due Fri 25 12:00, and C-09 merged) · **Evidence** `4cff8f0`
 
 ---
 
@@ -630,16 +661,17 @@ C-01..C-04 → R-03 ──┴─→ C-06 ∥ C-05a → C-05b → I-01 → R-04 �
 - W5 if the lead has capacity · worktree · no gate · **Criterion** Ops console 15, Engineering 15
 - **Files** create `frontend/` (package.json, static-export config, app shell, tokens, fonts, test config, one test)
 - **Acceptance** 1. `cd "$ROOT/frontend" && npm ci && npm test && npm run build` passes; `ls frontend/out` shows index plus console and chat pages. 2. No `app/api` or `pages/api`; `grep -rn "use server" "$ROOT/frontend/src" "$ROOT/frontend/app" 2>/dev/null` → no output. 3. Devanagari and Tamil samples render in Noto with correct `lang` (static preview evidence). 4. Design direction from the `frontend-design` skill, summarised (dense, calm ops-desk style; no gradients, no emoji icons).
-- **Status** in-progress (dispatched W5, Tue 22) · **Evidence** —
+- **Status** done · **Evidence** `057daec`, merged `981bc45`; CI `frontend` job (npm ci, test, typecheck) in `.github/workflows/ci.yml`, green per HANDOFF.
 
 #### F-02 · Inbox, thread, decision-trace timeline, API client, SSE (P1)
 - W7 · worktree · R-07 · **Criterion** Ops console 15 · **Depends on** F-01, R-06
 - **Acceptance** 1. Three-pane console: inbox with filters → thread → shipment detail with the decision trace (slots, confirm-back, write-back status with key and attempts). 2. Unit tests: API client vs fixtures; SSE reconnect with `Last-Event-ID` and polling fallback; date, ₹, SLA formatters. 3. Each fixture is a verbatim C6/C7 example (test or listed source). 4. Keyboard navigation, visible focus, `lang` on non-English messages. 5. `npm run build` passes.
-- **Status** todo · **Evidence** —
+- **Status** done · **Evidence** `d8d8869` "Console inbox, thread and decision trace on the real API client (F-02)", merged `766f151`. R-07 still audits it.
 
 #### F-03 · Takeover / hand-back, ops composer, metrics (P1)
 - W9 · main checkout · R-07 · **Criterion** Ops console 15, Discovery 10 · **Depends on** F-02, B-10
 - **Acceptance** 1. Browser: takeover shows who is in control; a customer message during takeover gets no agent reply; the ops reply appears; hand-back resumes; an ops send to an opted-out conversation shows the 409 error. 2. Metrics show pilot targets vs actuals (RTO, re-attempt success, median resolve vs 2 h, first contact vs 30 min, ₹ per rescue vs ₹10, funnel). 3. A new message appears within 2 s without reload (SSE in the network log). 4. No console errors; `npm test && npm run build` pass.
+- **v2.3 notes.** Inputs met (F-02 `766f151`, B-10 `52de4f5`). **Proposed split (§1 proposal, not yet adopted):** code and ACs 2 and 4 (unit tests, build) in a worktree from Wed 23, in parallel with B-08 and C-08 (files `frontend/` only, disjoint); ACs 1 and 3 (browser) in the main checkout after B-08 merges, so the check runs with HTTP Basic on. The brief must name how the browser reaches the API under auth (same origin via the backend serving a local `frontend/out`, or `CORS_ORIGINS` set to the dev origin per C6.0/C6.1; risk #13), and `EventSource` cannot carry an `Authorization` header. Metric labels use the C6.8 names.
 - **Status** todo · **Evidence** —
 
 #### F-04 · Customer chat, slot chips, demo panel (P1)
@@ -653,7 +685,7 @@ C-01..C-04 → R-03 ──┴─→ C-06 ∥ C-05a → C-05b → I-01 → R-04 �
 
 #### F-06 · Browser voice in the customer chat (P2, D6 = build, browser voice)
 - **P2** · W10 code (Fri 25 PM, worktree, after F-04 merged) · browser check (main checkout, ≤ 1 h, only after "P1 done"; may spill to Sat 26 AM before R-08) · gate R-08 · **Criterion** Bonus (voice for non-responders). Cut rule: §2 (cut position of the old B-14/C-13; yields to P0/P1 on a > 2 h slip). A separate card so F-04 (P1) stays on schedule and is never held up by voice.
-- **Depends on** F-04 merged (it wires into F-04's composer and message list). No backend task, no user action, no account, no secret.
+- **Depends on** **R-00c passed** (v2.3: required before dispatch); F-04 merged (it wires into F-04's composer and message list). No backend task, no user action, no account, no secret.
 - **Files** create voice files under `frontend/` (a speech helper module for recognition and synthesis, a mic button component, and their tests; names chosen by frontend-engineer and listed in the report); modify only F-04's chat composer/message-list files to mount the mic button and the speak call. Nothing outside `frontend/`. **No new dependency** (`git diff main -- frontend/package.json` shows no added package).
 - **Interface** consumes C8.3 `POST /api/demo/conversations/{id}/messages` **unchanged**, through F-04's existing send path. Produces nothing for other agents. No C9.
 - **Scope.** Mic button: `window.SpeechRecognition || window.webkitSpeechRecognition`, `lang` from the conversation language (`en` → `en-IN`, `hinglish` → `en-IN` (no Hinglish locale; `hi-IN` acceptable if it tests better), `hi` → `hi-IN`, `ta` → `ta-IN`). The final transcript is put in the composer and sent through the **same send action** as typed text (the customer can edit it before sending), so the orchestrator, confirm-back with an explicit date and every safety rule apply unchanged; no auto-confirm, no separate path. Agent replies are spoken with `speechSynthesis` using a voice matching the reply language; spoken only after the user has turned voice on (no autoplay surprises), with a stop control. Fallback: no recognition API (Firefox) → no mic button, a one-line "voice needs Chrome or Edge" note; mic permission denied or recognition error → a visible message and text input keeps working; no voice for the language (often Tamil) → text only, with a note. Nothing from recognition is logged or stored beyond the sent message.
@@ -675,12 +707,12 @@ C-01..C-04 → R-03 ──┴─→ C-06 ∥ C-05a → C-05b → I-01 → R-04 �
 | Gate | When | Scope | Blocks | Must check in particular | Live |
 |---|---|---|---|---|---|
 | R-00b | before W3 | plan v2 | W3 dispatch | F1–F17 resolved; no new contract reinterpretation; sequencing table | no |
-| R-00c | before C-14 export (W6) and F-06 dispatch | plan v2.2: F-06 card (B-14, C-13 replaced), C-14 card, cut order | C-14, F-06 dispatch | voice transcripts use the same message endpoint and send path (confirm-before-write unchanged, no auto-confirm); fallbacks; demo notes cover vendor recogniser privacy; no backend change or C9; no new dependency; voice yields to P0/P1; C-14 file ownership | no |
+| R-00c | **before F-06 dispatch** (the C-14 export already merged, `4cff8f0`) | plan v2.2/v2.3: F-06 card (B-14, C-13 replaced), C-14 fixes phase, cut order, the v2.3 timeline proposal if adopted | F-06 dispatch | voice transcripts use the same message endpoint and send path (confirm-before-write unchanged, no auto-confirm); fallbacks; demo notes cover vendor recogniser privacy; no backend change or C9; no new dependency; voice yields to P0/P1; C-14 file ownership | no |
 | R-01 | after B-01 | C1–C5 | B-04, C-05a, C-06, B-06a | verbatim contract; 404/200; D10 text; close semantics; repeat start; tenant isolation; D9; C2 seam; datetime convention; names exist | no |
 | R-02 | after B-03, B-06a (+ B-02 FINDINGS) | TMS alignment, guard, pre-deploy switches | B-04, C-05a | Bearer; single `get_ndr`; F1 ACs (`idempotent-replay`, 409-on-replay, failed read-back, guard states, `existing_reattempt` from `next_attempt`/timeline, ≤ 1 booking); `write_landed` on real fixtures; mock faithful to FINDINGS incl. accepting double bookings; no pincode in logs; POLL_ENABLED default off; webhook gated; OptOut (tenant, AWB) | no |
 | R-03 | after C-01..C-04 | agent building blocks | C-05a | STOP precision; masking; handler-level filter; guard coverage; scripts; explicit dates; yes/no inventory; F9 greeting; D10 template | no |
 | R-04 | after C-05a/b, B-04, C-06, I-01 | **critical gate** | "hooks live", B-07 | contract keys and codes; D10 deadline and honest reply; per-conversation and per-shipment locks; lost-response path end to end; confirm-before-write and re-validation; no write on abuse/no-promise/redirect; injection via customer text; harness honesty | no |
-| R-05 | after B-05, B-08, B-16, C-07, C-08 | hardening, safety, reminders, LLM, auto-start | "P0 done" | poll headroom; retry cap, in-flight race, D9 window; PII in logs (child loggers) and prompts (address turns); LLM never decides alone; reminder idempotency | no |
+| R-05 | after B-05, B-08, B-16, C-07, C-08 (v2.3: B-05, B-16, C-07 merged; waits for B-08, C-08) | hardening, safety, reminders, LLM, auto-start; plus B-10's `tick` job wiring (C3.11) | "P0 done" | poll headroom; retry cap, in-flight race, D9 window; PII in logs (child loggers) and prompts (address turns); LLM never decides alone and never runs inside an open write transaction; reminder idempotency and quiet hours through the scheduled job; auth deny-by-default (C6.0), CSRF (C6.1), eval hooks and `/health` still open | no |
 | R-06 | after B-09 | C6–C8 | B-10, F-02 | masking in examples; auth per D5; F14 semantics; chaos scope demo-only; SSE; metric definitions vs `docs/discovery.md` §4 | no |
 | R-07 | after B-10, B-11, F-02..F-04, C-09 | console, demo, UI | "P1 done" | authz on takeover/console; chaos can't reach eval tenants; UI never shows unconfirmed success; PII in UI/URLs; accessibility basics | no |
 | R-08 | Sat 26 13:00, pinned commit | full repo + deployed service | final deploy | organisers' path end to end on the deployed URL; cold start with keep-warm; per-criterion score risk | yes: ≤ 10 hook conversations on fresh sandbox NDRs (D1(b)) |
@@ -712,6 +744,19 @@ Gates after W2: R-02 (B-03 + B-06a with FINDINGS) and R-03 (C-01..C-04), then th
 
 **W1/W2 outcome (Mon 21 Dec):** all merged (B-01 `f3a7e8b`, B-03 `16096bc`, B-06a `aadcb13`, C-01 `d1d39d8`, C-02 `f3e3dd5`, C-03 `1b63eb3`, C-04 `ba7ca98`, R-03 fixes round 1 `844a384`). C-fix2 merged `c91002b`. Phase 0 done.
 
+### After W8 (v2.3; each line needs the user's go-ahead for the wave, and starts only when its "start when" is true)
+| Task | Agent | Workspace | Start when | Brief (summary; the lead adds the common preamble above) | Concurrency |
+|---|---|---|---|---|---|
+| R-05 | independent-reviewer | read-only, pinned merged head | B-08 and C-08 merged, suite and evals green | "Run gate R-05 (§9) on <SHA>. Scope B-05, B-08, B-16, C-07, C-08 and B-10's `tick` wiring. Check the R-05 row's list, CONTRACTS v2.3 C3.11, C6.0, C6.1." | with C-08 live check, F-03 code |
+| C-08 live | conversation-agent-engineer | main checkout (≤ 1 h) | C-08 merged | "Do C-08 AC6 only: 5 masked long-tail messages through Gemini with `LLM_PROVIDER=gemini` locally; quote the `LLMCall` rows and total ₹. No eval hooks or polling on locally (local `DATABASE_URL` is production Neon)." | alone in main |
+| F-03 | frontend-engineer | worktree for code (proposal); main checkout for ACs 1, 3 | now if the proposal is adopted, else after W8 | "Do F-03 (§8) against CONTRACTS v2.3 C6/C7 (C6.8 metric names, C6.10). Code and unit tests first in the worktree; the browser check runs later in the main checkout after B-08 merges. Plan the auth path for the browser check (risk #13) and say which you used." | with B-08, C-08 (disjoint files) |
+| B-11 | backend-engineer | worktree | B-08 merged | "Do B-11 (§6) with its v2.3 notes: demo endpoints per C8, lost-response injector on the demo tenant only, FastAPI serves `frontend/out` behind HTTP Basic, Node build stage in the Dockerfile, CI docker job builds it. Extend `retry_active`/`tick_active` for `ENABLE_DEMO` if needed. Report the docker build time from CI." | with C-09, F-03 |
+| C-09 | conversation-agent-engineer | worktree | C-08 merged | "Do C-09 (§7). New template keys are re-exported for C-14 and marked 'not reviewed'. Keep Hindi and Tamil short and literal." | with B-11, F-03 |
+| F-04 | frontend-engineer | main checkout | F-03 and B-11 merged | "Do F-04 (§8). Live sandbox only under D1(c) pacing, never during a B-07 run." | with C-09 or C-14 fixes (worktrees) |
+| C-14 fixes | conversation-agent-engineer | worktree | C-09 merged and the user's review back (Fri 25 12:00) | "Do the C-14 fixes phase (§7)." | with F-04 |
+| R-00c | independent-reviewer | read-only | any time before F-06 dispatch (now is fine) | "Run gate R-00c (§9) on `docs/PLAN.md` v2.3." | with anything |
+| F-06 | frontend-engineer | worktree, then main ≤ 1 h | R-00c passed and F-04 merged | "Do F-06 (§8)." | with C-14 fixes, P2 worktrees |
+
 ---
 
 ## 11. Change log
@@ -721,3 +766,4 @@ Gates after W2: R-02 (B-03 + B-06a with FINDINGS) and R-03 (C-01..C-04), then th
 - v2, day-1 status (Mon 21 Dec, main `844a384`, `1926 passed, 1 skipped`): B-01, B-03, B-06a, C-01..C-04 marked done from merge SHAs and review verdicts (R-01 v1.1, R-02, R-02b, R-03 round 1); C-fix2 added as in-progress; B-06b blocked on the user's accounts. B-04 card: `app/locks.py` in Files (R-01 F12), shipment-lock location note, AC10 tightened (write-only hang → `verified`, R-01 F2), C3.9 deadline settings and `acquire(timeout)`, R-01 N1/N2 (new AC13–AC14), R-02b logging rule, CONTRACTS catch-up for B-03/B-06a surface (AC15). C-05a consumer notes from C-03/R-03. R-03 F12 added to C-08 (AC8) and B-08 (AC8). No restructuring.
 - v2.1 (Tue 22 Dec, main `02ee4a7`, `2839 passed, 1 skipped`): header refreshed. Marked done from merge SHAs and the lead's R-04 report: B-04 (`34f8593`, clamp `81050b4`), C-06 (`d7277bf`), C-05a (`69cb5ed`), B-05 (`f567ac1`, `02ee4a7`); R-04 round 1 + re-check resolved; R-04 part 2 (C-05b, I-01) kept open. B-06b in-progress with M0 met Tue 22 (lead-reported live evidence). W5 (C-05b, B-09 + reconcile hook fix, F-01) in-progress. Timeline pulled forward about half a day (M1 Wed 23 PM). User decisions 22 Dec recorded: D1(c) yes paced, D1(d) yes, D3 yes (user adds the key), D5 = A, D6 = build (overrides the cut recommendation), D8 = user reviews Hindi, Tamil via back-translation only. B-14/C-13 re-planned (W8–W10, trial constraints, allowlist, no eval tenants, signature-checked callbacks, no new dependency, live call after "P1 done"); new C-14 (template export + review fixes); cut order changed (voice now fourth, with an explicit yield-to-P0/P1 rule); new risks #11 (voice) and #12 (demo key vs D1(e)); risk #10 updated for Tamil; §4 chains for `main.py`, `templates.py`, CONTRACTS C9; new gate R-00c for the re-planned cards. Status: tracker updated; v2.1 re-plan `awaiting independent review`.
 - v2.2 (Tue 22 Dec, main `9e64ba8`): B-09 marked done from commit `21cfc7c` / merge `9e64ba8` (C6–C8 headings present in `docs/CONTRACTS.md`); R-06 in progress. D6 changed by the user: browser voice (Web Speech API) in the customer chat; Twilio dropped (trial needs a paid upgrade for a number, calls verified numbers only). B-14 and C-13 marked replaced (no backend work, no C9); new F-06 (frontend-engineer, after F-04 merged; browser check after "P1 done") takes their cut-order slot; risk #11 rewritten (browser support, mic permission, Hinglish/Tamil accuracy, vendor recogniser privacy, judge interpretation) with demo notes; §4 chains drop B-14; Twilio user action removed. Console credentials named `CONSOLE_USER`/`CONSOLE_PASSWORD` (C6); demo key path settled in C8 (`TMS_API_KEY` on Render, demo tenant only), so risk #12, D1(c), D1(e) and the §5 notes are updated. R-00c re-scoped to v2.2. Status: tracker updated; v2.2 voice re-plan `awaiting independent review`.
+- v2.3 (Tue 22 Dec evening, main `eeb1273`, `3580 passed, 1 skipped`): header refreshed. Marked done from merge SHAs (and HANDOFF "Since the handoff" for live and eval figures): C-05b (`907b6cf`), F-01 (`981bc45`), B-16 (`476bfd4`), I-01 (`600f628`), new row C-fix6 (R-04 re-check fixes, `68988e9`), C-07 (`501a3c2`; tick job wired by B-10), F-02 (`766f151`), B-10 (`52de4f5`, Postgres fix `eeb1273`); R-04 part 2 (`6bf0408`, `68988e9`) and R-06 (`3b49b12`) passed; B-07 done for M1 (`3ff8bad`, 20/20, p95 0.51 s) with an AC2 gap and a top-up rerun of about 6 NDRs on Fri 25 or Sat 26; C-14 export done (`4cff8f0`), fixes pending. **M1 met Tue 22.** CONTRACTS is v2.3. B-08 and C-08 in-progress (W8). B-10 AC5 wording fixed to the v2.1 contract (60 s look-back re-send, clients dedupe). B-08 AC3 noted as already wired by B-10. B-11: depends on B-08 (`main.py`), frontend CI job already exists, Node Docker stage, `ENABLE_DEMO` keeps retry/tick running. F-03: auth path note. F-06: depends on R-00c. R-00c re-scoped (C-14 export went ahead without it; now gates F-06 only); R-05 scope adds B-10 `tick` wiring and C6.0/C6.1. New risks #13 (Basic auth vs SSE/dev origin), #14 (console credentials before the B-08 deploy), #15 (Node build stage on Render). §1 timeline: W5–W7 marked done, W8 running, and a **pull-forward proposal** (R-05/"P0 done" Wed 23, F-03 code in a worktree from Wed 23, B-11 and C-09 from Wed 23 PM, F-04 Thu 24 PM) that is not applied until the lead and user agree. §10: dispatch table for after W8. Status: tracker updated; the proposal and the v2.2 voice re-plan `awaiting independent review` (R-00c).
