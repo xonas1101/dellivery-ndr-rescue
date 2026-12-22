@@ -1,44 +1,40 @@
 "use client";
 
-import { useRef, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { LANGUAGE_LABEL, REASON_LABEL } from "@/lib/format";
-import type { ConversationSummary, InboxFilters, Language } from "@/lib/types";
+import { DEFAULT_VIEW, GROUPS, SORTS, cleanAwb, isFiltered, type InboxView } from "@/lib/inbox";
+import type { Channel, InboxItem, InboxPage, Language, SortKey } from "@/lib/types";
 import { LANGUAGES } from "@/lib/types";
 import { Checkbox, Select } from "./Field";
 import { InboxRow } from "./InboxRow";
 import { EmptyState, ErrorState, LoadingRows } from "./StateViews";
 
-const GROUPS: { value: NonNullable<InboxFilters["state"]> | "all"; label: string }[] = [
-  { value: "all", label: "All" },
-  { value: "needs_human", label: "Needs human" },
-  { value: "AWAITING_CONFIRMATION", label: "Awaiting yes" },
-  { value: "RESOLVED", label: "Resolved" },
-];
-
 export function InboxPane({
-  items,
+  page,
   loading,
   error,
   onRetry,
-  filters,
-  onFilters,
+  view,
+  onView,
   brands,
   selectedId,
   now,
   hrefFor,
 }: {
-  items: ConversationSummary[] | null;
+  page: InboxPage | null;
   loading: boolean;
   error: string | null;
   onRetry: () => void;
-  filters: InboxFilters;
-  onFilters: (f: InboxFilters) => void;
+  view: InboxView;
+  onView: (v: InboxView) => void;
   brands: string[];
   selectedId: string | null;
   now: number;
   hrefFor: (id: string) => string;
 }) {
   const listRef = useRef<HTMLOListElement>(null);
+  const [awbDraft, setAwbDraft] = useState(view.awb);
+  useEffect(() => setAwbDraft(view.awb), [view.awb]);
 
   // Arrow keys (and j/k, as desk tools usually allow) move between rows; Enter opens one.
   function onKeyDown(e: KeyboardEvent<HTMLOListElement>) {
@@ -56,8 +52,12 @@ export function InboxPane({
     links[next]?.focus();
   }
 
-  const group = filters.state ?? "all";
-  const set = (patch: Partial<InboxFilters>) => onFilters({ ...filters, ...patch });
+  // Any filter or sort change goes back to page 1.
+  const set = (patch: Partial<InboxView>) => onView({ ...view, page: 1, ...patch });
+  const items: InboxItem[] | null = page?.items ?? null;
+  const awbInvalid = awbDraft.trim() !== "" && !cleanAwb(awbDraft);
+  const from = page && page.total ? (page.page - 1) * page.per_page + 1 : 0;
+  const to = page ? from + page.items.length - 1 : 0;
 
   return (
     <section className="pane pane--inbox" aria-labelledby="inbox-title">
@@ -66,68 +66,133 @@ export function InboxPane({
           Queue
         </h2>
         <span className="pane__count" aria-live="polite">
-          {items ? `${items.length} shown` : ""}
+          {page ? (page.total ? `${from}–${to} of ${page.total}` : "0 shown") : ""}
         </span>
       </header>
 
       <div className="filters">
-        <fieldset className="tabs" aria-label="Show">
+        <fieldset className="tabs tabs--wrap">
           <legend className="sr-only">Show</legend>
           {GROUPS.map((g) => (
-            <label key={g.value} className={`tabs__item ${group === g.value ? "is-on" : ""}`}>
-              <input
-                type="radio"
-                name="group"
-                className="sr-only"
-                checked={group === g.value}
-                onChange={() => set({ state: g.value === "all" ? undefined : g.value })}
-              />
+            <label key={g.value} className={`tabs__item ${view.group === g.value ? "is-on" : ""}`}>
+              <input type="radio" name="group" className="sr-only" checked={view.group === g.value} onChange={() => set({ group: g.value })} />
               {g.label}
             </label>
           ))}
         </fieldset>
+        <form
+          className="filters__search"
+          role="search"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!awbInvalid) set({ awb: awbDraft.trim() });
+          }}
+        >
+          <label htmlFor="awb-search" className="sr-only">
+            Find by AWB prefix
+          </label>
+          <input
+            id="awb-search"
+            className="input"
+            placeholder="AWB starts with"
+            value={awbDraft}
+            autoComplete="off"
+            spellCheck={false}
+            maxLength={64}
+            aria-invalid={awbInvalid || undefined}
+            aria-describedby={awbInvalid ? "awb-error" : undefined}
+            onChange={(e) => setAwbDraft(e.target.value)}
+          />
+          <button type="submit" className="btn btn--secondary btn--sm" disabled={awbInvalid}>
+            Find
+          </button>
+          {awbInvalid ? (
+            <p id="awb-error" className="field__error filters__error">
+              Letters, digits, - and _ only.
+            </p>
+          ) : null}
+        </form>
         <div className="filters__grid">
           <Select
             label="Reason"
-            value={filters.reason ?? ""}
-            onChange={(e) => set({ reason: e.target.value || undefined })}
+            value={view.reason}
+            onChange={(e) => set({ reason: e.target.value })}
             options={[{ value: "", label: "Any reason" }, ...Object.entries(REASON_LABEL).map(([value, label]) => ({ value, label }))]}
           />
           <Select
             label="Language"
-            value={filters.language ?? ""}
-            onChange={(e) => set({ language: (e.target.value || undefined) as Language | undefined })}
+            value={view.language}
+            onChange={(e) => set({ language: e.target.value as Language | "" })}
             options={[{ value: "", label: "Any" }, ...LANGUAGES.map((l) => ({ value: l, label: LANGUAGE_LABEL[l] }))]}
           />
           <Select
             label="Brand"
-            value={filters.brand ?? ""}
-            onChange={(e) => set({ brand: e.target.value || undefined })}
+            value={view.brand}
+            onChange={(e) => set({ brand: e.target.value })}
             options={[{ value: "", label: "Any brand" }, ...brands.map((b) => ({ value: b, label: b }))]}
           />
-          <Checkbox label="SLA breached" checked={!!filters.slaBreach} onChange={(e) => set({ slaBreach: e.target.checked || undefined })} />
+          <Select
+            label="Source"
+            value={view.channel}
+            onChange={(e) => set({ channel: e.target.value as Channel | "" })}
+            options={[
+              { value: "", label: "All" },
+              { value: "web", label: "Customers (web)" },
+              { value: "eval", label: "Organiser tests" },
+            ]}
+          />
+          <Select
+            label="Sort"
+            value={view.sort}
+            onChange={(e) => {
+              const s = SORTS.find((x) => x.value === e.target.value)!;
+              set({ sort: e.target.value as SortKey, order: s.order });
+            }}
+            options={SORTS.map((s) => ({ value: s.value, label: s.label }))}
+          />
+          <Checkbox label="SLA breached" checked={view.slaBreach} onChange={(e) => set({ slaBreach: e.target.checked })} />
         </div>
       </div>
 
       <div className="pane__body">
         {error ? (
           <ErrorState title="The queue did not load." onRetry={onRetry}>
-            {error} Conversations are unchanged on the server.
+            {error}
           </ErrorState>
         ) : loading && !items ? (
           <LoadingRows label="Loading the queue" />
         ) : items && items.length === 0 ? (
-          <EmptyState title="Nothing matches these filters." action={<button type="button" className="linkish" onClick={() => onFilters({})}>Clear filters</button>}>
-            The agent is working every other conversation.
+          <EmptyState
+            title={isFiltered(view) ? "Nothing matches these filters." : "The queue is empty."}
+            action={
+              isFiltered(view) ? (
+                <button type="button" className="linkish" onClick={() => onView({ ...DEFAULT_VIEW, sort: view.sort, order: view.order })}>
+                  Clear filters
+                </button>
+              ) : undefined
+            }
+          >
+            {isFiltered(view) ? "Conversations outside these filters are still being worked." : "New NDR conversations appear here as they start."}
           </EmptyState>
         ) : (
-          <ol className="rows" ref={listRef} onKeyDown={onKeyDown} aria-label="Conversations, highest priority first">
+          <ol className="rows" ref={listRef} onKeyDown={onKeyDown} aria-label="Conversations" aria-busy={loading || undefined}>
             {items?.map((c) => (
               <InboxRow key={c.id} c={c} now={now} selected={c.id === selectedId} href={hrefFor(c.id)} />
             ))}
           </ol>
         )}
       </div>
+      {page && (page.page > 1 || page.next_page != null) ? (
+        <nav className="pager" aria-label="Queue pages">
+          <button type="button" className="btn btn--quiet btn--sm" disabled={page.page <= 1} onClick={() => onView({ ...view, page: view.page - 1 })}>
+            Previous
+          </button>
+          <span className="pager__where">Page {page.page}</span>
+          <button type="button" className="btn btn--quiet btn--sm" disabled={page.next_page == null} onClick={() => onView({ ...view, page: page.next_page ?? view.page })}>
+            Next
+          </button>
+        </nav>
+      ) : null}
     </section>
   );
 }

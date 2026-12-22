@@ -1,27 +1,37 @@
-// Development fixtures for F-01. Vocabularies (states, outcomes, roles, event types and their
-// required detail keys) follow docs/CONTRACTS.md v1.3.1 C3.2-C3.5. Record shapes are
-// PROVISIONAL until C6 (B-09) is published; F-02 replaces these with verbatim C6 examples.
+// Development fixtures in the exact CONTRACTS v2.2 C6 shapes (inbox item, detail, messages,
+// timeline). They feed the mock client (design page, tests, `?mock=1`). Verbatim contract
+// examples live in ../api/fixtures.ts; these are richer, for a queue that reads like a real one.
 //
 // Agent texts are rendered from backend/app/agent/templates.py and slots.format_date_slot,
 // so the scripts match what customers actually see. Brands, AWBs and keys are invented.
-// No phone numbers, names or address lines appear: address turns show the server-side
-// masking tokens we expect C6 to apply ("[house no.]").
+// No phone numbers, names or address lines appear: masked spans use the server's mask_pii
+// tokens ([HOUSE_1], [ADDR_1], [PIN_1] ...), as C6.1 returns them.
 
+import { categoryOf } from "../trace";
 import type {
+  Channel,
   ConversationDetail,
-  ConversationSummary,
+  ConversationState,
+  InboxItem,
   Language,
   Message,
   MessageRole,
-  ShipmentFacts,
-  TimelineEvent,
+  OpView,
+  Outcome,
+  Sla,
+  SlaPart,
   TimelineEventType,
+  TimelineItem,
 } from "../types";
 
 /** Frozen clock for the mock: Tue 22 Dec 2026, 15:40 IST. */
 export const MOCK_NOW = Date.parse("2026-12-22T10:10:00Z");
+export const MOCK_TENANT = "a1b2c3d4e5f6";
+const RTO_COST_INR = 175; // C6.3.1 default
+const FIRST_CONTACT_MIN = 30;
+const RESOLVE_MIN = 120;
 
-const at = (minutesAgo: number) => new Date(MOCK_NOW - minutesAgo * 60_000).toISOString();
+const at = (minutesAgo: number) => new Date(MOCK_NOW - minutesAgo * 60_000).toISOString().replace(/\.\d{3}Z$/, "Z");
 
 const key = (seed: string) => {
   // Deterministic fake 64-hex digest, shaped like the outbox key ("ndr-" + sha256).
@@ -36,18 +46,87 @@ const key = (seed: string) => {
 };
 
 interface Draft {
-  summary: Omit<ConversationSummary, "preview" | "preview_role" | "preview_language" | "last_customer_at" | "last_agent_at">;
-  shipment: Omit<ShipmentFacts, "awb" | "brand" | "reason_code" | "cod_amount">;
+  summary: {
+    id: string;
+    awb: string;
+    brand: string;
+    reason_code: string;
+    channel: Channel;
+    state: ConversationState;
+    outcome: Outcome | null;
+    language: Language;
+    agent_paused: boolean;
+    taken_over_by: string | null;
+    cod_amount: number | null;
+    /** Shipment.attempted_at, minutes ago. */
+    ndr_at: string;
+    created_at: string;
+    first_contact_at: string | null;
+    resolved_at: string | null;
+    initials?: string;
+  };
+  shipment: {
+    courier_remark: string | null;
+    attempt_no: number;
+    payment_mode: string;
+    city: string | null;
+    pincode_masked: string | null;
+    tms_status: string | null;
+    next_attempt?: unknown;
+  };
   /** [minutesAgo, role, text, language?, author?] */
   thread: [number, MessageRole, string, Language | null, string?][];
   /** [minutesAgo, type, detail]; `message_id: "#n"` refers to the n-th thread message. */
   events: [number, TimelineEventType, Record<string, unknown>][];
 }
 
+/** One mock conversation: the C6.4 detail plus its C6.5 messages and C6.6 timeline. */
+export interface MockRecord {
+  detail: ConversationDetail;
+  messages: Message[];
+  timeline: TimelineItem[];
+}
+
 let msgSeq = 1000;
 let evtSeq = 5000;
+let opSeq = 30;
 
-function build(d: Draft): ConversationDetail {
+const OP_STATUS_OF: Partial<Record<string, string>> = {
+  writeback_requested: "pending",
+  writeback_unconfirmed: "pending",
+  writeback_succeeded: "succeeded",
+  writeback_verified: "verified",
+  writeback_rejected: "rejected",
+  writeback_failed: "failed",
+  writeback_cancelled: "rejected",
+  writeback_gave_up: "failed",
+};
+
+function slaOf(attemptedAt: string, first: string | null, resolved: string | null, state: ConversationState): Sla {
+  const t = (s: string) => Date.parse(s);
+  const fcDue = t(attemptedAt) + FIRST_CONTACT_MIN * 60_000;
+  const firstContact: SlaPart = first ? (t(first) <= fcDue ? "met" : "breached") : MOCK_NOW > fcDue ? "breached" : "pending";
+  let resolve: SlaPart = "n/a";
+  let resolveDue: number | null = null;
+  if (first && !(state === "CLOSED" && !resolved)) {
+    resolveDue = t(first) + RESOLVE_MIN * 60_000;
+    if (resolved) resolve = t(resolved) <= resolveDue ? "met" : "breached";
+    else resolve = state !== "CLOSED" && MOCK_NOW > resolveDue ? "breached" : "pending";
+  } else if (first) {
+    resolveDue = t(first) + RESOLVE_MIN * 60_000;
+  }
+  const iso = (n: number | null) => (n == null ? null : new Date(n).toISOString().replace(/\.\d{3}Z$/, "Z"));
+  return {
+    first_contact: firstContact,
+    first_contact_due_at: iso(fcDue),
+    resolve,
+    resolve_due_at: iso(resolveDue),
+    breached: firstContact === "breached" || resolve === "breached",
+  };
+}
+
+function build(d: Draft): MockRecord {
+  const s = d.summary;
   const messages: Message[] = d.thread.map(([ago, role, text, language, author]) => ({
     id: ++msgSeq,
     role,
@@ -56,36 +135,130 @@ function build(d: Draft): ConversationDetail {
     created_at: at(ago),
     author: author ?? null,
   }));
-  const events: TimelineEvent[] = d.events.map(([ago, type, detail]) => {
+  const timeline: TimelineItem[] = d.events.map(([ago, type, detail]) => {
     const resolved = { ...detail };
     if (typeof resolved.message_id === "string" && resolved.message_id.startsWith("#")) {
       resolved.message_id = messages[Number(resolved.message_id.slice(1))]?.id ?? null;
     }
-    return { id: ++evtSeq, type, created_at: at(ago), detail: resolved };
+    return {
+      id: ++evtSeq,
+      type,
+      category: categoryOf(type),
+      conversation_id: type === "ndr_received" || type === "auto_start" ? null : s.id,
+      created_at: at(ago),
+      detail: resolved,
+    };
   });
-  const visible = messages.filter((m) => m.role !== "system");
-  const last = visible[visible.length - 1];
-  const lastOf = (role: MessageRole) => [...messages].reverse().find((m) => m.role === role)?.created_at ?? null;
-  const summary: ConversationSummary = {
-    ...d.summary,
-    preview: last?.text ?? null,
-    preview_role: last?.role ?? null,
-    preview_language: last?.language ?? null,
-    last_customer_at: lastOf("customer"),
-    last_agent_at: lastOf("agent"),
-  };
-  return {
-    summary,
-    shipment: {
-      awb: d.summary.awb,
-      brand: d.summary.brand,
-      reason_code: d.summary.reason_code,
-      cod_amount: d.summary.cod_amount,
-      ...d.shipment,
+
+  // Ops, one per idempotency key, in the C6.4 shape.
+  const ops: OpView[] = [];
+  const byKey = new Map<string, OpView>();
+  for (const e of timeline) {
+    const k = e.detail.idempotency_key;
+    const status = OP_STATUS_OF[e.type];
+    if (typeof k !== "string" || !status) continue;
+    let op = byKey.get(k);
+    if (!op) {
+      op = {
+        id: typeof e.detail.op_id === "number" ? e.detail.op_id : ++opSeq,
+        action: String(e.detail.action),
+        payload: (e.detail.payload as Record<string, unknown>) ?? {},
+        status,
+        not_sent: false,
+        attempts: 0,
+        executions: 0,
+        idempotency_key: k,
+        next_retry_at: null,
+        last_error: null,
+        created_at: e.created_at,
+        updated_at: e.created_at,
+      };
+      byKey.set(k, op);
+      ops.push(op);
+    }
+    if (typeof e.detail.op_id === "number") op.id = e.detail.op_id;
+    op.status = status;
+    op.updated_at = e.created_at;
+    if (typeof e.detail.attempts === "number") {
+      op.attempts = e.detail.attempts;
+      op.executions += 1;
+    }
+    op.last_error = typeof e.detail.error === "string" ? e.detail.error : op.last_error;
+    if (e.detail.landed === "no") op.not_sent = true;
+    if (status === "pending" && e.type === "writeback_unconfirmed") op.next_retry_at = at(-1);
+    if (status !== "pending" && status !== "failed") op.next_retry_at = null;
+  }
+
+  const newest = (role: MessageRole) => [...messages].reverse().find((m) => m.role === role)?.created_at ?? null;
+  const last = messages[messages.length - 1];
+  const lastCustomer = newest("customer");
+  const lastAgent = newest("agent");
+  const lastOps = newest("ops");
+  const activity = [s.created_at, lastCustomer, lastAgent, lastOps].filter((x): x is string => !!x).sort().pop()!;
+  const unresolved = s.outcome == null || s.outcome === "handoff" || s.outcome === "no_reply";
+  const latestOp = ops[ops.length - 1];
+
+  const item: InboxItem = {
+    id: s.id,
+    awb: s.awb,
+    brand: s.brand,
+    reason_code: s.reason_code,
+    channel: s.channel,
+    tenant: MOCK_TENANT,
+    state: s.state,
+    outcome: s.outcome,
+    language: s.language,
+    agent_paused: s.agent_paused,
+    taken_over_by: s.taken_over_by,
+    needs_human: s.state === "HANDOFF" && !s.agent_paused,
+    opted_out: s.outcome === "opt_out",
+    customer_initials: s.initials ?? "C. K.",
+    cod_amount: s.cod_amount,
+    cod_and_rto_cost_at_risk_inr: unresolved ? (s.cod_amount ?? 0) + RTO_COST_INR : 0,
+    last_message: last
+      ? { role: last.role, text: last.text.length > 140 ? `${last.text.slice(0, 140)}…` : last.text, created_at: last.created_at }
+      : null,
+    writeback: {
+      latest_action: latestOp?.action ?? null,
+      latest_status: latestOp?.status ?? null,
+      unresolved_ops: ops.filter((o) => o.status === "pending" || o.status === "failed").length,
     },
-    messages,
-    events,
+    created_at: s.created_at,
+    first_contact_at: s.first_contact_at,
+    last_customer_at: lastCustomer,
+    resolved_at: s.resolved_at,
+    last_activity_at: activity,
+    sla: slaOf(s.ndr_at, s.first_contact_at, s.resolved_at, s.state),
   };
+
+  const ndrEvent = timeline.find((e) => e.type === "ndr_received");
+  const pin = d.shipment.pincode_masked;
+  const outcomeOp = s.outcome && !unresolved ? ops.find((o) => o.status === "succeeded" || o.status === "verified") : undefined;
+  const detail: ConversationDetail = {
+    ...item,
+    outcome_detail: outcomeOp ? { action: outcomeOp.action, op_id: outcomeOp.id, payload: outcomeOp.payload } : {},
+    reminder_sent_at: null,
+    shipment: {
+      awb: s.awb,
+      ndr_id: typeof ndrEvent?.detail.ndr_id === "string" ? ndrEvent.detail.ndr_id : "NDR-000000",
+      brand: s.brand,
+      reason_code: s.reason_code,
+      courier_remark: d.shipment.courier_remark,
+      attempt_no: d.shipment.attempt_no,
+      attempted_at: s.ndr_at,
+      payment_mode: d.shipment.payment_mode,
+      cod_amount: s.cod_amount,
+      tms_status: d.shipment.tms_status,
+      preferred_language: s.language === "hinglish" ? null : s.language,
+      customer: { initials: s.initials ?? "C. K.", phone: "••••••0000" },
+      address: { line1: "[HOUSE_1], [ADDR_1]", city: d.shipment.city, pincode: pin ? `${pin.slice(0, 3)}***` : null },
+      items: [{ sku: `${s.brand.slice(0, 2).toUpperCase()}-001`, name: "Order item", qty: 1 }],
+    },
+    ops,
+    other_conversations: [],
+    cursor: `m${msgSeq}-e${evtSeq}`,
+  };
+  return { detail, messages, timeline };
 }
 
 const G_NOT_REACHABLE = {
@@ -272,7 +445,7 @@ const englishAddress = build({
   },
   thread: [
     [38, "agent", "Hello from Dellivery. We could not deliver your Lumen Audio order because of a problem with the address. Please send the correct address: house or flat number, a landmark and the 6-digit pincode.", "en"],
-    [14, "customer", "Flat [house no.], near Baner bus stop, [pincode: 5 digits]", "en"],
+    [14, "customer", "Flat [HOUSE_1], near [ADDR_1], [NUM_1]", "en"],
     [14, "agent", "That pincode has 5 digits. Please send the full 6-digit pincode.", "en"],
   ],
   events: [
@@ -562,7 +735,7 @@ const hinglishClosed = build({
   shipment: { courier_remark: "Customer refused", attempt_no: 1, payment_mode: "COD", city: "Noida", pincode_masked: "2013••", tms_status: "NDR", next_attempt: null },
   thread: [
     [236, "agent", "Namaste, Dellivery se. Aapka UrbanKettle order delivery par liya nahi gaya. Please batayein aap kya chahte hain: nayi delivery ka din aur time, ya UrbanKettle ko wapas bhejna.", "hinglish"],
-    [219, "customer", "[abusive message withheld]", "hinglish"],
+    [219, "customer", "[NAME_1] ... (abusive text)", "hinglish"],
     [219, "agent", "Hum yeh baatcheet yahin band kar rahe hain. Dhanyavaad.", "hinglish"],
   ],
   events: [
@@ -573,7 +746,84 @@ const hinglishClosed = build({
   ],
 });
 
-export const MOCK_CONVERSATIONS: readonly ConversationDetail[] = [
+// 13. Auto-started from ingest; the first write was lost at the deadline, the retry job
+// replayed the same key and it succeeded, but the conversation hook failed once.
+const K13 = key("DLVSA6B30715-reattempt-2026-12-23-afternoon");
+const autoStartedRetried = build({
+  summary: {
+    id: "0c4e7b29-6a1f-4d38-b5e2-8f9a3c1d7e13",
+    awb: "DLVSA6B30715",
+    brand: "Kesar Home",
+    reason_code: "CUSTOMER_NOT_REACHABLE",
+    channel: "web",
+    state: "RESOLVED",
+    outcome: "reattempt",
+    language: "en",
+    agent_paused: false,
+    taken_over_by: null,
+    cod_amount: 1350,
+    ndr_at: at(63),
+    created_at: at(61),
+    first_contact_at: at(61),
+    resolved_at: at(33),
+  },
+  shipment: { courier_remark: "Phone switched off, no answer at door", attempt_no: 1, payment_mode: "COD", city: "Indore", pincode_masked: "452001", tms_status: "REATTEMPT_SCHEDULED" },
+  thread: [
+    [61, "agent", G_NOT_REACHABLE.en("Kesar Home"), "en"],
+    [40, "customer", "tomorrow afternoon", "en"],
+    [40, "agent", "We will deliver again on Wed 23 Dec, afternoon. Correct?", "en"],
+    [39, "customer", "yes", "en"],
+    [38, "agent", "We have sent your request, but it is not confirmed yet. Our delivery team will check and follow up with you.", "en"],
+  ],
+  events: [
+    [62, "ndr_received", ndr("CUSTOMER_NOT_REACHABLE", "Phone switched off, no answer at door")],
+    [61, "auto_start", { ndr_id: "NDR-CUS-137", result: "started", conversation_id: "0c4e7b29-6a1f-4d38-b5e2-8f9a3c1d7e13", messages: 1 }],
+    [61, "conversation_started", started("en")],
+    [40, "intent", { intent: "reattempt", language: "en", source: "rules", message_id: "#1" }],
+    [40, "slot_checked", { date: "2026-12-23", slot: "afternoon", result: "ok", alternative: null }],
+    [40, "confirm_back", { action: "reattempt", payload: { date: "2026-12-23", slot: "afternoon" }, message_id: "#2" }],
+    [39, "writeback_requested", { action: "reattempt", payload: { date: "2026-12-23", slot: "afternoon" }, idempotency_key: K13 }],
+    [38, "writeback_unconfirmed", { action: "reattempt", payload: { date: "2026-12-23", slot: "afternoon" }, idempotency_key: K13, attempts: 3, error: "write outcome unknown at the deadline", deadline_s: 25, reason: "deadline", op_id: 52, landed: "unknown" }],
+    [38, "handoff", { reason: "write_unconfirmed", status: "unconfirmed", op_id: 52 }],
+    [33, "writeback_succeeded", { action: "reattempt", payload: { date: "2026-12-23", slot: "afternoon" }, idempotency_key: K13, attempts: 4, error: null, replayed: true, via: "retry" }],
+    [33, "retry_hook_failed", { op_id: 52, error_id: "9f3c2a1b7e4d" }],
+  ],
+});
+
+// 14. Organiser (eval) conversation: read-only in the console.
+const evalReadOnly = build({
+  summary: {
+    id: "8d2f6a10-3c47-4b9e-a1d5-7e0b9c4f2a14",
+    awb: "DLVEV0042118",
+    brand: "Mitti Organics",
+    reason_code: "COD_NOT_READY",
+    channel: "eval",
+    state: "COLLECTING",
+    outcome: null,
+    language: "hinglish",
+    agent_paused: false,
+    taken_over_by: null,
+    cod_amount: 899,
+    ndr_at: at(30),
+    created_at: at(6),
+    first_contact_at: at(6),
+    resolved_at: null,
+  },
+  shipment: { courier_remark: "Cash not ready", attempt_no: 1, payment_mode: "COD", city: "Hyderabad", pincode_masked: "500081", tms_status: "NDR" },
+  thread: [
+    [6, "agent", "Namaste, Dellivery se. Aapka Mitti Organics order cash on delivery hai, aur delivery ke time cash ready nahi tha. Aap nayi delivery ka din aur time chun sakte hain, ya payment link se online pay kar sakte hain. Aap kaunsa option chahenge?", "hinglish"],
+    [2, "customer", "kal shaam ko aana", "hinglish"],
+  ],
+  events: [
+    [6, "ndr_received", ndr("COD_NOT_READY", "Cash not ready", 1, "eval")],
+    [6, "conversation_started", { channel: "eval", language: "hinglish", opted_out: false, tms_state_unknown: false }],
+    [2, "intent", { intent: "reattempt", language: "hinglish", source: "llm", message_id: "#1" }],
+  ],
+});
+
+export const MOCK_CONVERSATIONS: readonly MockRecord[] = [
+  autoStartedRetried,
+  evalReadOnly,
   hindiVerified,
   tamilAwaiting,
   hinglishTakeover,

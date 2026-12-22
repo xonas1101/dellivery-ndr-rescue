@@ -1,96 +1,149 @@
 "use client";
 
 import { useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { getApi } from "@/lib/api";
-import { queueCounts } from "@/lib/filters";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { consoleHref, getApi, type ConsoleApi } from "@/lib/api";
+import { fetchAllMessages, fetchAllTimeline } from "@/lib/api/http";
+import { LiveFeed, type LiveStatus } from "@/lib/api/live";
 import { formatTimeIST } from "@/lib/format";
-import type { ConversationDetail, ConversationSummary, InboxFilters } from "@/lib/types";
+import { DEFAULT_VIEW, toQuery, type InboxView } from "@/lib/inbox";
+import { applyToBundle, applyToPage, needsDetailRefresh, type Bundle } from "@/lib/liveApply";
+import type { InboxPage } from "@/lib/types";
 import { AppHeader } from "./AppHeader";
+import { LiveBadge } from "./Badges";
 import { InboxPane } from "./InboxPane";
 import { ThreadPane } from "./ThreadPane";
+import { LoadingRows } from "./StateViews";
 import { TracePane } from "./TracePane";
 
-const hrefFor = (id: string) => `/console/?c=${encodeURIComponent(id)}`;
+const errText = (e: unknown) => (e instanceof Error ? e.message : "Unknown error.");
+const LIST_REFRESH_MS = 2_500;
+const DETAIL_REFRESH_MS = 1_500;
 
 /**
  * Three-pane console: queue, conversation, shipment + decision trace.
  * The selected conversation lives in `?c=<uuid>` (static export: no dynamic segments).
- * Conversation ids are uuid4, never PII; filters stay in memory.
+ * Conversation ids are uuid4, never PII; filters stay in memory, never in the URL.
+ * Live updates: one C7 feed for the queue, one for the open conversation.
  */
 export function ConsoleShell() {
-  const api = getApi();
+  // The client is picked in the browser only (it reads ?mock=1 from location), after mount,
+  // so a server render in `next dev` and the first client render agree.
+  const [api, setApi] = useState<ConsoleApi | null>(null);
+  useEffect(() => setApi(getApi()), []);
+  if (!api) return <LoadingRows label="Loading the console" />;
+  return <Console api={api} />;
+}
+
+function Console({ api }: { api: ConsoleApi }) {
   const params = useSearchParams();
   const selectedId = params.get("c");
-  const now = api.now();
+  const hrefFor = useCallback((id: string) => consoleHref(id, api.mode), [api.mode]);
 
-  const [filters, setFilters] = useState<InboxFilters>({});
-  const [all, setAll] = useState<ConversationSummary[] | null>(null);
-  const [items, setItems] = useState<ConversationSummary[] | null>(null);
+  const [now, setNow] = useState(() => api.now());
+  useEffect(() => {
+    if (api.mode === "mock") return;
+    const t = setInterval(() => setNow(api.now()), 30_000);
+    return () => clearInterval(t);
+  }, [api]);
+
+  // ---- Queue ---------------------------------------------------------------------------------
+  const [view, setView] = useState<InboxView>(DEFAULT_VIEW);
+  const [page, setPage] = useState<InboxPage | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [listLoading, setListLoading] = useState(true);
   const [listNonce, setListNonce] = useState(0);
-
-  const [detail, setDetail] = useState<ConversationDetail | null>(null);
-  const [detailError, setDetailError] = useState<string | null>(null);
-  const [detailLoading, setDetailLoading] = useState(false);
-  const [detailNonce, setDetailNonce] = useState(0);
-
-  const [traceOpen, setTraceOpen] = useState(false);
-  const [highlightId, setHighlightId] = useState<number | null>(null);
-
-  // Unfiltered list for header counts and the brand filter options.
-  useEffect(() => {
-    let live = true;
-    api.listConversations().then(
-      (r) => live && setAll(r),
-      () => undefined,
-    );
-    return () => {
-      live = false;
-    };
-  }, [api, listNonce]);
+  const [brands, setBrands] = useState<string[]>([]);
+  const [inboxLive, setInboxLive] = useState<LiveStatus>({ mode: "off", error: false });
 
   useEffect(() => {
     let live = true;
     setListLoading(true);
-    setListError(null);
-    api.listConversations(filters).then(
+    api.listConversations(toQuery(view)).then(
       (r) => {
         if (!live) return;
-        setItems(r);
+        setPage(r);
+        setListError(null);
         setListLoading(false);
+        setBrands((prev) => {
+          const next = new Set(prev);
+          for (const c of r.items) next.add(c.brand);
+          return next.size === prev.length ? prev : [...next].sort();
+        });
       },
       (e: unknown) => {
         if (!live) return;
-        setListError(e instanceof Error ? e.message : "Unknown error.");
+        setListError(errText(e));
         setListLoading(false);
       },
     );
     return () => {
       live = false;
     };
-  }, [api, filters, listNonce]);
+  }, [api, view, listNonce]);
+
+  // Debounced refetch after live changes: counts, sort position and filter membership are the server's.
+  const listTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scheduleListRefresh = useCallback(() => {
+    if (listTimer.current) return;
+    listTimer.current = setTimeout(() => {
+      listTimer.current = null;
+      setListNonce((n) => n + 1);
+    }, LIST_REFRESH_MS);
+  }, []);
+  useEffect(() => () => void (listTimer.current && clearTimeout(listTimer.current)), []);
+
+  // One queue feed for the session, started from the first list cursor. Later list reads do
+  // not restart it: the feed carries its own cursor forward.
+  const pageRef = useRef<InboxPage | null>(null);
+  pageRef.current = page;
+  const hasPage = page != null;
+  useEffect(() => {
+    const first = pageRef.current;
+    if (!hasPage || !first) return;
+    const feed = new LiveFeed({
+      api,
+      cursor: first.cursor,
+      onStatus: setInboxLive,
+      onEvent: (e) => {
+        if (e.event !== "conversation") return;
+        setPage((p) => (p ? applyToPage(p, e.data).page : p));
+        scheduleListRefresh();
+      },
+    });
+    feed.start();
+    return () => feed.stop();
+  }, [api, hasPage, scheduleListRefresh]);
+
+  // ---- Open conversation ---------------------------------------------------------------------
+  const [bundle, setBundle] = useState<Bundle | null>(null);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailNonce, setDetailNonce] = useState(0);
+  const [detailLive, setDetailLive] = useState<LiveStatus>({ mode: "off", error: false });
+  const [traceOpen, setTraceOpen] = useState(false);
+  const [highlightId, setHighlightId] = useState<number | null>(null);
 
   useEffect(() => {
     if (!selectedId) {
-      setDetail(null);
+      setBundle(null);
+      setDetailError(null);
       return;
     }
     let live = true;
     setDetailLoading(true);
     setDetailError(null);
     setHighlightId(null);
-    api.getConversation(selectedId).then(
-      (d) => {
+    setBundle((b) => (b && b.detail.id === selectedId ? b : null));
+    Promise.all([api.getConversation(selectedId), fetchAllMessages(api, selectedId), fetchAllTimeline(api, selectedId)]).then(
+      ([detail, m, t]) => {
         if (!live) return;
-        setDetail(d);
+        setBundle({ detail, messages: m.items, timeline: t.items });
         setDetailLoading(false);
-        if (!d) setDetailError("No conversation has this id. It may belong to another deployment.");
       },
       (e: unknown) => {
         if (!live) return;
-        setDetailError(e instanceof Error ? e.message : "Unknown error.");
+        setDetailError(errText(e));
         setDetailLoading(false);
       },
     );
@@ -98,6 +151,50 @@ export function ConsoleShell() {
       live = false;
     };
   }, [api, selectedId, detailNonce]);
+
+  // A quiet re-read of the detail only (ops list, shipment) after write-back events.
+  const detailTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refreshDetail = useCallback(
+    (id: string) => {
+      if (detailTimer.current) return;
+      detailTimer.current = setTimeout(() => {
+        detailTimer.current = null;
+        api.getConversation(id).then(
+          (d) => setBundle((b) => (b && b.detail.id === id ? { ...b, detail: d } : b)),
+          () => undefined,
+        );
+      }, DETAIL_REFRESH_MS);
+    },
+    [api],
+  );
+  useEffect(() => () => void (detailTimer.current && clearTimeout(detailTimer.current)), []);
+
+  // One feed per open conversation, from the detail's cursor (C6.1). Rows already loaded are
+  // primed into the dedupe set, so the stream's look-back re-sends are dropped.
+  const bundleRef = useRef<Bundle | null>(null);
+  bundleRef.current = bundle;
+  const bundleId = bundle?.detail.id ?? null;
+  useEffect(() => {
+    const b = bundleRef.current;
+    if (!bundleId || !b || b.detail.id !== bundleId) return;
+    const feed = new LiveFeed({
+      api,
+      conversationId: bundleId,
+      cursor: b.detail.cursor,
+      onStatus: setDetailLive,
+      onEvent: (e) => {
+        setBundle((cur) => (cur && cur.detail.id === bundleId ? applyToBundle(cur, e) : cur));
+        if (needsDetailRefresh(e)) refreshDetail(bundleId);
+      },
+    });
+    feed.deduper.prime("message", b.messages.map((m) => m.id));
+    feed.deduper.prime("timeline", b.timeline.map((t) => t.id));
+    feed.start();
+    return () => {
+      feed.stop();
+      setDetailLive({ mode: "off", error: false });
+    };
+  }, [api, bundleId, refreshDetail]);
 
   // Escape closes the trace drawer on narrow screens.
   useEffect(() => {
@@ -115,8 +212,15 @@ export function ConsoleShell() {
     el?.focus({ preventScroll: true });
   }, []);
 
-  const counts = useMemo(() => (all ? queueCounts(all, now) : null), [all, now]);
-  const brands = useMemo(() => [...new Set((all ?? []).map((c) => c.brand))].sort(), [all]);
+  // The header shows the worse of the two feeds.
+  const liveStatus = useMemo<LiveStatus>(() => {
+    const rank = (s: LiveStatus) => (s.error ? 5 : { polling: 4, reconnecting: 3, connecting: 2, live: 1, off: 0 }[s.mode]);
+    if (detailLive.mode === "off") return inboxLive;
+    return rank(detailLive) > rank(inboxLive) ? detailLive : inboxLive;
+  }, [inboxLive, detailLive]);
+
+  const counts = page?.counts;
+  const nowIso = new Date(now).toISOString();
 
   return (
     <div className="app" data-view={selectedId ? "thread" : "list"}>
@@ -124,60 +228,65 @@ export function ConsoleShell() {
         Skip to conversation
       </a>
       <AppHeader current="console">
-        {counts ? (
-          <dl className="counts">
-            <div className={counts.needsHuman ? "counts__item is-human" : "counts__item"}>
-              <dt>Needs human</dt>
-              <dd>{counts.needsHuman}</dd>
-            </div>
-            <div className={counts.breaching ? "counts__item is-breach" : "counts__item"}>
-              <dt>SLA breached</dt>
-              <dd>{counts.breaching}</dd>
-            </div>
-            <div className="counts__item">
-              <dt>Awaiting yes</dt>
-              <dd>{counts.awaitingYes}</dd>
-            </div>
-            <div className="counts__item">
-              <dt>Open</dt>
-              <dd>{counts.open}</dd>
-            </div>
-            <div className="counts__item counts__clock">
-              <dt>IST</dt>
-              <dd>
-                <time dateTime={new Date(now).toISOString()}>{formatTimeIST(new Date(now).toISOString())}</time>
-              </dd>
-            </div>
-          </dl>
-        ) : null}
+        <dl className="counts">
+          {counts ? (
+            <>
+              <div className={counts.needs_human ? "counts__item is-human" : "counts__item"}>
+                <dt>Needs human</dt>
+                <dd>{counts.needs_human}</dd>
+              </div>
+              <div className={counts.sla_breached ? "counts__item is-breach" : "counts__item"}>
+                <dt>SLA breached</dt>
+                <dd>{counts.sla_breached}</dd>
+              </div>
+              <div className="counts__item">
+                <dt>Taken over</dt>
+                <dd>{counts.taken_over}</dd>
+              </div>
+              <div className="counts__item">
+                <dt>Open</dt>
+                <dd>{counts.open}</dd>
+              </div>
+            </>
+          ) : null}
+          <div className="counts__item counts__clock">
+            <dt>IST</dt>
+            <dd>
+              <time dateTime={nowIso}>{formatTimeIST(nowIso)}</time>
+            </dd>
+          </div>
+        </dl>
+        {api.mode === "http" ? <LiveBadge status={liveStatus} /> : null}
       </AppHeader>
-      <p className="mockbar" role="note">
-        Sample data. The console API (C6) is not connected yet; times are frozen at Tue 22 Dec, 15:40 IST.
-      </p>
+      {api.mode === "mock" ? (
+        <p className="mockbar" role="note">
+          Sample data, read-only. Times are frozen at Tue 22 Dec, 15:40 IST. Remove <span className="ident">mock=1</span> from the address to use the live console.
+        </p>
+      ) : null}
       <main className="panes">
         <InboxPane
-          items={items}
+          page={page}
           loading={listLoading}
           error={listError}
           onRetry={() => setListNonce((n) => n + 1)}
-          filters={filters}
-          onFilters={setFilters}
+          view={view}
+          onView={setView}
           brands={brands}
           selectedId={selectedId}
           now={now}
           hrefFor={hrefFor}
         />
         <ThreadPane
-          detail={detail}
+          bundle={bundle}
           loading={detailLoading}
           error={detailError}
           onRetry={() => setDetailNonce((n) => n + 1)}
           highlightId={highlightId}
-          backHref="/console/"
+          backHref={consoleHref(null, api.mode)}
           traceOpen={traceOpen}
           onToggleTrace={() => setTraceOpen((o) => !o)}
         />
-        <TracePane detail={detail} open={traceOpen} onClose={() => setTraceOpen(false)} onShowMessage={showMessage} />
+        <TracePane bundle={bundle} open={traceOpen} onClose={() => setTraceOpen(false)} onShowMessage={showMessage} hrefFor={hrefFor} />
         {traceOpen ? <button type="button" className="scrim" aria-label="Close decision trace" onClick={() => setTraceOpen(false)} /> : null}
       </main>
     </div>

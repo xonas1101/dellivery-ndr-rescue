@@ -2,13 +2,15 @@
 
 import { MOCK_CONVERSATIONS, MOCK_NOW } from "@/lib/mock/data";
 import { slaStatus } from "@/lib/sla";
-import { STATES, type TimelineEvent } from "@/lib/types";
+import { buildTrace, categoryOf } from "@/lib/trace";
+import { STATES, type TimelineItem } from "@/lib/types";
+import { MaskedText } from "./MaskedText";
 import { ControlBadge, LangTag, SlaBadge, StateBadge } from "./Badges";
 import { Bubble } from "./Bubble";
 import { Button } from "./Button";
 import { Checkbox, Select, TextInput } from "./Field";
 import { EmptyState, ErrorState, LoadingRows } from "./StateViews";
-import { TraceItem } from "./TraceItem";
+import { TraceItem, WriteChainItem } from "./TraceItem";
 
 const SWATCHES = [
   ["--bg", "Desk"],
@@ -30,14 +32,17 @@ const SWATCHES = [
 ] as const;
 
 const at = (min: number) => new Date(MOCK_NOW - min * 60_000).toISOString();
-const ev = (id: number, type: TimelineEvent["type"], detail: Record<string, unknown>): TimelineEvent => ({ id, type, created_at: at(10), detail });
+const ev = (id: number, type: string, detail: Record<string, unknown>): TimelineItem => ({ id, type, category: categoryOf(type), conversation_id: null, created_at: at(10 - id), detail });
 const KEY = "ndr-9c41e0a7d3b2f6158e4a0c9d7b3e21f6a8c5d0e9b7f4a2c1d6e3b8a9f0c4e1d7";
-const TRACE_SAMPLES: TimelineEvent[] = [
+const KEY2 = "ndr-1b7d0e3c9a5f2468b1d3e5f7a9c0b2d4e6f8a1c3b5d7e9f0a2c4b6d8e0f1a3c5";
+const TRACE_SAMPLES: TimelineItem[] = [
+  ev(0, "auto_start", { ndr_id: "NDR-000042", result: "started", conversation_id: null, messages: 1 }),
   ev(1, "writeback_requested", { action: "reattempt", payload: { date: "2026-12-24", slot: "morning" }, idempotency_key: KEY }),
   ev(2, "writeback_unconfirmed", { action: "reattempt", payload: { date: "2026-12-24", slot: "morning" }, idempotency_key: KEY, attempts: 3, error: "HTTP 500", deadline_s: 25, reason: "deadline", op_id: 7, landed: "unknown" }),
-  ev(3, "writeback_verified", { action: "reattempt", payload: { date: "2026-12-24", slot: "morning" }, idempotency_key: KEY, attempts: 2, error: "ReadTimeout" }),
+  ev(3, "writeback_succeeded", { action: "reattempt", payload: { date: "2026-12-24", slot: "morning" }, idempotency_key: KEY, attempts: 4, error: null, replayed: true, via: "retry" }),
+  ev(8, "retry_hook_failed", { op_id: 7, error_id: "9f3c2a1b7e4d" }),
   ev(4, "writeback_blocked", { action: "reattempt", payload: { date: "2026-12-25", slot: "evening" }, reason: "tms_has_reattempt", existing_op: null, tms_booking: { date: "2026-12-24", slot: "morning", count: 1 } }),
-  ev(5, "writeback_failed", { action: "address", payload: { city: "Pune", pincode: "4110••" }, idempotency_key: KEY, attempts: 4, error: "HTTP 503", landed: "unknown" }),
+  ev(5, "writeback_failed", { action: "address", payload: { line1: "[HOUSE_1], [ADDR_1]", city: "Pune", pincode: "411***" }, idempotency_key: KEY2, attempts: 4, error: "HTTP 503", landed: "unknown" }),
   ev(6, "takeover", { by: "Fatima K." }),
   ev(7, "slot_checked", { date: "2026-12-27", slot: "morning", result: "sunday", alternative: { date: "2026-12-28", slot: "morning" } }),
 ];
@@ -111,7 +116,7 @@ export function DesignSystem() {
         </div>
         <div className="ds__row">
           {MOCK_CONVERSATIONS.slice(0, 8).map((c) => (
-            <SlaBadge key={c.summary.id} sla={slaStatus(c.summary, MOCK_NOW)} />
+            <SlaBadge key={c.detail.id} sla={slaStatus(c.detail, MOCK_NOW)} />
           ))}
         </div>
         <div className="ds__row">
@@ -131,17 +136,20 @@ export function DesignSystem() {
           {samples.flatMap((c) => c.messages.slice(-2)).map((m) => (
             <Bubble key={m.id} message={m} />
           ))}
-          <Bubble message={{ id: 1, role: "system", language: null, text: "Reminder scheduled", created_at: at(3) }} />
+          <Bubble message={{ id: 1, role: "system", language: null, text: "Reminder scheduled", created_at: at(3), author: null }} />
         </ol>
       </section>
 
       <section className="ds__section" aria-labelledby="ds-trace">
         <h2 id="ds-trace" className="ds__h">Decision trace</h2>
-        <p className="ds__p">Only a succeeded or verified write gets the filled check. Unconfirmed stays pending.</p>
+        <p className="ds__p">Only a succeeded or verified write gets the filled check. Unconfirmed stays pending. Write-back events fold into one slip per idempotency key.</p>
+        <p className="ds__p">
+          Server-masked text stays as sent, with each token shown as a chip: <MaskedText text="Flat [HOUSE_1], near [ADDR_1], [PIN_1]" />
+        </p>
         <ol className="rail ds__rail">
-          {TRACE_SAMPLES.map((e) => (
-            <TraceItem key={e.id} event={e} />
-          ))}
+          {buildTrace(TRACE_SAMPLES).map((x) =>
+            x.kind === "chain" ? <WriteChainItem key={x.chain.key} chain={x.chain} /> : <TraceItem key={x.event.id} event={x.event} />,
+          )}
         </ol>
       </section>
 
