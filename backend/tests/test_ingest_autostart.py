@@ -394,8 +394,8 @@ def test_flag_defaults_off(monkeypatch):
         (False, "k", True, "", False),
         (True, "", True, "", False),
         (True, "k", False, "", False),  # no ingest source for our tenant (host default)
-        (True, "k", True, "", True),
-        (True, "k", False, "w", True),  # the webhook feeds the same path (B-15)
+        (True, "k", False, "w" * 16, True),  # the webhook feeds the same path (B-15)
+        (True, "k", False, "w", False),  # a secret under 16 characters does not mount the webhook (B-08)
     ],
 )
 def test_autostart_active_and_jobs(enabled, key, poll, secret, expected):
@@ -447,7 +447,7 @@ def test_autostart_job_sweeps_with_the_flag(mock_tms, builder, monkeypatch):
     monkeypatch.setattr(autostart, "_orchestrator", lambda: ECHO_ORCHESTRATOR)
     ndr = _new_ndr(http, key)
     _ingest(client, ndr, source="webhook")
-    cfg = _cfg(tms_api_key=key, webhook_secret="w", autostart_enabled=True)
+    cfg = _cfg(tms_api_key=key, webhook_secret="w" * 16, autostart_enabled=True)
     _make_autostart_job(cfg, _now() - timedelta(seconds=5))()
     with session_scope() as s:
         assert len(_convs(s, client.tenant, ndr["awb"])) == 1

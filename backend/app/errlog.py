@@ -7,14 +7,21 @@ near DB writes or HTTP calls can carry keys, bodies or PII (R-02b, CONTRACTS C4.
 from __future__ import annotations
 
 import os
+import secrets
 import traceback
-import uuid
 
 MAX_FRAMES = 8
+_FIRST = "abcdef"
 
 
 def new_error_id() -> str:
-    return uuid.uuid4().hex[:12]
+    """12 lower-case hex characters whose first one is a letter (a-f), e.g. `e3b0c44298fc`.
+
+    The leading letter keeps the id readable through the PII log filter, which masks a run of
+    5+ digits that is not glued to a letter: a plain hex id such as `52817b92a4b0` used to come
+    out as `[NUM]b92a4b0`. 6 * 16**11 (about 1e14) values: unique enough for log correlation.
+    """
+    return secrets.choice(_FIRST) + secrets.token_hex(6)[:11]
 
 
 def frames(e: BaseException, limit: int = MAX_FRAMES) -> str:

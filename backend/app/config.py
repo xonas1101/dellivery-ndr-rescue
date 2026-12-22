@@ -72,8 +72,24 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     openai_api_key: str = ""
 
-    # Console
-    cors_origins: str = "*"
+    # CORS (B-08). Empty = no CORS headers at all: the console and its API are one origin (D2).
+    # Comma-separated exact origins otherwise; "*" is ignored (never a wildcard), and credentials
+    # are never allowed cross-origin.
+    cors_origins: str = ""
+
+    # Console auth (B-08, CONTRACTS C6.0, D5 = HTTP Basic). Either empty, or a password under
+    # CONSOLE_PASSWORD_MIN characters, means "not configured": protected paths answer 503.
+    console_user: str = ""
+    console_password: str = ""
+    auth_fail_max: int = 10  # failed auths per client IP per AUTH_FAIL_WINDOW_S before 429
+    auth_fail_window_s: float = 60.0
+    # Client IP for the auth-failure limiter: 0 = the socket peer (as uvicorn reports it); N >= 1 =
+    # the N-th X-Forwarded-For entry from the right (the one our N-th trusted proxy appended).
+    # Render: 1 (its proxy appends the connecting address; anything left of it is client-chosen).
+    auth_trusted_proxy_hops: int = 0
+    # FastAPI's /docs, /redoc and /openapi.json: off unless this is true (then behind auth).
+    enable_api_docs: bool = False
+
     # Console API (B-10, CONTRACTS C6, C7)
     console_lock_wait_s: float = 10.0  # takeover, hand-back, ops send: bounded conversation-lock wait
     sla_first_contact_min: float = 30.0  # first contact due at Shipment.attempted_at + this (C6.3.1)

@@ -1,4 +1,5 @@
 import logging
+import os
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -10,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api import console
 from app.api import eval as eval_api
 from app.api import webhooks
+from app.api.auth import ConsoleAuthMiddleware, SecurityHeadersMiddleware, auth_configured
 from app.config import Settings, get_settings
 from app.db import init_db, session_scope, verify_schema
 from app.errlog import describe, new_error_id
@@ -19,7 +21,30 @@ from app.safety.pii import install_log_filter
 settings = get_settings()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 install_log_filter()
+webhooks.install_secret_redaction()
 log = logging.getLogger("app")
+
+
+def cors_origins(cfg: Settings) -> list[str]:
+    """Exact origins allowed cross-origin (B-08). Empty by default: the console and its API are one
+    origin (D2), so no CORS header is ever sent. A "*" entry is dropped: never a wildcard."""
+    out = []
+    for o in (cfg.cors_origins or "").split(","):
+        o = o.strip().rstrip("/")
+        if not o:
+            continue
+        if o == "*":
+            log.warning("CORS_ORIGINS: '*' ignored (wildcard origins are never allowed)")
+            continue
+        out.append(o)
+    return out
+
+
+def build_commit() -> str:
+    """The deployed commit for /health (R-00c F9): Render's built-in RENDER_GIT_COMMIT, cut to 7
+    characters; "unknown" when unset. Never reads .git at runtime."""
+    sha = (os.environ.get("RENDER_GIT_COMMIT") or "").strip()
+    return sha[:7] if sha else "unknown"
 
 
 def poll_active(cfg: Settings) -> bool:
@@ -30,7 +55,7 @@ def poll_active(cfg: Settings) -> bool:
 def autostart_active(cfg: Settings) -> bool:
     """Auto-start (B-16, C2.7) runs only when switched on, with our key, and with an ingest
     source for our tenant: polling, or the webhook (mounted with WEBHOOK_SECRET)."""
-    return bool(cfg.autostart_enabled and cfg.tms_api_key and (poll_active(cfg) or cfg.webhook_secret))
+    return bool(cfg.autostart_enabled and cfg.tms_api_key and (poll_active(cfg) or webhooks.webhook_enabled(cfg)))
 
 
 def retry_active(cfg: Settings) -> bool:
@@ -173,6 +198,7 @@ def create_app(cfg: Settings | None = None) -> FastAPI:
     async def lifespan(app: FastAPI):
         init_db()
         install_log_filter()  # uvicorn may have (re)configured its handlers by now
+        webhooks.install_secret_redaction()
         verify_schema()  # a model change without a DB reset fails startup here (docs/DEPLOY.md section 6)
         # Hooks on and no (or a broken) app.agent.orchestrator: startup fails here (C1).
         log.info("orchestrator: %s", check_orchestrator(cfg))
@@ -183,29 +209,42 @@ def create_app(cfg: Settings | None = None) -> FastAPI:
         if scheduler.running:
             scheduler.shutdown(wait=False)
 
-    app = FastAPI(title="Dellivery NDR Rescue", version="0.1.0", lifespan=lifespan)
+    docs = cfg.enable_api_docs  # off in production; when on, still behind console auth (C6.0)
+    app = FastAPI(title="Dellivery NDR Rescue", version="0.1.0", lifespan=lifespan,
+                  docs_url="/docs" if docs else None, redoc_url="/redoc" if docs else None,
+                  openapi_url="/openapi.json" if docs else None)
     app.state.settings = cfg
     app.state.scheduler = scheduler
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=[o.strip() for o in cfg.cors_origins.split(",")],
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    webhook_on = webhooks.webhook_enabled(cfg)
+    if cfg.webhook_secret and not webhook_on:
+        log.warning("WEBHOOK_SECRET is shorter than %d characters: webhook not mounted", webhooks.WEBHOOK_SECRET_MIN)
+    # Middleware, innermost first (Starlette wraps each new one around the previous):
+    # 1. deny-by-default console auth (C6.0): everything but /health, /api/eval/* and the mounted
+    #    webhook needs HTTP Basic credentials; it sets request.state.console_user for the routes.
+    app.add_middleware(ConsoleAuthMiddleware, settings=cfg, webhook_mounted=webhook_on)
+    # 2. CORS only for explicitly listed origins, never with credentials (B-08). Outside auth, so
+    #    a preflight is answered without credentials; it grants nothing by itself.
+    origins = cors_origins(cfg)
+    if origins:
+        app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=False,
+                           allow_methods=["GET", "POST"], allow_headers=["Content-Type", "X-Console"])
+    # 3. security headers on every response, the auth rejections included.
+    app.add_middleware(SecurityHeadersMiddleware)
     # Always mounted; a router dependency answers 404 unless ENABLE_EVAL_HOOKS (C4.2).
     app.include_router(eval_api.router)
     # Console API and stream (C6, C7). Every route reads the user from request.state through
-    # app.api.auth.console_user, which is 401 until B-08's deny-by-default middleware sets it.
+    # app.api.auth.console_user, set by ConsoleAuthMiddleware.
     app.include_router(console.router)
-    if cfg.webhook_secret:
-        # Mounted only with a secret configured (R-00 F16); verification itself lands in B-08.
+    if webhook_on:
+        # Mounted only with a secret configured (R-00 F16); the routes check it (C6.0).
         app.include_router(webhooks.router)
 
     @app.get("/health")
     def health(request: Request):
         c: Settings = request.app.state.settings
         return {"ok": True, "eval_hooks": c.enable_eval_hooks, "llm": c.llm_provider, "poll": poll_active(c),
-                "autostart": autostart_active(c), "tick": tick_active(c), "orchestrator": eval_api.orchestrator_kind()}
+                "autostart": autostart_active(c), "tick": tick_active(c), "orchestrator": eval_api.orchestrator_kind(),
+                "console_auth": auth_configured(c), "webhook": webhooks.webhook_enabled(c), "commit": build_commit()}
 
     return app
 

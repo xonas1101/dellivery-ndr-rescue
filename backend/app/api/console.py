@@ -920,6 +920,14 @@ def _hand_back(cid: str, user: str, cfg: Settings) -> tuple[int, dict, dict | No
         return 503, {"detail": "conversation_busy"}, {"Retry-After": "5"}
 
 
+# ---------------------------------------------------------------- C6.11 me
+
+@router.get("/me")
+def me(user: str = Depends(console_user)):
+    """The authenticated ops user name, the one takeover / hand-back / ops send record (C6.11)."""
+    return {"user": user}
+
+
 # ---------------------------------------------------------------- C6.8 metrics
 
 @router.get("/metrics")
