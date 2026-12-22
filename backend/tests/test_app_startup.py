@@ -70,15 +70,24 @@ def test_health_reports_eval_hooks_flag():
             assert c.get("/health").json()["eval_hooks"] is flag
 
 
-def test_webhook_404_without_secret():
+def test_webhook_not_mounted_without_secret():
+    # Unmounted, the prefix is not on the auth allow-list (C6.0): with console auth unconfigured
+    # it is 503 like any protected path, never a reachable route.
     with TestClient(create_app(_cfg(webhook_secret=""))) as c:
         r = c.post("/api/webhooks/tms/ndr", json={"awb": "X"})
-    assert r.status_code == 404
+    assert r.status_code == 503 and r.json() == {"detail": "console_auth_not_configured"}
+    assert "/api/webhooks/tms/ndr" not in {getattr(r, "path", None) for r in create_app(_cfg(webhook_secret="")).routes}
 
 
 def test_webhook_mounted_with_secret():
-    app = create_app(_cfg(webhook_secret="w-secret"))
-    assert "/api/webhooks/tms/ndr" in {getattr(r, "path", None) for r in app.routes}
+    app = create_app(_cfg(webhook_secret="w-secret-" + "x" * 16))
+    paths = {getattr(r, "path", None) for r in app.routes}
+    assert {"/api/webhooks/tms/ndr", "/api/webhooks/tms/{secret}/ndr"} <= paths
+
+
+def test_webhook_short_secret_is_not_mounted():
+    app = create_app(_cfg(webhook_secret="w-secret"))  # under 16 characters: treated as unset
+    assert "/api/webhooks/tms/ndr" not in {getattr(r, "path", None) for r in app.routes}
 
 
 def test_module_app_has_no_webhook_by_default():

@@ -1,11 +1,13 @@
 """B-10: console API (CONTRACTS C6) and live updates (C7).
 
-Auth is B-08's middleware; here a test middleware sets `request.state.console_user` the way
-it will (header `X-Test-User`, default "ops"; "-" = no user), so the routes are exercised
-exactly as they read the user in production.
+Auth is B-08's real middleware (`ConsoleAuthMiddleware`): the app is built with console
+credentials and every client sends them. An extra innermost test middleware then swaps the
+authenticated user for the header `X-Test-User` (default: keep "ops"; "-" = drop the user), so
+the routes' own 401 and multi-user cases (takeover by someone else) stay testable.
 """
 from __future__ import annotations
 
+import base64
 import json
 import queue
 import re
@@ -53,27 +55,43 @@ REAL_HOOK = console._hand_back_hook
 ISO_Z = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
 
 
-class FakeAuth:
-    """Stands in for B-08's middleware: sets request.state.console_user."""
+CONSOLE_PASSWORD = "console-test-password"
+AUTH = {"Authorization": "Basic " + base64.b64encode(f"ops:{CONSOLE_PASSWORD}".encode()).decode()}
+
+
+class SwapUser:
+    """Innermost, after the real auth middleware: swaps request.state.console_user for X-Test-User."""
 
     def __init__(self, app):
         self.app = app
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http":
-            user = dict(scope["headers"]).get(b"x-test-user", b"ops").decode()
-            if user != "-":
-                scope.setdefault("state", {})["console_user"] = user
+            user = dict(scope["headers"]).get(b"x-test-user")
+            state = scope.setdefault("state", {})
+            if user == b"-":
+                state.pop("console_user", None)
+            elif user and "console_user" in state:
+                state["console_user"] = user.decode()
         await self.app(scope, receive, send)
 
 
 def make_app(gzip: bool = False):
-    app = create_app(get_settings())
+    from starlette.middleware import Middleware
+
+    from app.api.auth import ConsoleAuthMiddleware
+
+    app = create_app(get_settings())  # the shared settings: tests patch them after the app is built
+    # Only the auth middleware gets a copy with credentials, so nothing leaks into other tests.
+    for i, m in enumerate(app.user_middleware):
+        if m.cls is ConsoleAuthMiddleware:
+            creds = m.kwargs["settings"].model_copy(update={"console_user": "ops", "console_password": CONSOLE_PASSWORD})
+            app.user_middleware[i] = Middleware(ConsoleAuthMiddleware, **{**m.kwargs, "settings": creds})
     if gzip:
         from starlette.middleware.gzip import GZipMiddleware
 
         app.add_middleware(GZipMiddleware, minimum_size=1)
-    app.add_middleware(FakeAuth)
+    app.user_middleware.append(Middleware(SwapUser))  # innermost: runs after ConsoleAuthMiddleware
     return app
 
 
@@ -81,7 +99,7 @@ def make_app(gzip: bool = False):
 def api(monkeypatch):
     scale_settings(monkeypatch, console_lock_wait_s=0.3)
     monkeypatch.setattr(console, "_hand_back_hook", lambda: None)
-    return TestClient(make_app())
+    return TestClient(make_app(), headers=AUTH)
 
 
 # ------------------------------------------------------------------ seeding
@@ -201,7 +219,7 @@ def test_every_console_route_depends_on_console_user():
                 calls.add(d.call)
                 stack.extend(d.dependencies)
             assert console_user in calls, route.path
-    assert found == 10
+    assert found == 11
 
 
 def test_tms_health_is_not_built_yet(api):
@@ -980,7 +998,7 @@ class Reader:
 
     def __init__(self, url, headers=None):
         self.q: queue.Queue = queue.Queue()
-        self.client = httpx.Client(timeout=httpx.Timeout(10.0, read=30.0))
+        self.client = httpx.Client(timeout=httpx.Timeout(10.0, read=30.0), headers=AUTH)
         self.headers = None
         self.raw: list[str] = []
         self._cm = self.client.stream("GET", url, headers=headers or {})

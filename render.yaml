@@ -2,8 +2,9 @@
 # Secrets are listed by NAME only (sync: false): Render asks for their values in the
 # dashboard; they never live in this file. Our own TMS key and the host-polling switch
 # are deliberately absent: the eval hooks use the organisers' key, and host polling
-# stays off (D1(e)); see docs/DEPLOY.md. WEBHOOK_SECRET is also absent: B-08 adds it
-# back here together with webhook verification (until then the webhook isn't mounted).
+# stays off (D1(e)); see docs/DEPLOY.md. CONSOLE_USER / CONSOLE_PASSWORD protect the console
+# (B-08; unset = the console answers 503, the eval hooks are unaffected). WEBHOOK_SECRET mounts
+# the TMS webhook (B-08 verifies it; leave it empty until B-15 registers the webhook).
 # One instance (the free plan's default): in-process locks need it.
 services:
   - type: web
@@ -26,3 +27,15 @@ services:
         sync: false
       - key: PHONE_HMAC_SECRET
         sync: false
+      - key: CONSOLE_USER
+        sync: false
+      - key: CONSOLE_PASSWORD
+        sync: false
+      - key: WEBHOOK_SECRET
+        sync: false
+      # Render's proxy is the only way in: trust its X-Forwarded-Proto (https) ...
+      - key: FORWARDED_ALLOW_IPS
+        value: "*"
+      # ... and count auth failures per the X-Forwarded-For entry its proxy appended (C6.0).
+      - key: AUTH_TRUSTED_PROXY_HOPS
+        value: "1"

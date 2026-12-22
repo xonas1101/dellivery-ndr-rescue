@@ -44,8 +44,16 @@ Set them in Render → the service → **Environment**. Names are exact.
 | `TMS_BASE_URL` | the TMS sandbox base URL (preset by `render.yaml`) | no |
 | `DATABASE_URL` | the Neon string from step 1.4 | **yes** |
 | `PHONE_HMAC_SECRET` | a long random string, e.g. the output of `python -c "import secrets; print(secrets.token_hex(32))"`. Changing it later only affects new opt-out rows | **yes** |
-| `WEBHOOK_SECRET` | **do not set it yet** (it isn't in `render.yaml`). While it's unset the webhook route isn't mounted (404). Task B-08 adds it back together with secret verification; set it only then | **yes** |
+| `CONSOLE_USER` | the ops console user name, e.g. `ops`. It is shown as "taken over by" in the console | **yes** |
+| `CONSOLE_PASSWORD` | a password of **at least 12 characters**, e.g. the output of `python -c "import secrets; print(secrets.token_urlsafe(18))"`. If either console variable is missing, or the password is shorter, the console and every page except `/health` and `/api/eval/*` answer **503 `console_auth_not_configured`** (never open), and `/health` shows `"console_auth": false`. The organisers' eval hooks keep working either way | **yes** |
+| `FORWARDED_ALLOW_IPS` | `*` (preset by `render.yaml`). uvicorn then takes the `https` scheme from Render's proxy, which the console's CSRF check and HSTS need. Without it every console write (takeover, hand-back, send) is refused with 403 `csrf_rejected` | no |
+| `AUTH_TRUSTED_PROXY_HOPS` | `1` (preset by `render.yaml`). Failed console logins are counted per client IP: the last `X-Forwarded-For` entry, the one Render's proxy appended. 10 wrong passwords from one IP within 60 s give 429 for the rest of the minute | no |
+| `WEBHOOK_SECRET` | leave it **empty until task B-15** registers the TMS webhook. When set (at least 16 characters, e.g. `python -c "import secrets; print(secrets.token_urlsafe(32))"`; URL-safe characters only, since it goes in the webhook URL), the webhook is mounted at `/api/webhooks/tms/<secret>/ndr`; a wrong secret is 404. Shorter or empty: not mounted | **yes** |
 | `OPS_CONTACT` | optional: the support contact customers see when a chat is closed for abuse (e.g. a support desk name or official number). Default: `Dellivery support` | no |
+
+Leave `CORS_ORIGINS` and `ENABLE_API_DOCS` unset: the console is served from the same origin, so no CORS header is needed (a `*` is ignored anyway), and the API docs stay off.
+
+**Organisers' evaluation window (once the demo ships, B-11):** set `ENABLE_DEMO=false` while they test and back to `true` only afterwards (CONTRACTS C8, R-06 F6): it removes every demo request from our TMS key's budget.
 
 **Do not set** `TMS_API_KEY` or `POLL_ENABLED` on the host. The eval hooks use the key the organisers send with each request; host polling stays off (decision D1(e)) and `/health` shows `"poll": false`. `GEMINI_API_KEY` and `LLM_PROVIDER` will be added when the LLM fallback ships (C-08, decision D3).
 
@@ -59,7 +67,13 @@ Render's free plan sleeps after about 15 minutes without traffic, and waking tak
 From any terminal (`<host>` is your `*.onrender.com` name):
 ```bash
 curl -s https://<host>/health
-# expect: {"ok":true,"eval_hooks":true,"llm":"none","poll":false}
+# expect (among other keys): "ok":true, "eval_hooks":true, "poll":false, "console_auth":true, "webhook":false
+
+curl -s -o /dev/null -w "%{http_code}\n" https://<host>/api/console/conversations
+# expect: 401 (503 means CONSOLE_USER / CONSOLE_PASSWORD are missing or the password is too short)
+
+curl -s -o /dev/null -w "%{http_code}\n" -u "<CONSOLE_USER>:<CONSOLE_PASSWORD>" https://<host>/api/console/conversations
+# expect: 200 (type the credentials yourself; never paste them into a file or chat)
 
 curl -s -o /dev/null -w "%{http_code}\n" -X POST https://<host>/api/eval/conversations/does-not-exist/messages \
   -H "content-type: application/json" -d '{"text":"hi"}'

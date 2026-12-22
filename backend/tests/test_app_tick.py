@@ -21,7 +21,7 @@ def _cfg(**kw) -> Settings:
     ({"tms_api_key": "k"}, False),  # a key alone starts no scheduler thread
     ({"enable_eval_hooks": True}, True),  # eval conversations: no POLL_ENABLED needed
     ({"tms_api_key": "k", "poll_enabled": True}, True),
-    ({"tms_api_key": "k", "autostart_enabled": True, "webhook_secret": "w"}, True),
+    ({"tms_api_key": "k", "autostart_enabled": True, "webhook_secret": "w" * 16}, True),
 ])
 def test_tick_job_registered_whenever_the_scheduler_runs(kw, expected):
     cfg = _cfg(**kw, tick_interval_s=45)
