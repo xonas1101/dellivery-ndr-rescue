@@ -48,6 +48,7 @@ import hashlib
 import hmac
 import logging
 import re
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
@@ -173,13 +174,25 @@ def _literal(value: str, digits: bool = False) -> re.Pattern:
     return re.compile(r"(?<!\w)" + body + r"(?!\w)", re.IGNORECASE)
 
 
+_ANY_DIGIT = re.compile(r"\d")  # str patterns: every Unicode decimal digit (Nd)
+
+
+def _ascii_digits(text: str) -> str:
+    """C-09 (R-00c F7): Devanagari / Tamil / any other decimal digits as ASCII, so the phone, pincode
+    and number patterns (`[6-9]`, `\\d{5}`...) also catch "९८७६५ ४३२१०" or "९८ ७६ ५४ ३२ १०". The
+    same rule as `app.agent.nlu.ascii_digits` (kept here so the safety layer imports no agent code)."""
+    if not text or text.isascii():
+        return text or ""
+    return _ANY_DIGIT.sub(lambda m: m.group() if m.group().isascii() else str(unicodedata.decimal(m.group())), text)
+
+
 def _clean(v) -> str:
-    return str(v).strip() if v is not None else ""
+    return _ascii_digits(str(v).strip()) if v is not None else ""
 
 
 def mask_pii(text: str, known: Mapping | None = None) -> MaskResult:
     """Mask the shipment's known PII and generic PII patterns in ``text``."""
-    m = _Masker(text or "")
+    m = _Masker(_ascii_digits(text or ""))
     m.sub(_EMAIL, "EMAIL")
     known = known or {}
 
@@ -235,7 +248,7 @@ def known_pii_from_ndr(ndr: Mapping) -> dict:
 
 def is_llm_safe(text: str) -> bool:
     """True only if ``text`` (normally already masked) may go to a third-party LLM."""
-    text = text or ""
+    text = _ascii_digits(text or "")
     if mask_pii(text).tokens:  # raw PII still present
         return False
     for tok in TOKEN_RE.findall(text):
@@ -290,6 +303,7 @@ def _mask_log_piece(text: str) -> str:
 
 
 def mask_log_text(text: str) -> str:
+    text = _ascii_digits(text)
     out, pos = [], 0
     for m in _LOG_KEEP.finditer(text):
         out.append(_mask_log_piece(text[pos:m.start()]))

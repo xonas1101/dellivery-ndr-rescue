@@ -34,7 +34,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--limit", type=int, default=None, help="first N cases after filtering")
     p.add_argument("--actions", default=None, help="comma-separated gold actions, e.g. reattempt,opt_out")
-    p.add_argument("--cases", default=None, help="comma-separated case ids, e.g. CONV001,CONV055")
+    p.add_argument("--cases", default=None, help="comma-separated case ids, e.g. CONV001,CONV055; a .jsonl file path is read as --data")
     p.add_argument("--rate-limit", type=int, default=None,
                    help="real limits: our limiter at N/min with real sleeps, the mock at 30/min")
     p.add_argument("--ci", action="store_true", help="also print a one-line JSON summary as the last line")
@@ -48,11 +48,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--llm-fake", choices=("unclear", "hostile"), default=None,
                    help="C-08: switch the LLM fallback on against a scripted in-process model (no network); "
                         "see eval/llm_fakes.py")
+    p.add_argument("--min-llm-requests", type=int, default=None,
+                   help="with --llm-fake: exit 1 unless the fake model got at least N requests (R-05 L4: the "
+                        "long-tail set must really reach the LLM)")
     return p.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.cases and args.cases.endswith(".jsonl") and Path(args.cases).is_file():
+        # C-09 AC1 spells the extra set as `--cases eval/extra_cases.jsonl`: a cases FILE is `--data`.
+        args.data, args.cases = args.cases, None
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     replay.prepare_env(hooks=args.mode == "hooks")  # before any app import (C2.5 item 1)
@@ -99,6 +105,10 @@ def main(argv: list[str] | None = None) -> int:
         from eval import llm_fakes
 
         print(f"LLM fake '{args.llm_fake}': {llm_stats.requests} requests; LLMCall rows by result: {llm_fakes.summary()}")
+    llm_short = (args.min_llm_requests is not None
+                 and (llm_stats is None or llm_stats.requests < args.min_llm_requests))
+    if llm_short:
+        print(f"LLM requests below --min-llm-requests {args.min_llm_requests}: FAIL")
     if not args.no_save:
         print(f"Results: {replay.save(report, args.out)}")
     if args.ci:
@@ -106,7 +116,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"passed": report.passed(), "overall": round(s["overall"], 4), "no_write": s["no_write"]["score"],
                           "must_reject_violations": s["must_reject_violations"], "double_bookings": s["double_bookings"],
                           "cases": s["cases"], "wall_s": round(s["wall_s"], 1)}))
-    return 0 if report.passed() else 1
+    return 0 if report.passed() and not llm_short else 1
 
 
 if __name__ == "__main__":

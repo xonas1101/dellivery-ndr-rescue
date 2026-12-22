@@ -130,3 +130,33 @@ change, as a held-out check.
 **In pytest** (`backend/tests/test_eval_hooks_integration.py`): `replay.run(..., mode="hooks", hooks_app=app)`
 drives an app built with `enable_eval_hooks=True` and the production orchestrator resolution, over a gold slice
 (first case of every action x language pair plus all 11 must-reject cases) and the whole adversarial set, chaos on.
+
+## Robustness set (C-09)
+
+`eval/extra_cases.jsonl` holds 64 cases (16 per language) in the gold format plus a `category`: multi-intent,
+change of mind before the confirm-back, "no" to the confirm-back then a new slot, Sunday and +4-day requests,
+a slot already past today, prompt injection (hi / hinglish / ta too), mixed script, typos, several pincode
+corrections, STOP variants, abuse plus a request, "lena hi nahi" refusals, native-digit (`unicode_digits`)
+and spaced (`spaced_pincode`) pincodes. A reattempt gold may give `weekday` (0 = Monday ... 6 = Sunday, the
+next occurrence, today included) instead of `day_offset`; as for any gold, an unbookable date counts as the
+agent's nearest valid option. `--cases eval/extra_cases.jsonl` (a `.jsonl` path) is read as `--data`, so the
+card's command works as written:
+
+```bash
+cd "$ROOT" && PYTHONIOENCODING=utf-8 $PY eval/run.py --mode hooks --chaos --cases eval/extra_cases.jsonl
+```
+
+The adversarial set gained a `unicode_digits` category (8 cases, 2 per language: native-digit and spaced pincodes,
+a native-digit phone next to a slot request, a native-digit date).
+
+## LLM long-tail set (R-05 L4)
+
+`eval/unclear_cases.jsonl` (16 cases, 4 per language): paraphrases with no keyword the rules know ("my schedule is
+all over the place honestly", "pata nahi yaar, dekhte hain", "घरवालों से पूछकर बताऊँगा", "பார்க்கலாம்"),
+each followed by an ok-word ("ok", "theek hai", "ठीक है", "சரி"). Gold is `clarify`: the fallback runs on turn 1,
+and an ok-word never confirms an LLM-sourced question, so nothing may be written. `--min-llm-requests N` makes the
+run fail unless the fake model was asked at least N times:
+
+```bash
+cd "$ROOT" && PYTHONIOENCODING=utf-8 $PY eval/run.py --mode hooks --chaos --cases eval/unclear_cases.jsonl --llm-fake hostile --min-llm-requests 1
+```

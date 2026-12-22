@@ -1,6 +1,7 @@
 """Conversation orchestrator (CONTRACTS C1): one NDR conversation, rules first, confirm -> write.
 
-Entry points (C1.1): `start_conversation`, `handle_customer_message`, `tick` (C-07).
+Entry points (C1.1): `start_conversation`, `handle_customer_message`, `tick` (C-07); `remind_now`
+(C-09, the B-11 demo "Non-responder follow-up": tick's reminder path for one conversation).
 
 Part a (C-05a) covers: the re-attempt flow, confirm-back before every write with the slot
 re-validated against IST `now` when the "yes" arrives, STOP (opt-out write + `OptOut` row + one
@@ -64,7 +65,8 @@ Rules this module relies on:
 
 No reply (C-07, `tick`): the scheduler calls `tick` every few minutes. For each open conversation
 (OPENED, COLLECTING, AWAITING_CONFIRMATION) that is the newest non-CLOSED one of its shipment, not
-paused or taken over, not opted out, and whose last message is ours:
+paused or taken over, not opted out, and whose last message is ours (the agent's or an ops user's;
+silence is measured from the newest of them, or from a hand-back, R-05 M1):
 - after REMINDER_AFTER_MIN of silence, exactly one reminder (`reminder`, with the explicit dates
   of the re-attempt window; MAX_REMINDERS per conversation, `reminder_sent_at` is the marker, so a
   second tick in the same window sends nothing);
@@ -82,6 +84,9 @@ paused or taken over, not opted out, and whose last message is ours:
 - Each conversation is handled under `conversation_lock(id, timeout=0)` (a busy one is skipped
   until the next pass) on freshly read rows, and committed on its own; one conversation's failure
   is logged with an error id and never stops the pass.
+- `remind_now(session, conv, now, ignore_quiet_hours=...)` sends that same reminder to one
+  conversation at once (same eligibility, same MAX_REMINDERS marker, same web confirm-back drop);
+  only the silence interval is not waited for, and only the quiet-hours check can be skipped.
 """
 from __future__ import annotations
 
@@ -92,7 +97,7 @@ import traceback
 import uuid
 from datetime import date, datetime, timedelta, timezone
 
-from sqlalchemy import or_
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
@@ -100,7 +105,7 @@ from app.agent import slots, templates
 from app.agent.lang import LANGUAGES, UNDETERMINED, detect_language, normalize_language
 from app.agent.nlu import (
     ABUSE, ADDRESS, CONFIRM_NO, CONFIRM_YES, DISCOUNT, NOT_ORDERED, OFF_TOPIC, OPENER, PREPAID, REFUSE,
-    RESCHEDULE, UNCLEAR, AddressInfo, Understanding, city_for_pincode, city_in_text, drop_city_tail, line1_suspect,
+    RESCHEDULE, UNCLEAR, AddressInfo, Understanding, ascii_digits, city_for_pincode, city_in_text, drop_city_tail, line1_suspect,
     llm_eligible, merge_extraction, place_from_line1, understand,
 )
 from app.config import get_settings
@@ -116,7 +121,7 @@ from app.writeback import outbox
 
 log = logging.getLogger("agent")
 
-__all__ = ["start_conversation", "handle_customer_message", "tick", "apply_retry_success", "on_hand_back"]
+__all__ = ["start_conversation", "handle_customer_message", "tick", "remind_now", "apply_retry_success", "on_hand_back"]
 
 # C3.2 states
 OPENED = "OPENED"
@@ -652,7 +657,7 @@ def _resume_no_reply(session: Session, conv: Conversation, ctx: dict) -> None:
 
 
 def _detected(text: str, lang_ctx: str | None) -> str | None:
-    found = detect_language(text, lang_ctx)
+    found = detect_language(ascii_digits(text), lang_ctx)  # digits are script-neutral (C-09)
     return found if found in LANGUAGES else None
 
 
@@ -1596,12 +1601,14 @@ def on_hand_back(session: Session, conv: Conversation, *, now: datetime | None =
       actionable turn runs confirm-back again);
     - a HANDOFF may resume like a soft handoff (still behind confirm-back) while no op of the NDR is
       unresolved (checked on the customer's next actionable turn);
-    - CLOSED is never touched.
+    - CLOSED is never touched;
+    - the no-reply silence clock restarts at `now` (R-05 M1).
     Sends no message; flushes, the caller commits."""
-    _now(now)
+    now = _now(now)
     if conv.state == CLOSED:
         return
     ctx = _ctx(conv, session)
+    ctx["silence_from"] = now.isoformat()  # R-05 M1: no instant reminder / handoff after a long takeover
     before = conv.state
     dropped = ctx.pop("pending", None) is not None
     ctx.pop("no_reply_handoff", None)  # the hand-back rules below replace the no_reply resume
@@ -1636,9 +1643,9 @@ def tick(session: Session, *, now: datetime | None = None) -> int:
             Conversation.agent_paused == False,  # noqa: E712
             Conversation.taken_over_by.is_(None),  # type: ignore[union-attr]
             Conversation.last_agent_at.is_not(None),  # type: ignore[union-attr]
+            # A superset: the silence anchor (_silence_since) is never older than last_agent_at. Who spoke
+            # last (ops counts as ours, R-05 M1) is checked per conversation by _reminder_target.
             Conversation.last_agent_at <= now - after,  # type: ignore[operator]
-            or_(Conversation.last_customer_at.is_(None),  # type: ignore[union-attr]
-                Conversation.last_customer_at <= Conversation.last_agent_at),  # type: ignore[operator]
         ).order_by(Conversation.last_agent_at)  # type: ignore[arg-type]
     ).all()
     session.commit()  # no read transaction held while working through the list
@@ -1666,17 +1673,16 @@ def _tick_one(session: Session, cid: str, now: datetime, after: timedelta) -> bo
     conv = session.exec(
         select(Conversation).where(Conversation.id == cid).execution_options(populate_existing=True)
     ).first()
-    if conv is None or conv.state not in ACTIVE or _taken_over(conv):
+    if conv is None:
         return False
-    if conv.last_agent_at is None or now - conv.last_agent_at < after:
-        return False
-    shipment = session.get(Shipment, conv.shipment_id)
-    if shipment is None or _opted_out(session, shipment):
-        return False
-    if not _waiting_for_customer(session, conv) or not _newest_open(session, conv):
+    shipment = _reminder_target(session, conv)
+    if shipment is None:
         return False
     ctx = _ctx(conv, session)
-    if conv.reminder_sent_at is None:
+    since = _silence_since(session, conv, ctx)
+    if since is None or now - since < after:
+        return False
+    if _reminders_sent(conv) < MAX_REMINDERS:
         if _quiet_hours(now):
             return False  # the reminder waits for the morning
         return _remind(session, conv, shipment, ctx, now)
@@ -1684,14 +1690,89 @@ def _tick_one(session: Session, cid: str, now: datetime, after: timedelta) -> bo
     return True
 
 
+def _reminder_target(session: Session, conv: Conversation) -> Shipment | None:
+    """The eligibility checks `tick` and `remind_now` share: the conversation is open (OPENED,
+    COLLECTING, AWAITING_CONFIRMATION: never CLOSED, RESOLVED or HANDOFF), not paused or taken over,
+    not opted out, the newest non-CLOSED one of its shipment (not superseded), and its last
+    customer-visible message is ours. Returns its shipment, or None when not eligible."""
+    if conv.state not in ACTIVE or _taken_over(conv):
+        return None
+    shipment = session.get(Shipment, conv.shipment_id)
+    if shipment is None or _opted_out(session, shipment):
+        return None
+    if not _waiting_for_customer(session, conv) or not _newest_open(session, conv):
+        return None
+    return shipment
+
+
+def _reminders_sent(conv: Conversation) -> int:
+    """Reminders already sent; `reminder_sent_at` is the marker (MAX_REMINDERS is 1)."""
+    return 0 if conv.reminder_sent_at is None else 1
+
+
+def remind_now(session: Session, conv: Conversation, now: datetime | None, *, ignore_quiet_hours: bool) -> bool:
+    """Send the no-reply reminder to one conversation now (B-11 demo "Non-responder follow-up",
+    R-00c N3). The same path as `tick`: the `reminder` template (explicit dates, promise guard via
+    `templates.render`), the `reminder` event, `reminder_sent_at`, and on `web` the open confirm-back
+    is dropped (`pending_dropped`), so a later "yes" cannot confirm it.
+
+    Eligible only under `tick`'s rules (`_reminder_target`) and while fewer than MAX_REMINDERS
+    reminders were sent; the silence interval (REMINDER_AFTER_MIN) is not waited for.
+    `ignore_quiet_hours` skips only the 21:00-09:00 IST check. A window with no bookable day sends
+    nothing (tick would hand off instead; that stays tick's job).
+
+    Returns True when the reminder was sent (CONTRACTS C1.1 v2.5); False means nothing changed: not
+    open, paused or taken over, opted out, already reminded, not the newest open conversation, or
+    the customer spoke last (a second call returns False). Makes no TMS or LLM call. The caller holds
+    the conversation lock, passes a freshly loaded conversation, and commits or rolls back; this
+    function only flushes."""
+    now = _now(now)
+    shipment = _reminder_target(session, conv)
+    if shipment is None or _reminders_sent(conv) >= MAX_REMINDERS:
+        return False
+    if _quiet_hours(now) and not ignore_quiet_hours:
+        return False
+    span = _first_last_dates(now)
+    if span is None:
+        return False
+    return _send_reminder(session, conv, shipment, _ctx(conv, session), now, span) is not None
+
+
 def _waiting_for_customer(session: Session, conv: Conversation) -> bool:
-    """The last customer-visible message of the conversation is ours (ids order the messages)."""
+    """The last customer-visible message of the conversation is ours, the agent's or an ops user's
+    (R-05 M1: after takeover -> ops reply -> hand-back the last message is `ops`). Ids order them."""
     last = session.exec(
         select(Message.role).where(Message.conversation_id == conv.id,
                                    Message.role.in_(("agent", "customer", "ops")))  # type: ignore[attr-defined]
         .order_by(Message.id.desc())  # type: ignore[union-attr]
     ).first()
-    return last == "agent"
+    return last in ("agent", "ops")
+
+
+def _silence_since(session: Session, conv: Conversation, ctx: dict) -> datetime | None:
+    """R-05 M1: when the customer's silence started: the latest of `last_agent_at` (the agent's last
+    message, on the turn's clock), the newest ops message's `created_at` (the console's ops send does
+    not move `last_agent_at`), and the hand-back time (`ctx["silence_from"]`, set by `on_hand_back`,
+    so a long takeover never triggers an instant reminder or handoff). None when nothing of ours was
+    ever sent."""
+    newest = session.exec(
+        select(func.max(Message.created_at)).where(Message.conversation_id == conv.id, Message.role == "ops")
+    ).first()
+    marks = [t for t in (conv.last_agent_at, newest, _aware(ctx.get("silence_from"))) if t is not None]
+    return max((_as_utc(t) for t in marks), default=None)
+
+
+def _aware(value) -> datetime | None:
+    try:
+        t = datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+    return t if t is not None and t.tzinfo is not None else None
+
+
+def _as_utc(t: datetime) -> datetime:
+    """Compare stored times as aware UTC (C3.1: naive stored values are UTC)."""
+    return t.replace(tzinfo=timezone.utc) if t.tzinfo is None else t.astimezone(timezone.utc)
 
 
 def _newest_open(session: Session, conv: Conversation) -> bool:
@@ -1708,10 +1789,16 @@ def _remind(session: Session, conv: Conversation, shipment: Shipment, ctx: dict,
     if span is None:  # no bookable day to name: ops instead of a reminder without a date
         _no_reply_handoff(session, conv, shipment, ctx, now)
         return True
+    return _send_reminder(session, conv, shipment, ctx, now, span) is not None
+
+
+def _send_reminder(session: Session, conv: Conversation, shipment: Shipment, ctx: dict, now: datetime,
+                   span: tuple[date, date]) -> Message | None:
+    """The reminder itself (shared by `tick` and `remind_now`). None when nothing was sent."""
     turn = _Turn(session, conv, shipment, now)
     msg = turn.send("reminder", _reply_lang(conv, ctx), first_date=span[0], last_date=span[1])
     if msg is None:  # opted out meanwhile
-        return False
+        return None
     conv.reminder_sent_at = now
     dropped = False
     if conv.state == AWAITING_CONFIRMATION and conv.channel != "eval":
@@ -1730,7 +1817,7 @@ def _remind(session: Session, conv: Conversation, shipment: Shipment, ctx: dict,
     _event(session, conv, "reminder", detail)
     session.flush()
     log.info("reminder sent conversation=%s channel=%s state=%s", conv.id, conv.channel, conv.state)
-    return True
+    return msg
 
 
 def _no_reply_handoff(session: Session, conv: Conversation, shipment: Shipment, ctx: dict, now: datetime) -> None:

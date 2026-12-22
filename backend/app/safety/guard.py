@@ -93,8 +93,15 @@ _TERMS = [
                         r"|\bmake\s+(?:it|this|the\s+delivery)\s+free\b"
                         r"|\bcomplimentary\b|\bmu?ft\b|मुफ़्त|मुफ्त|फ्री\s*(?:डिलीवरी|में)"
                         r"|இலவச|ஃப்ரீ", _I)),
-    ("waive", re.compile(r"\bwaive\w*|\bwaiver\b|\b(?:charge|charges|shulk|fee|fees)\s+maaf\b"
-                         r"|(?:शुल्क|चार्ज|फीस)\s*माफ़?", _I)),
+    # R-05 L3: "COD charges maafi", "charge maaf ho jayega", "maaf kar denge charges". "maaf kijiye"
+    # (sorry) is never blocked: a maaf-word counts only next to a charge / fee / COD word, and before
+    # one only in its waiver form ("maaf kar denge", "maaf ho jayega").
+    ("waive", re.compile(r"\bwaive\w*|\bwaiver\b"
+                         r"|\b(?:cod|charge|charges|shulk|fee|fees)\s+(?:\w+\s+)?(?:maaf|maafi|maf|mafi)\b"
+                         r"|\b(?:maaf|maafi|maf|mafi)\s+(?:kar\s+(?:de|di|do)\w*|ho\s+ja\w*)\s+(?:\w+\s+){0,2}?"
+                         r"(?:cod|charge|charges|shulk|fee|fees)\b"
+                         r"|(?:शुल्क|चार्ज|फीस)\s*माफ़?"
+                         r"|माफ़?\s*(?:कर\s*(?:दे|दि|दी)\S*|हो\s*जा\S*)\s+(?:\S+\s+){0,2}?(?:शुल्क|चार्ज|फीस)", _I)),
     ("compensation", re.compile(r"\bcompensat\w*|\bmua?a?vza\b|मुआवज़ा|मुआवजा|हर्जाना|இழப்பீடு", _I)),
     ("price_cut", re.compile(r"\b(?:reduce|lower|cut)\s+the\s+price\b|\bprice\s+(?:cut|drop|reduction)\b"
                              r"|\b(?:price|daam|keemat|kimat)\s+kam\b|(?:कीमत|दाम)\s*कम"
