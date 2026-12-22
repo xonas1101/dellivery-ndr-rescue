@@ -87,7 +87,7 @@ class Deadline:
         self.at = clock() + self.seconds
 
     def remaining(self) -> float:
-        return max(0.0, self.at - self.clock())
+        return min(self.seconds, max(0.0, self.at - self.clock()))
 
     @property
     def expired(self) -> bool:
