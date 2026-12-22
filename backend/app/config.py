@@ -10,7 +10,7 @@ class Settings(BaseSettings):
 
     # TMS
     tms_base_url: str = "http://localhost:8001"
-    tms_api_key: str = ""  # our own key: poller and webhook tenant (the eval hooks don't need it)
+    tms_api_key: str = ""  # our own key: the demo tenant on the host (C8); poller/webhook tenant locally. Never the eval hooks
     tms_rate_limit_per_min: int = 30
     tms_max_retries: int = 5
     tms_timeout_s: float = 10.0
@@ -68,7 +68,8 @@ class Settings(BaseSettings):
 
     # LLM (rules-only when provider is "none")
     llm_provider: str = "none"  # none | gemini | openai
-    llm_model: str = "gemini-3.5-flash-lite"
+    llm_model: str = "gemini-3.5-flash-lite"  # Google answers 404 for gemini-2.5-flash-lite on new keys
+    llm_timeout_s: float = 4.5  # one fallback call; app.llm.extract clamps it at 5 s (D10 turn budget)
     gemini_api_key: str = ""
     openai_api_key: str = ""
 
@@ -102,6 +103,16 @@ class Settings(BaseSettings):
     # Extra origins accepted by the console CSRF Origin check (C6.1), comma-separated. Empty in
     # production. Local dev only, for a proxy that rewrites Host (e.g. "http://localhost:3000").
     csrf_trusted_origins: str = ""
+
+    # Demo (B-11, CONTRACTS C8): play-customer on fresh sandbox NDRs with our TMS_API_KEY, paced.
+    # Off by default; set it false for B-07 runs, the R-08 live run and the organisers' evaluation.
+    enable_demo: bool = False
+    demo_budget_per_min: int = 12  # demo TMS requests per rolling 60 s, per process (on top of the key's limiter)
+    demo_min_interval_s: float = 20.0  # at most one demo create per this many seconds
+
+    # Static frontend export (B-11, C3.11): served at / behind console auth when this directory
+    # holds an index.html. Empty = not served. The Docker image sets /app/frontend/out.
+    frontend_dir: str = ""
 
 
 @lru_cache

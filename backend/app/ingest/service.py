@@ -5,7 +5,7 @@ import json
 
 from sqlmodel import Session, select
 
-from app.models import Shipment
+from app.models import Conversation, Shipment, TimelineEvent
 from app.timeline import add_event
 from app.tms import adapter
 
@@ -37,3 +37,24 @@ def upsert_ndr(session: Session, tenant: str, raw: dict, source: str = "poll") -
         "source": source,
     })
     return shipment, True
+
+
+def is_demo_shipment_id(session: Session, shipment_id: int) -> bool:
+    """C8 marker: the shipment's earliest `ndr_received` event (lowest id) has `source: "demo"`."""
+    ev = session.exec(select(TimelineEvent).where(TimelineEvent.shipment_id == shipment_id,
+                                                  TimelineEvent.type == "ndr_received")
+                      .order_by(TimelineEvent.id).limit(1)).first()
+    if ev is None:
+        return False
+    try:
+        detail = json.loads(ev.detail_json or "{}")
+    except ValueError:
+        return False
+    return isinstance(detail, dict) and detail.get("source") == "demo"
+
+
+def is_demo_conversation(session: Session, conv: Conversation | None) -> bool:
+    """The one C8 rule: a `web` conversation whose shipment the demo created. An `eval` conversation
+    is never a demo conversation, even on a demo-created shipment. Re-exported as
+    `app.api.demo.is_demo_conversation`; the outbox chaos check uses it too."""
+    return conv is not None and conv.channel == "web" and is_demo_shipment_id(session, conv.shipment_id)

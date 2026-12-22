@@ -55,16 +55,22 @@ jobs:
           python -c "from app.db import engine; assert engine.dialect.name == 'postgresql', engine.dialect.name; print('engine:', engine.dialect.name)"
           python -m pytest -q -rs
 
-  # Builds the deploy image, runs it with no secrets, and checks /health and the
-  # default-off switches (poll off, webhook not mounted).
+  # Builds the deploy image (Node stage: npm ci + npm run build -> out/; Python stage serves it),
+  # runs it with no secrets but test console credentials, and checks /health, the default-off
+  # switches (poll off, webhook not mounted) and one static page behind Basic auth (B-11).
   docker-image:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build
-        run: docker build -t ndr-rescue:ci .
+      - name: Build (frontend stage + Python stage)
+        run: |
+          start=$(date +%s)
+          docker build --progress=plain -t ndr-rescue:ci .
+          echo "docker build took $(( $(date +%s) - start )) s"
+          docker image ls ndr-rescue:ci --format 'image size: {{.Size}}'
       - name: Run
-        run: docker run -d --name ndr -p 8000:8000 -e ENABLE_EVAL_HOOKS=true ndr-rescue:ci
+        # Test-only console credentials (not secrets): the static pages need Basic auth (C6.0).
+        run: docker run -d --name ndr -p 8000:8000 -e ENABLE_EVAL_HOOKS=true -e CONSOLE_USER=ci -e CONSOLE_PASSWORD=ci-only-password-123 ndr-rescue:ci
       - name: Health
         run: |
           for i in $(seq 1 30); do
@@ -72,10 +78,23 @@ jobs:
             sleep 1
           done
           cat health.json; echo
-          python3 -c "import json; b = json.load(open('health.json')); assert b['ok'] is True and b['eval_hooks'] is True and b['poll'] is False, b"
+          python3 -c "import json; b = json.load(open('health.json')); assert b['ok'] is True and b['eval_hooks'] is True and b['poll'] is False and b['frontend'] is True and b['demo'] is False, b"
           code=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://localhost:8000/api/webhooks/tms/ndr -H "content-type: application/json" -d '{}')
-          echo "webhook without secret: $code"; test "$code" = "404"
-          docker exec ndr sh -c 'test ! -e /app/backend/.env && test "$(id -u)" != "0"'
+          # No WEBHOOK_SECRET: the webhook is not mounted, so its path falls under console auth
+          # (503 with no console credentials configured, 401 with them); never 2xx (B-08, C6.0.1).
+          echo "webhook without secret: $code"; case "$code" in 401|404|503) ;; *) exit 1;; esac
+          docker exec ndr sh -c 'test ! -e /app/backend/.env && test "$(id -u)" != "0" && test -f /app/frontend/out/index.html && ! command -v node'
+      - name: Static page behind Basic auth
+        run: |
+          code=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8000/console/)
+          echo "/console/ without credentials: $code"; test "$code" = "401"
+          curl -fsS -u ci:ci-only-password-123 "http://localhost:8000/console/?c=0b7e9d4c-2a1f-4c3e-9d8b-7a6f5e4d3c2b" -o console.html
+          grep -qi "<html" console.html
+          asset=$(grep -o '/_next/static/[^"]*\.js' console.html | head -n 1)
+          echo "asset: $asset"; test -n "$asset"
+          curl -fsS -u ci:ci-only-password-123 -o /dev/null "http://localhost:8000$asset"
+          code=$(curl -s -o /dev/null -w "%{http_code}" -u ci:ci-only-password-123 http://localhost:8000/api/console/nope)
+          echo "unknown /api path with credentials: $code"; test "$code" = "404"
       - name: Container logs
         if: always()
         run: docker logs ndr || true

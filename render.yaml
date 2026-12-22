@@ -1,8 +1,10 @@
 # Render Blueprint: one free Docker web service in Singapore (D2).
 # Secrets are listed by NAME only (sync: false): Render asks for their values in the
-# dashboard; they never live in this file. Our own TMS key and the host-polling switch
-# are deliberately absent: the eval hooks use the organisers' key, and host polling
-# stays off (D1(e)); see docs/DEPLOY.md. CONSOLE_USER / CONSOLE_PASSWORD protect the console
+# dashboard; they never live in this file. TMS_API_KEY is our own key for the demo tenant
+# only (D1(c), CONTRACTS C8); the eval hooks use the organisers' key. POLL_ENABLED is
+# deliberately absent: host polling stays off (D1(e)). ENABLE_DEMO is set in the dashboard
+# (false for B-07/R-08 live runs and from the freeze through the organisers' evaluation);
+# see docs/DEPLOY.md. CONSOLE_USER / CONSOLE_PASSWORD protect the console
 # (B-08; unset = the console answers 503, the eval hooks are unaffected). WEBHOOK_SECRET mounts
 # the TMS webhook (B-08 verifies it; leave it empty until B-15 registers the webhook).
 # One instance (the free plan's default): in-process locks need it.
@@ -32,6 +34,14 @@ services:
       - key: CONSOLE_PASSWORD
         sync: false
       - key: WEBHOOK_SECRET
+        sync: false
+      - key: TMS_API_KEY
+        sync: false
+      - key: ENABLE_DEMO
+        sync: false
+      - key: LLM_PROVIDER
+        sync: false
+      - key: GEMINI_API_KEY
         sync: false
       # Render's proxy is the only way in: trust its X-Forwarded-Proto (https) ...
       - key: FORWARDED_ALLOW_IPS
