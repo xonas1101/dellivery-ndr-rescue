@@ -248,58 +248,39 @@ Writes accept `Idempotency-Key`. 30 requests/min per key, with 429 + Retry-After
 
 ---
 
-## Since the handoff (updated Mon 21 Dec 2026, end of day 1)
+## Since the handoff (updated Tue 22 Dec 2026, end of day 2)
 This section is newer than everything above it. Where they disagree, trust this section.
 
 ### State
-- **Repo:** `main` is pushed and CI is green (jobs backend-tests, backend-tests-postgres, docker-image). Shared venv, usable from any worktree: `/c/Users/aarus/dellivery-ndr-rescue/.venv/Scripts/python`. Day-1 work (W1 + W2) is merged; see `docs/PLAN.md` status board for SHAs and review verdicts.
-- **Calendar:** 27 Dec 2026 is a Sunday; freeze 27 Dec 20:00 IST (D7). The agent's no-Sunday rule uses the real calendar.
-- **Sandbox key:** in `backend/.env` as `TMS_API_KEY` (never print it); `TMS_BASE_URL=https://d2fx6o52qv8n2b.cloudfront.net`. `GEMINI_API_KEY` still empty (D3).
-- **Real TMS behaviour:** `backend/tests/fixtures/tms/FINDINGS.md` (B-02 live probe). Key facts: Bearer auth; `?awb=` lookup; replay returns 200 + `idempotent-replay: true`; **the TMS accepts a second, different re-attempt**, so our guard is the only protection. AWB `DLVSA3C87753` is deliberately double-booked: never reuse it.
-- **Done on day 1 (all reviewed):**
-  - B-01 `docs/CONTRACTS.md` v1.1 (R-01 approved on re-check): eval hooks, D9 key storage, D10 deadline (5 s write attempt, 5 s read-back reserve, 20 s start, 8 s per-turn reads), outbox order, STOP-over-abuse.
-  - B-03 real TMS client + double-booking guard: per-shipment lock in `outbox.execute`, TMS pre-check, fail-closed shape checks, replay = success, read-back before reject, httpx logs at WARNING (R-02 + silent-failure scan).
-  - B-06a deploy skeleton: Dockerfile, `render.yaml`, `docs/DEPLOY.md`, Postgres + Docker CI jobs, `UTCDateTime`, OptOut keyed (tenant, AWB), `POLL_ENABLED` default off, webhook mounted only with `WEBHOOK_SECRET` (not set until B-08), startup schema check (R-02b).
-  - C-01 language + slots, C-02 PII masking/log filter/promise guard/STOP, C-03 rule-based NLU, C-04 templates in en/hi/hinglish/ta, plus R-03 fix rounds (complaint vs abuse, scoped negation, confirm with pending slot, STOP precision).
-- **Deploy (B-06b, partly done 21 Dec):** live at https://dellivery-ndr-rescue-r8vn.onrender.com (Render free, Blueprint synced from `render.yaml`, `autoDeployTrigger: checksPass` accepted); Neon free Postgres in AWS Singapore, direct (non-pooler) host, tables created on first start. `/health` → ok, eval_hooks true, poll false; webhook 404. DB password was shared in chat: rotate it in Neon and update `DATABASE_URL` in Render. Still to do: keep-warm monitor, cold-start measurement, walking skeleton once B-04 lands.
+- **Milestones:** M0 walking skeleton and **M1 "hooks live" both met on Tue 22**, about half a day ahead of `docs/PLAN.md` (v2.2). Freeze Sun 27 Dec 20:00 IST (D7).
+- **Repo:** `main` pushed, CI green (backend-tests, backend-tests-postgres, docker-image, frontend). Suite about 3420 tests. Shared venv: `/c/Users/aarus/dellivery-ndr-rescue/.venv/Scripts/python`.
+- **Deploy:** https://dellivery-ndr-rescue-r8vn.onrender.com (Render free + Neon free, UptimeRobot keep-warm on `/health`, about 0.2 s warm). `/health` reports `orchestrator: real`, `autostart: false`, `poll: false`, `llm: none`. Render env: `DATABASE_URL`, `PHONE_HMAC_SECRET`, `ENABLE_EVAL_HOOKS=true`, `TMS_BASE_URL`, `OPS_CONTACT` (a dedicated support Gmail the user created), `GEMINI_API_KEY`. `/health` shows no commit id.
+- **Local `backend/.env`:** `TMS_API_KEY`, `TMS_BASE_URL`, `GEMINI_API_KEY` (verified working, model `gemini-2.5-flash-lite` available) and `DATABASE_URL` pointing at **Neon (production)**. The user chose not to rotate the Neon password. Tests and eval always force a temp SQLite, but a local server with eval hooks or polling on would share production data and run a second retry job: keep those flags off locally.
+- **Built and merged today (all reviewed):**
+  - B-04 eval hooks + D10 deadline; C-06 eval harness; C-05a/C-05b orchestrator (re-attempt, STOP, abuse, no-promise, redirect, address, prepaid, RTO/not-ordered, `on_hand_back`); B-05 retry job; B-16 auto-start (flag off); I-01 integration gate.
+  - B-09 console API contract (CONTRACTS v2.x: C6 console, C7 SSE, C8 demo), with R-06 fixes; F-01 console scaffold (Next.js static export in `frontend/`); C-14 Hindi/Tamil review sheet `eval/template_review.md` (regenerate with `eval/export_templates.py`).
+  - Review rounds R-04 (two rounds plus re-checks) and R-06 drove fixes for: unclear dead ends, rate-limit exhaustion, slow lost writes, harness honesty, retry job booking a declined slot, refused returns being written, junk in address lines, STOP after a greeting, "No. 12" addresses.
+- **Quality:** gold 300/300 and adversarial set (`eval/adversarial.jsonl`, 207 cases) pass in hooks mode with chaos; 0 double bookings; 0 must-reject pincodes written. Occasional single misses under chaos are honest "not confirmed"/503 outcomes.
+- **Live smoke (B-07, `backend/scripts/live_smoke.py`):** 20/20 fresh sandbox NDRs passed through the deployed hooks, TMS state matched every reply, about 109 requests, hook p95 0.51 s. Gap: not every action in all 4 languages (6 more NDRs needed at a planned rerun Fri 25 or Sat 26).
 
-### Team (agreed with the user)
-- **Five project subagents** in `.claude/agents/`: project-planner, backend-engineer, conversation-agent-engineer, frontend-engineer, independent-reviewer.
-- **The main session is the lead.** It dispatches agents, routes requests and findings, resolves conflicts, re-runs tests itself, commits (in worktrees too) and merges worktree branches. Agents never commit, amend or push.
-- **Not experimental Agent Teams:** desktop (Agent SDK) sessions don't spawn teammates.
-- **Ownership:** file ownership is defined in each agent file. `docs/PLAN.md` belongs to the planner; `docs/CONTRACTS.md` belongs to the backend engineer.
-- **Parallel work** only with disjoint files and agreed interfaces.
-- **Worktrees** are for independent coding tasks that need neither `backend/.env` nor a browser check; everything else uses the main checkout, one implementer at a time.
-  - `.claude/settings.json` sets `worktree.baseRef: head`, so worktrees include local commits; whether subagent worktrees honour this is unverified until the first one.
-  - Worktrees live under `.claude/worktrees/`, which git ignores.
-  - `.env` is never copied into a worktree.
-- **Plugins:** superpowers, feature-dev, code-review, frontend-design, and PR Review Toolkit.
-  - PR Review Toolkit was installed mid-session; a new session should list its agents (silent-failure-hunter, pr-test-analyzer, code-simplifier and others).
-  - The planner and reviewer have no Skill tool, so review skills and plugin agents run from the lead.
-  - Use them where they add value, not on trivial changes.
-- **User preferences:**
-  - Wait for an explicit go-ahead before a new phase; a status update is not one.
-  - The lead pushes `main` after committing, without asking.
-  - Commits use xonas1101 <aarushsingh1305@gmail.com> (repo-local config) as sole author and committer: no co-author trailers and no tool or AI attribution in messages. Only the lead commits; verify with `git log -1 --format=fuller`.
-
-### Plan
-- `docs/PLAN.md` v2 (R-00 addressed) with the day-1 status board. Reviews: `docs/reviews/R-00.md`; gate verdicts in the plan.
+### Running at end of day 2 (wave W7, worktrees)
+- C-07 reminders + handoff tick (conversation agent).
+- B-10 console backend API per C6/C7, plus CONTRACTS notes (`address_unclear`, third re-ask hands off, line1 drops a trailing city).
+- F-02 console inbox/thread/trace with the real client and SSE (frontend agent).
+- Merge each after the lead re-runs suite + evals; then stop for the day (user's instruction).
 
 ### Next steps
-1. User: create Neon + Render accounts (`docs/DEPLOY.md`), send the service URL; lead runs the checks (B-06b).
-2. R-00b re-check of the plan's W3 cards, then **W3 needs the user's go-ahead**: B-04 (eval hooks + D10 deadline), C-05a (orchestrator), C-06 (eval harness). Briefs must include the B-04 "Day-1 notes" and C-05a consumer notes in PLAN.
-3. Open decisions: D3 (Gemini key), D5 (console auth, rec. Basic), D6 (voice, rec. cut), D8 (native-speaker review of hi/ta), D1(c) demo, D1(d) webhook.
-4. Live writes stay limited to the approvals below.
-   - **Approved:** live sandbox writes, one per action, only on fresh NDRs created with `POST /v1/sandbox/ndr`, never on seeded shipments, within 30 requests/min; plus one replayed Idempotency-Key and one deliberate second re-attempt (both done in B-02). Anything more needs a new yes.
+1. Merge W7 results; then C-08 (Gemini extraction fallback; set `LLM_PROVIDER=gemini` in Render after merge) and B-08 (auth middleware, CSRF, webhook secret path). Then R-05.
+2. User: console credentials `CONSOLE_USER`/`CONSOLE_PASSWORD` in Render (password at least 12 characters) before B-08 deploys; sandbox `TMS_API_KEY` in Render for the demo (Fri 25); `WEBHOOK_SECRET` before B-15 (Sat 26); Hindi review of `eval/template_review.md` by Fri 25 12:00 (Tamil by back-translation).
+3. Before turning `AUTOSTART_ENABLED` on in Render (with the webhook), ask the user.
+4. Live writes: D1(b) approved (about 20 fresh NDRs, about 150 requests over about 10 min, up to 4 runs Dec 23 to 27). Never seeded shipments, never `DLVSA3C87753`.
 
-### Decisions taken 21 Dec (user)
-- **R-00** reviewed plan v1: changes required, 17 findings (`docs/reviews/R-00.md`). The planner revises to v2.
-- **Autopilot for day 1:** the user approved running W1 + W2 (Phase 0 and the agent building blocks) without further go-aheads, then stop and report.
-- **D1(b)** live smoke runs: approved. **D1(e)** host polling: off by default behind `POLL_ENABLED`; the host doesn't need our `TMS_API_KEY` for the eval hooks. D1(c) demo and D1(d) webhook: still pending.
-- **D2** hosting: must be free. Lead's pick: Render free web service (Docker, one instance) + Neon free Postgres + an external keep-warm ping on `/health` every 5–10 min (Render free sleeps after ~15 min idle). Fallback: Oracle Cloud Always Free VM. The user creates the accounts and sets env vars.
-- **D4** settled: the lead commits and pushes (force pushes included) without asking.
-- **D7** confirmed: freeze 27 Dec 2026 20:00 IST.
-- **D9** option A: store the organisers' key on the conversation row; never returned or logged; uuid4 conversation ids.
-- **D10** (new): never reply before the write-back is finished or verified; each write gets a hard ~25 s deadline (attempt, retries, read-back); if still unconfirmed, an honest "not confirmed yet" reply + handoff, op resumable under the same key.
-- **Lead decisions (day 1):** STOP wins over abuse (opt-out write + one acknowledgement; abuse still blocks delivery-outcome writes); only the retry job resumes write-back ops; D10 numbers as in State.
-- Still open: D3 (Gemini key), D5 (console auth, rec. Basic auth), D6 (voice, rec. cut), D8 (native-speaker review).
+### Team and working rules
+- Five project subagents (planner, backend, conversation agent, frontend, independent reviewer); the main session is the lead and the only committer. Worktrees for coding tasks that need neither `.env` nor a browser; never `cd` into a worktree from the lead shell on Windows (use `git -C` and subshells).
+- `docs/PLAN.md` belongs to the planner, `docs/CONTRACTS.md` to the backend engineer, HANDOFF/README/docs to the lead.
+- **User preferences:** wait for an explicit go-ahead before a new phase; the lead pushes (force with lease included) without asking; commits by xonas1101 <aarushsingh1305@gmail.com> as sole author and committer, no co-author trailers and no tool or AI attribution.
+
+### Decisions (user)
+- D1(b) live smoke approved; D1(c) paced live demo using `TMS_API_KEY` on Render for the demo only; D1(d) register the webhook; D1(e) polling off.
+- D2 free hosting (Render + Neon + keep-warm). D3 Gemini key provided. D4 lead pushes without asking. D5 HTTP Basic console auth. D6 voice: build it as **browser voice** (Web Speech API, task F-06); Twilio dropped (trial needs a paid upgrade). D7 freeze 27 Dec 20:00 IST. D8 user reviews Hindi, Tamil by back-translation. D9 organiser key stored on the conversation row. D10 about 25 s write deadline with honest "not confirmed yet" replies.
+- Lead decisions (day 2): soft handoff after unclear turns; a write that never reached the TMS is retried only by the customer's own yes; maybe-sent writes are finished by the retry job even after STOP; returns need an explicit yes; demo scoped to demo-created shipments; auto-start defers when the TMS state is unknown.
