@@ -7,11 +7,12 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api import console
 from app.api import eval as eval_api
 from app.api import webhooks
 from app.config import Settings, get_settings
 from app.db import init_db, session_scope, verify_schema
-from app.errlog import describe
+from app.errlog import describe, new_error_id
 from app.models import utcnow
 from app.safety.pii import install_log_filter
 
@@ -36,6 +37,13 @@ def retry_active(cfg: Settings) -> bool:
     """The write-back retry job runs whenever something can create ops: the eval hooks, polling
     or auto-started conversations."""
     return bool(cfg.enable_eval_hooks or poll_active(cfg) or autostart_active(cfg))
+
+
+def tick_active(cfg: Settings) -> bool:
+    """The reminder / no-reply pass (C-07) runs whenever the scheduler runs, i.e. whenever
+    conversations can exist: the same switches as the retry job (eval hooks, polling, auto-start).
+    Not gated on POLL_ENABLED alone: eval and web conversations both need it."""
+    return retry_active(cfg)
 
 
 def make_autostarter(cfg: Settings, since: datetime):
@@ -109,6 +117,21 @@ def _make_autostart_job(cfg: Settings, started_at: datetime):
     return autostart_job
 
 
+def _make_tick_job(cfg: Settings):
+    def tick_job() -> None:
+        try:
+            from app.agent import orchestrator
+
+            with session_scope() as s:
+                changed = orchestrator.tick(s)  # commits per conversation, catches its own per-conversation errors
+            if changed:
+                log.info("tick: changed=%s", changed)
+        except Exception as e:  # noqa: BLE001
+            log.error("tick job failed error_id=%s %s", new_error_id(), describe(e))
+
+    return tick_job
+
+
 def register_jobs(scheduler: BackgroundScheduler, cfg: Settings, started_at: datetime | None = None) -> None:
     started_at = started_at or utcnow()  # auto-start skips NDRs attempted before this (B-16)
     if poll_active(cfg):
@@ -124,6 +147,11 @@ def register_jobs(scheduler: BackgroundScheduler, cfg: Settings, started_at: dat
     if retry_active(cfg):
         scheduler.add_job(
             _make_retry_job(cfg), "interval", seconds=cfg.retry_interval_s, id="retry", max_instances=1, coalesce=True,
+            replace_existing=True,
+        )
+    if tick_active(cfg):
+        scheduler.add_job(
+            _make_tick_job(cfg), "interval", seconds=cfg.tick_interval_s, id="tick", max_instances=1, coalesce=True,
             replace_existing=True,
         )
 
@@ -166,6 +194,9 @@ def create_app(cfg: Settings | None = None) -> FastAPI:
     )
     # Always mounted; a router dependency answers 404 unless ENABLE_EVAL_HOOKS (C4.2).
     app.include_router(eval_api.router)
+    # Console API and stream (C6, C7). Every route reads the user from request.state through
+    # app.api.auth.console_user, which is 401 until B-08's deny-by-default middleware sets it.
+    app.include_router(console.router)
     if cfg.webhook_secret:
         # Mounted only with a secret configured (R-00 F16); verification itself lands in B-08.
         app.include_router(webhooks.router)
@@ -174,7 +205,7 @@ def create_app(cfg: Settings | None = None) -> FastAPI:
     def health(request: Request):
         c: Settings = request.app.state.settings
         return {"ok": True, "eval_hooks": c.enable_eval_hooks, "llm": c.llm_provider, "poll": poll_active(c),
-                "autostart": autostart_active(c), "orchestrator": eval_api.orchestrator_kind()}
+                "autostart": autostart_active(c), "tick": tick_active(c), "orchestrator": eval_api.orchestrator_kind()}
 
     return app
 

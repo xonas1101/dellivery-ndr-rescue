@@ -61,6 +61,7 @@ class Settings(BaseSettings):
 
     # Agent
     reminder_after_min: float = 30.0
+    tick_interval_s: int = 60  # the reminder / no-reply pass (orchestrator.tick, C-07)
     timezone: str = "Asia/Kolkata"
     # Customer-facing support contact (abuse_close template). Set the real one via env.
     ops_contact: str = "Dellivery support"
@@ -73,6 +74,18 @@ class Settings(BaseSettings):
 
     # Console
     cors_origins: str = "*"
+    # Console API (B-10, CONTRACTS C6, C7)
+    console_lock_wait_s: float = 10.0  # takeover, hand-back, ops send: bounded conversation-lock wait
+    sla_first_contact_min: float = 30.0  # first contact due at Shipment.attempted_at + this (C6.3.1)
+    sla_resolve_min: float = 120.0  # resolve due at first_contact_at + this (C6.3.1)
+    rto_cost_inr: int = 175  # reverse-logistics cost per RTO, midpoint of the brief's 150-200 (C6.3.1)
+    message_cost_inr: float = 0.0  # per agent message (0 for web chat; the WhatsApp utility rate in production)
+    sse_poll_s: float = 0.5  # the stream tails new rows this often (C7.1)
+    sse_lookback_s: float = 60.0  # rows created this recently are re-read every poll (late commits, C7.1)
+    sse_heartbeat_s: float = 15.0  # ": ping" comment interval
+    # Extra origins accepted by the console CSRF Origin check (C6.1), comma-separated. Empty in
+    # production. Local dev only, for a proxy that rewrites Host (e.g. "http://localhost:3000").
+    csrf_trusted_origins: str = ""
 
 
 @lru_cache
