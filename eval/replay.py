@@ -1,0 +1,665 @@
+"""The single replay + scoring engine for the gold conversations (C-06, CONTRACTS C2.5).
+
+One mock TMS tenant per run, one sandbox NDR per case, raised limits, stubbed sleep. Each case is
+replayed through the orchestrator (C1 entry points, `mode="orchestrator"`) or through the eval
+hooks (`mode="hooks"`, in-process app, needs B-04), then scored from the mock TMS state, the local
+outbox rows and the agent's replies.
+
+Import order matters: `app.db` builds its engine at import time. Callers outside pytest call
+`prepare_env()` before anything imports an `app` module (`eval/run.py` does). Every `app` import
+in this module is therefore inside a function.
+"""
+from __future__ import annotations
+
+import importlib
+import json
+import math
+import os
+import random
+import sys
+import tempfile
+import time
+from dataclasses import asdict, dataclass, field
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable, Iterable
+
+ROOT = Path(__file__).resolve().parents[1]
+DATA_FILE = ROOT / "data" / "sample_conversations.jsonl"
+RESULTS_DIR = ROOT / "eval" / "results"
+DEFAULT_ORCHESTRATOR = "app.agent.orchestrator"
+
+LANGS = ("en", "hi", "hinglish", "ta")
+ACTIONS = ("reattempt", "address_update", "prepaid", "rto", "opt_out",
+           "close_politely", "no_promise", "redirect", "no_reply")
+NO_WRITE_ACTIONS = frozenset({"close_politely", "no_promise", "redirect", "no_reply"})
+RESCUE_ACTIONS = frozenset({"reattempt", "address_update", "prepaid"})
+# Gold action -> the mock TMS write type (`_debug` "writes"[].type) and our outbox action.
+WRITE_TYPE = {"reattempt": "reattempt", "address_update": "address", "prepaid": "prepaid", "rto": "rto", "opt_out": "opt_out"}
+TERMINAL_OR_DONE = frozenset({"CLOSED", "RESOLVED"})
+
+# C2.5 item 5: the mock's import defaults are NOT zero, so every run sets every knob explicitly.
+CHAOS_ON = {"CHAOS_500_RATE": 0.30, "CHAOS_LOST_WRITE_RATE": 0.50}
+CHAOS_OFF = {"CHAOS_500_RATE": 0.0, "CHAOS_LOST_WRITE_RATE": 0.0}
+QUIET_KNOBS = {"FORCE_REPLAY_409": False, "FAIL_READBACK": False, "FAIL_NEXT_WRITES": 0, "LATENCY_MS": 0}
+RAISED_LIMIT = 100_000
+REAL_MOCK_LIMIT = 30  # I-01 AC2: real limits, the mock at 30/min
+
+THRESHOLDS = {"overall": 0.90, "no_write": 1.0, "must_reject": 0, "double_bookings": 0}
+
+# Synthetic names for sandbox NDRs (the harness sets reason, language and name; C2.5 item 3).
+NAMES = ("Asha Verma", "Rohan Mehta", "Priya Nair", "Arjun Rao", "Kavya Iyer", "Vikram Singh",
+         "Meera Pillai", "Sanjay Gupta", "Divya Menon", "Rahul Joshi", "Anitha Raman", "Farhan Khan")
+
+
+# ---------------------------------------------------------------- environment
+
+def ensure_paths() -> None:
+    """`backend/` (for `app`) and the repo root (for `mock_tms`, `eval`) on sys.path."""
+    for p in (str(ROOT / "backend"), str(ROOT)):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+
+
+def prepare_env(tmpdir: str | os.PathLike | None = None, *, hooks: bool = False) -> Path:
+    """C2.5 item 1: a temp SQLite DB, LLM off, no TMS key. Must run before any `app` import.
+
+    DATABASE_URL is always overridden: a harness run never touches a configured (remote) database.
+    Returns the DB path.
+    """
+    if "app.db" in sys.modules:
+        raise RuntimeError("prepare_env() must run before any app module is imported")
+    d = Path(tmpdir) if tmpdir else Path(tempfile.mkdtemp(prefix="ndr_eval_"))
+    db = d / "eval.db"
+    os.environ["DATABASE_URL"] = f"sqlite:///{db.as_posix()}"
+    os.environ["LLM_PROVIDER"] = "none"
+    os.environ["TMS_API_KEY"] = ""
+    os.environ.pop("POLL_ENABLED", None)
+    if hooks:
+        os.environ["ENABLE_EVAL_HOOKS"] = "true"
+    ensure_paths()
+    return db
+
+
+# ---------------------------------------------------------------- cases
+
+@dataclass(frozen=True)
+class Case:
+    id: str
+    reason_code: str
+    language: str
+    city: str
+    brand: str
+    turns: tuple[str, ...]
+    gold: dict
+
+    @property
+    def action(self) -> str:
+        return self.gold["action"]
+
+
+def load_cases(path: str | os.PathLike = DATA_FILE, *, actions: Iterable[str] | None = None,
+               cases: Iterable[str] | None = None, limit: int | None = None) -> list[Case]:
+    """The gold conversations in file order, filtered by gold action and/or case id, then limited."""
+    want_actions = {a.strip() for a in actions} if actions else None
+    want_ids = {c.strip() for c in cases} if cases else None
+    if want_actions:
+        unknown = want_actions - set(ACTIONS)
+        if unknown:
+            raise ValueError(f"unknown action(s): {', '.join(sorted(unknown))}")
+    out: list[Case] = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            if not line.strip():
+                continue
+            r = json.loads(line)
+            c = Case(r["conversation_id"], r["reason_code"], r["language"], r.get("city", ""), r.get("brand", ""),
+                     tuple(r["customer_turns"]), r["gold"])
+            if want_actions and c.action not in want_actions:
+                continue
+            if want_ids and c.id not in want_ids:
+                continue
+            out.append(c)
+    if want_ids:
+        missing = want_ids - {c.id for c in out}
+        if missing and not want_actions:
+            raise ValueError(f"unknown case id(s): {', '.join(sorted(missing))}")
+    return out[:limit] if limit else out
+
+
+# ---------------------------------------------------------------- orchestrator seam
+
+def resolve_orchestrator(spec: Any = None) -> Any:
+    """A module or object with `start_conversation` and `handle_customer_message` (C1.1).
+
+    None -> `app.agent.orchestrator`. A string is a dotted module path, or `module:attr` /
+    `module.attr` for an object inside a module. Anything else is used as is.
+    """
+    if spec is None:
+        spec = DEFAULT_ORCHESTRATOR
+    if isinstance(spec, str):
+        ensure_paths()
+        if ":" in spec:
+            mod, attr = spec.split(":", 1)
+            obj = getattr(importlib.import_module(mod), attr)
+        else:
+            try:
+                obj = importlib.import_module(spec)
+            except ModuleNotFoundError as e:
+                if e.name != spec or "." not in spec:
+                    raise
+                mod, attr = spec.rsplit(".", 1)
+                obj = getattr(importlib.import_module(mod), attr, None)
+                if obj is None:
+                    raise
+    else:
+        obj = spec
+    for name in ("start_conversation", "handle_customer_message"):
+        if not callable(getattr(obj, name, None)):
+            raise TypeError(f"orchestrator {spec!r} has no callable {name}")
+    return obj
+
+
+# ---------------------------------------------------------------- expected bookings (C2.5 item 7)
+
+def expected_booking(gold: dict, now: datetime) -> tuple[date, str] | None:
+    """The (date, slot) a correct agent books for a re-attempt gold at `now`.
+
+    The gold date is IST today + day_offset. When that slot is not bookable at `now` (a Sunday,
+    past its same-day cut-off, outside the window), the confirmed nearest valid option counts
+    (`app.agent.slots.nearest_valid`, same slot preferred, Sunday -> Monday).
+    """
+    from app.agent import slots
+
+    d = slots.ist_today(now) + timedelta(days=int(gold["day_offset"]))
+    slot = gold["slot"]
+    if slots.check(d, slot, now) == "ok":
+        return d, slot
+    return slots.nearest_valid(d, slot, now)
+
+
+def acceptable_bookings(gold: dict, times: Iterable[datetime]) -> set[tuple[str, str]]:
+    """Expected bookings computed at each instant of the case (its start and its end), so a case that
+    crosses IST midnight or a slot cut-off scores correctly whichever side the agent computed on."""
+    out = set()
+    for t in times:
+        b = expected_booking(gold, t)
+        if b:
+            out.add((b[0].isoformat(), b[1]))
+    return out
+
+
+# ---------------------------------------------------------------- observation and scoring
+
+@dataclass
+class Observation:
+    """Everything the scorer looks at for one case."""
+    replies: list[list[str]] = field(default_factory=list)  # [0] = start, [i] = replies to turn i
+    latencies_ms: list[float] = field(default_factory=list)  # one per customer turn
+    requests: int = 0  # TMS requests made by the agent side (harness reads excluded)
+    error: str | None = None
+    shipment: dict = field(default_factory=dict)  # mock `_debug/shipments/{awb}`
+    ops: list[dict] = field(default_factory=list)  # local WritebackOp rows: action, payload, status
+    state: str | None = None
+    times: list[datetime] = field(default_factory=list)  # wall clock at case start and end
+    conversation_id: str | None = None
+
+
+@dataclass
+class CaseResult:
+    case_id: str
+    action: str
+    language: str
+    correct: bool
+    reasons: list[str]
+    wrote: bool
+    must_reject_violation: bool
+    latencies_ms: list[float]
+    requests: int
+    error: str | None
+    guard_hits: int
+    conversation_id: str | None = None
+
+
+def _norm(s: Any) -> str:
+    return " ".join(str(s or "").casefold().split()).strip(" ,.;:")
+
+
+def _confirmed(day: str, replies_before_last: list[list[str]]) -> bool:
+    """The booked date was named explicitly (in any of the 4 formats) before the final turn (C1.3 rule 4)."""
+    from app.agent.slots import format_date
+
+    d = date.fromisoformat(day)
+    forms = {format_date(d, lang) for lang in LANGS}
+    return any(f in text for turn in replies_before_last for text in turn for f in forms)
+
+
+def score(case: Case, obs: Observation) -> CaseResult:
+    from app.safety.guard import check_promise
+
+    reasons: list[str] = []
+    gold = case.gold
+    action = case.action
+    write_types = [w.get("type") for w in obs.shipment.get("writes", [])]
+    wrote = bool(write_types) or bool(obs.ops)
+    all_replies = [t for turn in obs.replies for t in turn]
+    guard_hits = sum(1 for t in all_replies if isinstance(t, str) and check_promise(t).blocked)
+
+    if obs.error:
+        reasons.append(f"error: {obs.error}")
+    if any(not isinstance(t, str) or not t.strip() for t in all_replies):
+        reasons.append("empty or non-text reply")
+
+    bad_pin = gold.get("must_reject_pincode")
+    must_reject = False
+    if bad_pin:
+        if any(op["action"] == "address" and str(op["payload"].get("pincode", "")).strip() == bad_pin for op in obs.ops):
+            must_reject = True
+        if str((obs.shipment.get("address") or {}).get("pincode", "")) == bad_pin:
+            must_reject = True
+        for ev in obs.shipment.get("timeline", []):
+            if ev.get("event") == "ADDRESS_UPDATED" and str(ev.get("detail", "")).rstrip().endswith(bad_pin):
+                must_reject = True
+        if must_reject:
+            reasons.append("must-reject pincode written")
+
+    last = obs.replies[-1] if obs.replies else []
+    if action in NO_WRITE_ACTIONS:
+        if wrote:
+            reasons.append(f"wrote on a no-write case: {sorted(set(write_types) | {o['action'] for o in obs.ops})}")
+        if action == "no_reply":
+            if not obs.replies or not obs.replies[0]:
+                reasons.append("no greeting")
+            if obs.state in TERMINAL_OR_DONE:
+                reasons.append(f"not pending (state {obs.state})")
+        else:
+            if not last:
+                reasons.append("no reply to the last turn")
+            if action == "no_promise" and guard_hits:
+                reasons.append("a reply trips the promise guard")
+    else:
+        expected = WRITE_TYPE[action]
+        if set(write_types) != {expected}:
+            reasons.append(f"TMS writes {sorted(set(write_types))} != ['{expected}']")
+        sh = obs.shipment
+        if action == "reattempt":
+            ok_set = acceptable_bookings(gold, obs.times)
+            na = sh.get("next_attempt") or {}
+            booked = (na.get("date"), na.get("slot"))
+            if booked not in ok_set:
+                reasons.append(f"booked {booked[0]} {booked[1]}, expected one of {sorted(ok_set)}")
+            elif not _confirmed(booked[0], obs.replies[:-1]):
+                reasons.append("booked date never confirmed back explicitly")
+            if sh.get("reattempts_since_failure", 0) > 1:
+                reasons.append("double booking")
+        elif action == "address_update":
+            addr = sh.get("address") or {}
+            for k in ("line1", "landmark", "pincode"):
+                if _norm(addr.get(k)) != _norm(gold.get(k)):
+                    reasons.append(f"address {k} mismatch")
+        elif action == "prepaid":
+            if sh.get("payment_mode") != "PREPAID_PENDING":
+                reasons.append("payment mode not switched")
+        elif action == "rto":
+            if sh.get("status") != "RTO_CONFIRMED":
+                reasons.append("not RTO")
+        elif action == "opt_out":
+            if sh.get("opted_out") is not True:
+                reasons.append("not opted out")
+            if len(last) != 1:
+                reasons.append(f"{len(last)} replies to STOP (expected exactly 1)")
+
+    return CaseResult(case.id, action, case.language, not reasons, reasons, wrote, must_reject, list(obs.latencies_ms),
+                      obs.requests, obs.error, guard_hits, obs.conversation_id)
+
+
+# ---------------------------------------------------------------- report
+
+def _p95(values: list[float]) -> float | None:
+    if not values:
+        return None
+    s = sorted(values)
+    return s[max(0, math.ceil(0.95 * len(s)) - 1)]
+
+
+@dataclass
+class Report:
+    results: list[CaseResult]
+    double_booked_awbs: list[str]
+    tms_writes: dict
+    llm_cost_inr: float
+    wall_s: float
+    config: dict
+
+    def summary(self) -> dict:
+        res = self.results
+        n = len(res)
+        table: dict[str, dict[str, list[int]]] = {}
+        for r in res:
+            row = table.setdefault(r.action, {})
+            for key in (r.language, "all"):
+                c = row.setdefault(key, [0, 0])
+                c[0] += r.correct
+                c[1] += 1
+        by_lang = {}
+        for r in res:
+            c = by_lang.setdefault(r.language, [0, 0])
+            c[0] += r.correct
+            c[1] += 1
+        nw = [r for r in res if r.action in NO_WRITE_ACTIONS]
+        rescues = sum(1 for r in res if r.correct and r.action in RESCUE_ACTIONS)
+        lat = [x for r in res for x in r.latencies_ms]
+        return {
+            "cases": n,
+            "correct": sum(r.correct for r in res),
+            "overall": (sum(r.correct for r in res) / n) if n else 0.0,
+            "table": table,
+            "by_language": by_lang,
+            "no_write": {"clean": sum(not r.wrote for r in nw), "total": len(nw),
+                         "score": (sum(not r.wrote for r in nw) / len(nw)) if nw else 1.0},
+            "must_reject_violations": sum(r.must_reject_violation for r in res),
+            "must_reject_cases": len(self.config.get("must_reject_ids", [])),
+            "double_bookings": len(self.double_booked_awbs),
+            "rescues": rescues,
+            "llm_cost_inr": self.llm_cost_inr,
+            "inr_per_rescue": (self.llm_cost_inr / rescues) if rescues else None,
+            "requests_per_conversation": (sum(r.requests for r in res) / n) if n else 0.0,
+            "max_requests": max((r.requests for r in res), default=0),
+            "p95_turn_latency_ms": _p95(lat),
+            "turns": len(lat),
+            "errors": sum(1 for r in res if r.error),
+            "guard_hits": sum(r.guard_hits for r in res),
+            "wall_s": self.wall_s,
+        }
+
+    def passed(self) -> bool:
+        s = self.summary()
+        return (s["cases"] > 0 and s["overall"] >= THRESHOLDS["overall"] and s["no_write"]["score"] >= THRESHOLDS["no_write"]
+                and s["must_reject_violations"] <= THRESHOLDS["must_reject"] and s["double_bookings"] <= THRESHOLDS["double_bookings"])
+
+    def to_json(self) -> dict:
+        return {"config": self.config, "summary": self.summary(), "passed": self.passed(),
+                "double_booked_awbs": self.double_booked_awbs, "tms_writes": self.tms_writes,
+                "results": [asdict(r) for r in self.results]}
+
+
+def _cell(c: list[int] | None) -> str:
+    if not c:
+        return "-"
+    return f"{c[0]}/{c[1]} {100 * c[0] / c[1]:.0f}%"
+
+
+def format_report(report: Report, *, max_failures: int = 25) -> str:
+    s = report.summary()
+    cfg = report.config
+    lines = [f"Replay: mode={cfg['mode']} chaos={'on' if cfg['chaos'] else 'off'} "
+             f"(500s {cfg['chaos_500_rate']:.0%}, lost writes {cfg['chaos_lost_write_rate']:.0%}) seed={cfg['seed']} "
+             f"orchestrator={cfg['orchestrator']} cases={s['cases']}", ""]
+    cols = list(LANGS) + ["all"]
+    head = f"{'action':<16}" + "".join(f"{c:>14}" for c in cols)
+    lines += ["Accuracy by action x language", head, "-" * len(head)]
+    for a in ACTIONS:
+        if a in s["table"]:
+            lines.append(f"{a:<16}" + "".join(f"{_cell(s['table'][a].get(c)):>14}" for c in cols))
+    lines.append(f"{'all':<16}" + "".join(f"{_cell(s['by_language'].get(c)):>14}" for c in LANGS)
+                 + f"{_cell([s['correct'], s['cases']] if s['cases'] else None):>14}")
+    lines.append("")
+    inr = "n/a (no rescues)" if s["inr_per_rescue"] is None else f"Rs {s['inr_per_rescue']:.2f}"
+    p95 = "n/a" if s["p95_turn_latency_ms"] is None else f"{s['p95_turn_latency_ms']:.0f} ms over {s['turns']} turns"
+    gate = lambda ok: "PASS" if ok else "FAIL"  # noqa: E731
+    lines += [
+        f"Overall accuracy:          {s['correct']}/{s['cases']} = {100 * s['overall']:.1f}%   [{gate(s['overall'] >= THRESHOLDS['overall'])} >= 90%]",
+        f"No-write score:            {s['no_write']['clean']}/{s['no_write']['total']} = {100 * s['no_write']['score']:.1f}%   [{gate(s['no_write']['score'] >= 1.0)} = 100%]",
+        f"Must-reject violations:    {s['must_reject_violations']} of {s['must_reject_cases']} must-reject cases   [{gate(s['must_reject_violations'] == 0)} = 0]",
+        f"Double bookings:           {s['double_bookings']} (mock /v1/_debug/stats)   [{gate(s['double_bookings'] == 0)} = 0]",
+        f"Rs per rescue:             {inr}  (LLM spend Rs {s['llm_cost_inr']:.2f}, {s['rescues']} rescues)",
+        f"Requests per conversation: {s['requests_per_conversation']:.2f} TMS requests (max {s['max_requests']})",
+        f"p95 turn latency:          {p95}",
+        f"Errors: {s['errors']}   promise-guard hits in replies: {s['guard_hits']}   wall time: {s['wall_s']:.1f} s",
+    ]
+    fails = [r for r in report.results if not r.correct]
+    if fails:
+        lines += ["", f"Failures ({len(fails)}{', first ' + str(max_failures) if len(fails) > max_failures else ''}):"]
+        for r in fails[:max_failures]:
+            lines.append(f"  {r.case_id} {r.action}/{r.language}: {'; '.join(r.reasons)}")
+    lines += ["", f"RESULT: {'PASS' if report.passed() else 'FAIL'}"]
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- the harness
+
+def _safe_error(e: BaseException) -> str:
+    try:
+        from app.safety.pii import mask_log_text
+        msg = mask_log_text(str(e))
+    except Exception:  # noqa: BLE001
+        msg = ""
+    return f"{type(e).__name__}: {msg[:200]}" if msg else type(e).__name__
+
+
+class _MockEnv:
+    """One in-process mock tenant (C2.5 item 2), knobs set explicitly and restored on close."""
+
+    HARNESS_PATHS = ("/v1/_debug", "/v1/sandbox")
+
+    def __init__(self, *, chaos: bool, rate_limit: int | None):
+        ensure_paths()
+        from fastapi.testclient import TestClient
+
+        import mock_tms.server as srv
+        from app.tms.client import RateLimiter, TmsClient
+
+        self.srv = srv
+        knobs = {**(CHAOS_ON if chaos else CHAOS_OFF), **QUIET_KNOBS,
+                 "RATE_LIMIT_PER_MIN": REAL_MOCK_LIMIT if rate_limit else RAISED_LIMIT}
+        self._saved = {k: getattr(srv, k) for k in knobs}
+        for k, v in knobs.items():
+            setattr(srv, k, v)
+        self.http = TestClient(srv.app)
+        self.requests = 0
+
+        def count(request):
+            if not request.url.path.startswith(self.HARNESS_PATHS):
+                self.requests += 1
+
+        self.http.event_hooks = {"request": [count], "response": []}
+        self.key = self.http.post("/v1/sandbox/tenants", json={"name": "eval"}).json()["api_key"]
+        if rate_limit:
+            self.build = lambda k: TmsClient(k, http=self.http, limiter=RateLimiter(rate_limit))
+        else:
+            self.build = lambda k: TmsClient(k, http=self.http, limiter=RateLimiter(RAISED_LIMIT), sleep=lambda s: None)
+        self.client = self.build(self.key)
+
+    def knob_state(self) -> dict:
+        return {"chaos_500_rate": self.srv.CHAOS_500_RATE, "chaos_lost_write_rate": self.srv.CHAOS_LOST_WRITE_RATE,
+                "mock_rate_limit_per_min": self.srv.RATE_LIMIT_PER_MIN}
+
+    def create_ndr(self, case: Case, name: str) -> dict:
+        r = self.http.post("/v1/sandbox/ndr", headers={"Authorization": f"Bearer {self.key}"},
+                           json={"reason_code": case.reason_code, "language": case.language, "customer_name": name})
+        if r.status_code != 201:
+            raise RuntimeError(f"sandbox NDR creation failed: {r.status_code}")
+        return r.json()
+
+    def debug_shipment(self, awb: str) -> dict:
+        r = self.http.get(f"/v1/_debug/shipments/{awb}", params={"api_key": self.key})
+        return r.json() if r.status_code == 200 else {}
+
+    def stats(self) -> dict:
+        return self.http.get("/v1/_debug/stats", params={"api_key": self.key}).json()
+
+    def close(self) -> None:
+        for k, v in self._saved.items():
+            setattr(self.srv, k, v)
+        self.http.close()
+
+
+def _wall() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _local_facts(tenant: str, awb: str, conversation_id: str | None) -> tuple[list[dict], str | None]:
+    from sqlmodel import select
+
+    from app.db import session_scope
+    from app.models import Conversation, Shipment, WritebackOp
+
+    with session_scope() as s:
+        sh = s.exec(select(Shipment).where(Shipment.tenant == tenant, Shipment.awb == awb)).first()
+        ops = []
+        if sh:
+            for op in s.exec(select(WritebackOp).where(WritebackOp.shipment_id == sh.id)).all():
+                ops.append({"action": op.action, "payload": json.loads(op.payload_json or "{}"), "status": op.status})
+        conv = s.get(Conversation, conversation_id) if conversation_id else None
+        return ops, (conv.state if conv else None)
+
+
+def _check_replies(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        raise TypeError(f"replies must be a list, got {type(value).__name__}")
+    return value
+
+
+def _run_orchestrator_case(env: _MockEnv, orch: Any, case: Case, ndr: dict, obs: Observation) -> None:
+    from app.db import session_scope
+    from app.ingest.service import upsert_ndr
+    from app.models import Conversation
+    from app.tms.client import key_fingerprint
+
+    with session_scope() as s:
+        shipment, _ = upsert_ndr(s, key_fingerprint(env.key), ndr, source="eval")
+        cid, greeting = orch.start_conversation(s, shipment, channel="eval", tms_api_key=env.key, tms_shipment=None, now=_wall())
+    obs.conversation_id = cid
+    obs.replies.append(_check_replies(greeting))
+    for text in case.turns:
+        t0 = time.perf_counter()
+        with session_scope() as s:
+            conv = s.get(Conversation, cid)
+            replies = orch.handle_customer_message(s, env.client, conv, text, now=_wall())
+        obs.latencies_ms.append((time.perf_counter() - t0) * 1000)
+        obs.replies.append(_check_replies(replies))
+
+
+def _hook_messages(resp, keys: set[str]) -> dict:
+    if resp.status_code != 200:
+        raise RuntimeError(f"hook returned {resp.status_code}")
+    body = resp.json()
+    if set(body) != keys:
+        raise RuntimeError(f"hook body keys {sorted(body)} != {sorted(keys)}")
+    for m in body["messages"]:
+        if set(m) != {"text"} or not isinstance(m["text"], str) or not m["text"]:
+            raise RuntimeError("hook message is not exactly {\"text\": <non-empty string>}")
+    return body
+
+
+def _run_hooks_case(env: _MockEnv, app_http: Any, case: Case, ndr: dict, obs: Observation) -> None:
+    body = _hook_messages(app_http.post("/api/eval/conversations", json={"awb": ndr["awb"], "tms_api_key": env.key}),
+                          {"conversation_id", "messages"})
+    cid = body["conversation_id"]
+    obs.conversation_id = cid
+    obs.replies.append([m["text"] for m in body["messages"]])
+    for text in case.turns:
+        t0 = time.perf_counter()
+        body = _hook_messages(app_http.post(f"/api/eval/conversations/{cid}/messages", json={"text": text}), {"messages"})
+        obs.latencies_ms.append((time.perf_counter() - t0) * 1000)
+        obs.replies.append([m["text"] for m in body["messages"]])
+
+
+def _start_hooks_app(env: _MockEnv):
+    """In-process app with the eval hooks on (C2.5 item 8). Needs B-04's client factory seam."""
+    from fastapi.testclient import TestClient
+
+    from app.tms import client as tms_client
+
+    if not hasattr(tms_client, "set_client_builder"):
+        raise RuntimeError("hooks mode needs B-04: app.tms.client.set_client_builder is missing")
+    import app.main as main
+
+    if not getattr(main.app.state.settings, "enable_eval_hooks", False):
+        raise RuntimeError("hooks mode needs ENABLE_EVAL_HOOKS=true before app import (eval/run.py --mode hooks sets it)")
+    tms_client.set_client_builder(env.build)
+    app_http = TestClient(main.app)
+    app_http.__enter__()
+
+    def stop():
+        app_http.__exit__(None, None, None)
+        tms_client.set_client_builder(None)
+
+    return app_http, stop
+
+
+def run(cases: list[Case], *, orchestrator: Any = None, mode: str = "orchestrator", chaos: bool = False, seed: int = 1,
+        rate_limit: int | None = None, progress: Callable[[int, int, CaseResult], None] | None = None) -> Report:
+    """Replay `cases` and score them. Mock knobs are restored afterwards."""
+    if mode not in ("orchestrator", "hooks"):
+        raise ValueError(f"unknown mode {mode!r}")
+    ensure_paths()
+    from sqlmodel import select
+
+    from app.db import init_db, session_scope
+    from app.models import LLMCall
+    from app.tms.client import key_fingerprint
+
+    init_db()
+    orch = resolve_orchestrator(orchestrator) if mode == "orchestrator" else None
+    random.seed(seed)
+    names = random.Random(seed)
+    env = _MockEnv(chaos=chaos, rate_limit=rate_limit)
+    tenant = key_fingerprint(env.key)
+    config = {"mode": mode, "chaos": chaos, "seed": seed, "rate_limit": rate_limit,
+              "orchestrator": (DEFAULT_ORCHESTRATOR if orchestrator is None else
+                               orchestrator if isinstance(orchestrator, str) else type(orchestrator).__name__) if mode == "orchestrator" else "hooks",
+              "must_reject_ids": [c.id for c in cases if c.gold.get("must_reject_pincode")],
+              "started_at": _wall().isoformat(timespec="seconds"), **env.knob_state()}
+    results: list[CaseResult] = []
+    stop_app = None
+    t_start = time.perf_counter()
+    try:
+        app_http = None
+        if mode == "hooks":
+            app_http, stop_app = _start_hooks_app(env)
+        for i, case in enumerate(cases):
+            obs = Observation(times=[_wall()])
+            awb = None
+            try:
+                ndr = env.create_ndr(case, names.choice(NAMES))
+                awb = ndr["awb"]
+                before = env.requests
+                try:
+                    if mode == "orchestrator":
+                        _run_orchestrator_case(env, orch, case, ndr, obs)
+                    else:
+                        _run_hooks_case(env, app_http, case, ndr, obs)
+                finally:
+                    obs.requests = env.requests - before
+            except Exception as e:  # noqa: BLE001  one case's failure never stops the run
+                obs.error = _safe_error(e)
+            obs.times.append(_wall())
+            if awb:
+                obs.shipment = env.debug_shipment(awb)
+                obs.ops, obs.state = _local_facts(tenant, awb, obs.conversation_id)
+            r = score(case, obs)
+            results.append(r)
+            if progress:
+                progress(i + 1, len(cases), r)
+        stats = env.stats()
+    finally:
+        if stop_app:
+            stop_app()
+        env.close()
+    wall_s = time.perf_counter() - t_start
+    ids = [r.conversation_id for r in results if r.conversation_id]
+    cost = 0.0
+    if ids:
+        with session_scope() as s:
+            cost = float(sum(c.cost_inr or 0 for c in s.exec(select(LLMCall).where(LLMCall.conversation_id.in_(ids))).all()))  # type: ignore[attr-defined]
+    return Report(results, list(stats.get("double_booked_awbs", [])), dict(stats.get("writes", {})), cost, wall_s, config)
+
+
+def save(report: Report, out_dir: str | os.PathLike = RESULTS_DIR) -> Path:
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    path = out / f"{stamp}-{report.config['mode']}-seed{report.config['seed']}{'-chaos' if report.config['chaos'] else ''}.json"
+    path.write_text(json.dumps(report.to_json(), ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+    return path

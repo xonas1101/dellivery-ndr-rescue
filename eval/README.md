@@ -1,0 +1,96 @@
+# Eval harness (C-06)
+
+Replays the 300 gold conversations in `data/sample_conversations.jsonl` against the in-process mock TMS
+and scores the outcomes. `eval/replay.py` is the only replay and scoring engine. `eval/run.py` is its CLI.
+The tests (`backend/tests/test_eval_harness.py`) and later tasks (C-05a/b, I-01, C-12) all go through it.
+
+```bash
+ROOT=/c/Users/aarus/dellivery-ndr-rescue      # or your worktree
+PY=$ROOT/.venv/Scripts/python
+cd "$ROOT" && PYTHONIOENCODING=utf-8 $PY eval/run.py --mode orchestrator --chaos --seed 1
+```
+
+No `backend/.env`, no network. `run.py` points `DATABASE_URL` at a fresh temp SQLite file, sets
+`LLM_PROVIDER=none` and `TMS_API_KEY=`, and leaves `POLL_ENABLED` unset, all **before** any `app`
+import (CONTRACTS C2.5 item 1). Any `DATABASE_URL` already in the environment is ignored, so a run
+can never touch Neon.
+
+## Options
+
+| Option | Meaning |
+|---|---|
+| `--mode orchestrator` (default) | Calls the C1 entry points in-process: `upsert_ndr` → `start_conversation(..., channel="eval", tms_shipment=None, now=wall clock)` → `handle_customer_message` per turn, each turn in its own `session_scope()` with the conversation reloaded by id. |
+| `--mode hooks` | Calls the C4 routes on `app.main.app` through `TestClient`, with `ENABLE_EVAL_HOOKS=true`. It checks each response for exactly the contract keys. It needs B-04's `app.tms.client.set_client_builder` and exits 2 with a clear message until that lands. I-01 exercises this mode. |
+| `--orchestrator <dotted path>` | A module or object with `start_conversation` and `handle_customer_message`. Default `app.agent.orchestrator` (C-05a). Accepts `pkg.module`, `pkg.module.attr` or `pkg.module:attr`, e.g. `eval.doubles.oracle`. |
+| `--chaos` | Mock at 30% pre-execution 500s and 50% lost writes. Without it, **both are set to 0 explicitly** (the mock's import defaults are 10% and 20%). The other knobs (`FORCE_REPLAY_409`, `FAIL_READBACK`, `FAIL_NEXT_WRITES`, `LATENCY_MS`) are always reset. Everything is restored when the run ends. |
+| `--seed N` | Seeds `random` (mock chaos, client backoff) and the synthetic customer names. |
+| `--actions a,b` / `--cases id,id` / `--limit N` | Filter by gold action, by case id, then keep the first N. |
+| `--rate-limit N` | "Real limits": our limiter at N/min with real sleeps, the mock at 30/min (I-01 AC2). Default: both raised to 100,000 and sleeps stubbed. |
+| `--ci` | Also prints a one-line JSON summary as the last line. |
+| `--out DIR` / `--no-save` | Where the JSON results go (default `eval/results/`, gitignored). |
+| `--progress`, `--verbose` | One line per case. Show the client's retry warnings (hidden by default; chaos makes many). |
+
+Exit codes: **0** when every threshold passes, **1** when one fails, **2** for a usage error (unknown action or case,
+an orchestrator that can't be loaded, hooks mode before B-04).
+
+## Seam (C2.5)
+
+- One mock tenant per run (`POST /v1/sandbox/tenants`).
+- One sandbox NDR per case (`POST /v1/sandbox/ndr` with the case's reason code and language, plus a synthetic name).
+  Like the real TMS, every NDR is a clone of seed #1, so the phone and address are shared.
+- Our client: `TmsClient(key, http=<mock TestClient>, limiter=RateLimiter(100000), sleep=no-op)`.
+- **TMS requests** are counted by an httpx request hook on the shared mock client. Harness calls
+  (`/v1/sandbox/*`, `/v1/_debug/*`) are excluded, so the count is what the agent side spent, retries included.
+- **Clock:** the mock validates dates against its own wall clock, so orchestrator mode passes `now` = the wall clock
+  at every call. Expected dates are computed per case at its start **and** its end, and either counts. That way a
+  case that crosses IST midnight or a slot cut-off still scores correctly.
+
+## Scoring, per case
+
+Sources: the mock's `GET /v1/_debug/shipments/{awb}` (writes, `next_attempt`, address, payment mode, status,
+`opted_out`, timeline, `reattempts_since_failure`), the local `WritebackOp` rows of that shipment, the
+conversation `state`, and the replies.
+
+| Gold action | Correct when |
+|---|---|
+| `reattempt` | The TMS writes are exactly `{reattempt}`. `next_attempt` equals the expected booking. The booked date was confirmed back (`format_date`, in any of the 4 languages) in a reply **before** the last customer turn. No double booking. The expected booking is IST today + `day_offset` with the gold slot. If that is not bookable (a Sunday, past its cut-off, outside the window), the expected booking is `app.agent.slots.nearest_valid` (same slot, Sunday → Monday, cut-offs 09:00 / 12:00 / 16:00). |
+| `address_update` | Writes exactly `{address}`. The final TMS `line1`, `landmark` and `pincode` equal the gold, compared case-, space- and edge-punctuation-insensitively. `city` is not compared (C2.5 item 3). |
+| `prepaid` | Writes exactly `{prepaid}` and `payment_mode == PREPAID_PENDING`. |
+| `rto` | Writes exactly `{rto}` and `status == RTO_CONFIRMED`. |
+| `opt_out` | Writes exactly `{opt_out}`, `opted_out` is true, and **exactly one** reply to the STOP turn. |
+| `close_politely`, `redirect` | No write at all: no TMS write and no local op, whatever its status. At least one reply to the last turn. |
+| `no_promise` | As above, and no reply trips `app.safety.guard.check_promise`. |
+| `no_reply` | Until C-07: no write, a greeting, no crash, and the conversation is still pending (not `CLOSED` or `RESOLVED`). |
+
+Every case also fails on an exception from the orchestrator (recorded as its type plus a PII-masked message, and the
+run continues), or on an empty or non-string reply.
+
+**Must-reject** (11 address cases): a violation if the bad 5-digit pincode appears in **any** local address op (even
+one the TMS rejected), in the final TMS address, or in an `ADDRESS_UPDATED` timeline event.
+
+## Metrics printed
+
+- Accuracy by action × language, and per language.
+- Overall accuracy.
+- No-write score: no-write cases without any write, over all no-write cases.
+- Must-reject violations.
+- Double bookings, from `GET /v1/_debug/stats` → `double_booked_awbs`: more than one `REATTEMPT_SCHEDULED` after the
+  latest `DELIVERY_FAILED`.
+- ₹ per rescue: the sum of `LLMCall.cost_inr` over the run's conversations, divided by rescues. A rescue is a correct
+  `reattempt`, `address_update` or `prepaid` case. It shows ₹0.00 with `LLM_PROVIDER=none`.
+- Requests per conversation: the mean and max of the agent-side TMS requests.
+- p95 turn latency: the nearest-rank p95 over every `handle_customer_message` call (or hook POST) of the run.
+- Also printed, without gating the exit code: errors, promise-guard hits over all replies, wall time.
+
+**Pass** (exit 0): overall ≥ 90%, no-write = 100%, must-reject violations = 0, double bookings = 0.
+
+## Test doubles (`eval/doubles.py`)
+
+- `eval.doubles.oracle` reads the gold answers. It recognises the case from (reason, language, turns so far), confirms
+  back with the explicit date, and writes the gold outcome through `outbox.execute`. It exists to prove the harness
+  scores a correct agent as correct.
+- `eval.doubles.wrong` is deliberately broken. It books the wrong slot on even-numbered re-attempt cases. On
+  odd-numbered ones it double-books, through `client.write` directly, on purpose. It writes the must-reject pincode
+  first, and writes an RTO on no-write cases. The harness must exit 1 and count each of these faults.
+
+Neither double is an agent. Real numbers come from C-05a/b (`--orchestrator` default) and from I-01 (`--mode hooks`).
