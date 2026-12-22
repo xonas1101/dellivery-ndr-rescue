@@ -2,7 +2,7 @@
 
 - `conversation_lock(id)`: held by the caller of `handle_customer_message` for the whole
   turn (load, handle, commit), so messages to one conversation run one at a time.
-- `shipment_lock(tenant, awb)`: taken only inside `outbox.execute` / `outbox.resume` / `outbox.cancel_unsent`, so
+- `shipment_lock(tenant, awb)`: taken only inside `outbox.execute` / `outbox.resume` / `outbox.cancel_unsent` and the ingest auto-starter, so
   writes to one shipment are serialised whichever conversation sends them.
 - Lock order: conversation lock, then shipment lock. Nothing takes a conversation lock
   while holding a shipment lock.
@@ -55,5 +55,5 @@ def conversation_lock(conversation_id: str, timeout: float | None = None):
 
 def shipment_lock(tenant: str, awb: str, timeout: float | None = None):
     """Context manager; raises LockBusy if not acquired within `timeout` (None = wait).
-    Used only inside outbox.execute / outbox.resume / outbox.cancel_unsent."""
+    Used only inside outbox.execute / outbox.resume / outbox.cancel_unsent and ingest.autostart."""
     return _SHIPMENTS.hold((tenant, awb), timeout)
