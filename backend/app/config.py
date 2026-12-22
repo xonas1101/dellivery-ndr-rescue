@@ -68,7 +68,7 @@ class Settings(BaseSettings):
 
     # LLM (rules-only when provider is "none")
     llm_provider: str = "none"  # none | gemini | openai
-    llm_model: str = "gemini-2.5-flash-lite"
+    llm_model: str = "gemini-3.5-flash-lite"
     gemini_api_key: str = ""
     openai_api_key: str = ""
 

@@ -1,6 +1,6 @@
 # Session handoff: Dellivery NDR Rescue
 
-India AI Open, Round 2, Forward Deployed Engineer build. **Deadline: Sat 27 Dec 2026, 23:59** (code freeze 20:00). Handoff written Sun 21 Dec 2026.
+India AI Open, Round 2, Forward Deployed Engineer build. **Deadline: Sun 27 Dec 2026, 23:59 IST** (confirmed on the organisers' page 22 Dec; code freeze 20:00). Handoff written Sun 21 Dec 2026.
 
 Repo: https://github.com/xonas1101/dellivery-ndr-rescue (public, `main`, last commit `a18460c`, CI green).
 

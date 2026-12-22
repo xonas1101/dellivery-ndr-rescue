@@ -171,7 +171,7 @@ def _fallback(text: str, now: datetime, known, reason_code: str | None, made: di
     if not llm_client.CAP.acquire():
         return FallbackResult("capped")
     s = get_settings()
-    model = s.llm_model or "gemini-2.5-flash-lite"
+    model = s.llm_model or "gemini-3.5-flash-lite"
     prompt = build_prompt(masked, now, reason_code)
     call = {"provider": "gemini", "model": model, "purpose": PURPOSE, "prompt_masked": prompt, "response": "",
             "input_tokens": 0, "output_tokens": 0, "cost_inr": 0.0, "latency_ms": 0}

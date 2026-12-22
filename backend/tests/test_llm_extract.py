@@ -81,7 +81,7 @@ def model(monkeypatch):
     cfg = get_settings()
     monkeypatch.setattr(cfg, "llm_provider", "gemini")
     monkeypatch.setattr(cfg, "gemini_api_key", "test-key-not-real")
-    monkeypatch.setattr(cfg, "llm_model", "gemini-2.5-flash-lite")
+    monkeypatch.setattr(cfg, "llm_model", "gemini-3.5-flash-lite")
     monkeypatch.setattr(llm_client, "TRANSPORT", httpx.MockTransport(m.handler))
     monkeypatch.setattr(llm_client, "CAP", llm_client.RateCap(per_min=1000, per_day=1000))
     return m
@@ -153,7 +153,7 @@ def test_rescue_unclear_turn_becomes_explicit_date_confirm_back_then_one_write(m
     (row,) = llm_rows(cid)
     assert detail["llm"] == {"status": "ok", "call_id": row.id, "input_tokens": 400, "output_tokens": 20,
                              "cost_inr": row.cost_inr}
-    assert row.provider == "gemini" and row.model == "gemini-2.5-flash-lite" and row.purpose == "nlu_fallback"
+    assert row.provider == "gemini" and row.model == "gemini-3.5-flash-lite" and row.purpose == "nlu_fallback"
     assert row.cost_inr == pytest.approx((400 * 0.10 + 20 * 0.40) / 1e6 * 88.0) and row.cost_inr > 0
     assert json.loads(row.response) == {"intent": "reschedule", "date": "2026-12-23", "slot": "evening"}
     assert "once I'm back from work" in row.prompt_masked
@@ -415,7 +415,7 @@ def test_ac5_per_minute_cap(model, monkeypatch, fake):
 
 
 def test_ac5_timeout_is_hard_and_at_most_5s(model, monkeypatch):
-    assert llm_client.TIMEOUT_S <= 3.0
+    assert llm_client.TIMEOUT_S <= 4.5
     seen = []
     orig = llm_client.GeminiClient.__init__
 
@@ -424,13 +424,13 @@ def test_ac5_timeout_is_hard_and_at_most_5s(model, monkeypatch):
         seen.append(self.timeout_s)
     monkeypatch.setattr(llm_client.GeminiClient, "__init__", spy)
     extract.fallback(UNCLEAR_EN, now=NOW)
-    assert seen == [3.0]  # the default
+    assert seen == [4.5]  # the default
     # A future LLM_TIMEOUT_S setting is honoured but clamped to 5 s (C-08 AC5).
     cfg = get_settings()
     slow = type("S", (), {"llm_provider": "gemini", "gemini_api_key": "k", "llm_model": cfg.llm_model, "llm_timeout_s": 30.0})()
     monkeypatch.setattr(extract, "get_settings", lambda: slow)
     extract.fallback(UNCLEAR_EN, now=NOW)
-    assert seen == [3.0, 5.0]
+    assert seen == [4.5, 5.0]
 
 
 def test_ac5_slow_trickle_past_the_budget_counts_as_timeout(model, monkeypatch):
@@ -495,10 +495,12 @@ def test_client_request_shape_key_in_header_not_url(model):
     (req,) = model.requests
     assert req.headers["x-goog-api-key"] == "test-key-not-real"
     assert "test-key-not-real" not in str(req.url) and "key=" not in str(req.url)
-    assert str(req.url).endswith("/models/gemini-2.5-flash-lite:generateContent")
+    assert str(req.url).endswith("/models/gemini-3.5-flash-lite:generateContent")
     body = model.bodies()[0]
     cfg = body["generationConfig"]
     assert cfg["responseMimeType"] == "application/json" and cfg["temperature"] == 0
+    # gemini-3.x answers 400 to thinkingBudget; the level form is the one it accepts.
+    assert cfg["thinkingConfig"] == {"thinkingLevel": "low"}
     assert cfg["responseSchema"]["properties"]["intent"]["enum"] == list(nlu.LLM_INTENTS)
     assert "2026-12-23 Wednesday" in model.prompts()[0] and "CUSTOMER_NOT_REACHABLE" in model.prompts()[0]
 

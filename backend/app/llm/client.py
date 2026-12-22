@@ -24,15 +24,18 @@ import httpx
 __all__ = ["LLMError", "LLMReply", "GeminiClient", "RateCap", "CAP", "TRANSPORT", "TIMEOUT_S", "cost_inr"]
 
 BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
-TIMEOUT_S = 3.0
-# Free tier for gemini-2.5-flash-lite is about 15 requests/min and 1000/day; stay well below.
+# gemini-3.5-flash-lite answered in about 2.5 s with thinkingLevel "low" (live, 22 Dec 2026);
+# 3 s timed out too often. 4.5 s still fits the per-turn budget (D10).
+TIMEOUT_S = 4.5
+# Free tier for flash-lite models is about 15 requests/min and 1000/day; stay well below.
 MAX_PER_MIN = 10
 MAX_PER_DAY = 500
 COOLDOWN_S = 60.0  # after a 429 without Retry-After
 
-# Paid-tier list price of gemini-2.5-flash-lite (USD per 1M tokens) and a fixed exchange rate. The
+# Assumed paid-tier price for flash-lite (gemini-2.5-flash-lite list price, USD per 1M tokens; the
+# 3.5 price is unverified) and a fixed exchange rate. The
 # free tier costs nothing; we record the price we would pay in production, so ₹ per rescue is not
-# understated. Output price applies to thinking tokens too (thinking is switched off anyway).
+# understated. Output price applies to thinking tokens too (thinking is kept at "low").
 PRICE_IN_USD_PER_M = 0.10
 PRICE_OUT_USD_PER_M = 0.40
 USD_INR = 88.0
@@ -140,7 +143,8 @@ class GeminiClient:
                 "maxOutputTokens": max_output_tokens,
                 "responseMimeType": "application/json",
                 "responseSchema": schema,
-                "thinkingConfig": {"thinkingBudget": 0},
+                # gemini-3.x rejects thinkingBudget (400 INVALID_ARGUMENT); "low" was the fastest level live.
+                "thinkingConfig": {"thinkingLevel": "low"},
             },
         }
         url = f"{self._base_url}/models/{self.model}:generateContent"
