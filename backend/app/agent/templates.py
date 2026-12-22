@@ -476,6 +476,18 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "hinglish": "Ho gaya. Delivery book ho gayi: {when}. Dhanyavaad!",
         "ta": "முடிந்தது. டெலிவரி பதிவு செய்யப்பட்டது: {when}. நன்றி!",
     },
+    # C-fix6 N4: after a booking whose "yes" also asked "what time will he come?" / "will you call?".
+    # Only what we know: the booked day and slot. No exact time, no call promise (the TMS gives neither).
+    "visit_time_info": {
+        "en": "Your delivery is booked for {when}. We cannot share an exact time within that slot, or "
+              "whether the delivery partner will call before coming.",
+        "hi": "आपकी डिलीवरी {when} के लिए बुक है। हम उस समय के भीतर सटीक समय नहीं बता सकते, और यह भी नहीं "
+              "कि डिलीवरी पार्टनर आने से पहले कॉल करेंगे या नहीं।",
+        "hinglish": "Aapki delivery {when} ke liye book hai. Hum us slot ke andar exact time nahi bata sakte, "
+                    "aur yeh bhi nahi ki delivery partner aane se pehle call karenge ya nahi.",
+        "ta": "உங்கள் டெலிவரி {when} அன்று பதிவு செய்யப்பட்டுள்ளது. அந்த நேரத்திற்குள் சரியான நேரத்தையோ, "
+              "டெலிவரி பார்ட்னர் வருவதற்கு முன் அழைப்பாரா என்பதையோ எங்களால் சொல்ல முடியாது.",
+    },
     "success_address": {
         "en": "Thank you. Your delivery address is updated.",
         "hi": "धन्यवाद। आपका डिलीवरी पता अपडेट हो गया है।",

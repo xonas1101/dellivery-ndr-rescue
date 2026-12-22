@@ -91,6 +91,8 @@ _ROWS: dict[str, tuple[str, str]] = {
     "confirm_alt_too_far": ("Slot", "Customer asked for a day beyond the 3-day window: offer the nearest day."),
     "confirm_alt_slot_passed": ("Slot", "The asked-for time today has already passed: offer the next slot."),
     "success_reattempt": ("Slot", "The re-delivery is booked in the system (only after it is confirmed)."),
+    "visit_time_info": ("Slot", "After a booking whose yes also asked what time the delivery partner comes or whether they "
+                        "call: the booked day and slot, and that no exact time or call can be promised."),
     "ask_address": ("Address", "Ask for the full corrected address."),
     "ask_pincode": ("Address", "Address given without a pincode: ask for the 6-digit pincode."),
     "pincode_invalid": ("Address", "Customer sent a pincode that is not 6 digits: ask again."),

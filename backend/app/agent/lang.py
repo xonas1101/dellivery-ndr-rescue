@@ -53,6 +53,13 @@ _ENGLISH_WORDS = frozenset("""
 _ENGLISH_WORDS = _ENGLISH_WORDS - _HINGLISH_WORDS
 
 
+# C-fix6 N1: a capitalised word right before a place-name word is part of a name ("Ji Nagar",
+# "Sahi Colony", "Kal Marg"), never a language signal. Matched on the original case.
+_PLACE_NAME = re.compile(
+    r"\b[A-Z][a-z]*\s+(?:Nagar|Colony|Marg|Chowk|Bazaar|Road|Street|Lane|Society|Apartments?|Towers?|Plaza"
+    r"|Bank|Building|Vihar|Enclave|Park|Gardens?|Market|Complex|Residency|Heights|Layout|Puram|Pur|Ganj|Bagh)\b")
+
+
 def normalize_language(value) -> str | None:
     """Map a stored/declared language (e.g. NDR preferred_language) to a code, or None."""
     if not isinstance(value, str):
@@ -83,7 +90,7 @@ def detect_language(text: str, context: str | None = None) -> str:
     deva, tamil = len(_DEVANAGARI.findall(text)), len(_TAMIL.findall(text))
     if deva or tamil:
         return "hi" if deva >= tamil else "ta"
-    words = _latin_words(text)
+    words = _latin_words(_PLACE_NAME.sub(" ", text))
     if all(w in _NEUTRAL_WORDS for w in words):
         return fallback
     hinglish = sum(w in _HINGLISH_WORDS for w in words)
