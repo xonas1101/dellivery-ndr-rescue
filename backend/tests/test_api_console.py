@@ -858,33 +858,40 @@ def test_late_lower_id_is_delivered_once_on_the_same_connection():
     """R-06 AC: a row with a higher id is streamed, then a row with a LOWER id commits; it is
     delivered on the same connection within the look-back, exactly once."""
     cid, sid = seed()
-    cfg = _cfg(sse_lookback_s=60.0)
-    tail = console.Tail(conversation_id=cid, shipment_id=sid)
-    console.start_at_current(tail, cfg)
-    start_cursor = tail.cursor
-    high = add_msg(cid, "customer", "high", mid=BASE_ID + 10)
-    items, more = console.poll_changes(tail, cfg)
-    assert [(i["event"], i["data"]["id"]) for i in items if i["event"] == "message"] == [("message", high)]
-    assert any(i["event"] == "conversation" for i in items) and more is False
-    low = add_msg(cid, "agent", "low, committed late", mid=BASE_ID + 5)
-    items, _ = console.poll_changes(tail, cfg)
-    assert [i["data"]["id"] for i in items if i["event"] == "message"] == [low]
-    assert tail.m == high  # the cursor never moves back
-    items, _ = console.poll_changes(tail, cfg)
-    assert [i for i in items if i["event"] == "message"] == []  # exactly once
+    try:
+        cfg = _cfg(sse_lookback_s=60.0)
+        tail = console.Tail(conversation_id=cid, shipment_id=sid)
+        console.start_at_current(tail, cfg)
+        start_cursor = tail.cursor
+        high = add_msg(cid, "customer", "high", mid=BASE_ID + 10)
+        items, more = console.poll_changes(tail, cfg)
+        assert [(i["event"], i["data"]["id"]) for i in items if i["event"] == "message"] == [("message", high)]
+        assert any(i["event"] == "conversation" for i in items) and more is False
+        low = add_msg(cid, "agent", "low, committed late", mid=BASE_ID + 5)
+        items, _ = console.poll_changes(tail, cfg)
+        assert [i["data"]["id"] for i in items if i["event"] == "message"] == [low]
+        assert tail.m == high  # the cursor never moves back
+        items, _ = console.poll_changes(tail, cfg)
+        assert [i for i in items if i["event"] == "message"] == []  # exactly once
 
-    # Reconnect with the last cursor: look-back rows at or below it are re-sent (clients dedupe).
-    again = console.Tail(m=tail.m, e=tail.e, conversation_id=cid, shipment_id=sid)
-    items, _ = console.poll_changes(again, cfg)
-    assert sorted(i["data"]["id"] for i in items if i["event"] == "message") == [low, high]
-    assert start_cursor != tail.cursor
+        # Reconnect with the last cursor: look-back rows at or below it are re-sent (clients dedupe).
+        again = console.Tail(m=tail.m, e=tail.e, conversation_id=cid, shipment_id=sid)
+        items, _ = console.poll_changes(again, cfg)
+        assert sorted(i["data"]["id"] for i in items if i["event"] == "message") == [low, high]
+        assert start_cursor != tail.cursor
+    finally:
+        # Explicit ids near BASE_ID do not advance the Postgres sequence: later rows would get
+        # lower ids than every cursor and break other tests. Remove them.
+        with session_scope() as s:
+            for m in s.exec(select(Message).where(Message.id >= BASE_ID)).all():
+                s.delete(m)
 
 
 def test_rows_older_than_the_lookback_are_not_resent_and_sent_set_is_pruned():
     cid, sid = seed()
     cfg = _cfg(sse_lookback_s=60.0)
     old = add_msg(cid, "customer", "old", at=utcnow() - timedelta(minutes=5))
-    tail = console.Tail(m=old - 1 if old > 1 else 0, e=10**12, conversation_id=cid, shipment_id=sid)
+    tail = console.Tail(m=old - 1 if old > 1 else 0, e=console.MAX_ROW_ID, conversation_id=cid, shipment_id=sid)
     items, _ = console.poll_changes(tail, cfg)
     assert [i["data"]["id"] for i in items if i["event"] == "message"] == [old]  # above the cursor: sent
     assert ("message", old) not in tail.sent  # older than the look-back: pruned at once
@@ -1076,6 +1083,15 @@ def test_stream_rejects_bad_cursor_and_unknown_conversation(api):
     assert api.get("/api/console/stream", params={"conversation_id": str(uuid.uuid4())}).status_code == 404
 
 
+def test_cursor_ids_beyond_the_integer_column_are_rejected_not_500(api):
+    """A cursor id above Postgres INTEGER range used to reach the query and fail with 500 there."""
+    big = f"m1-e{2**31}"
+    for path in ("/api/console/stream", "/api/console/changes"):
+        r = api.get(path, params={"after": big})
+        assert r.status_code == 400 and r.json() == {"detail": "invalid_filter", "param": "after"}, (path, r.text)
+    assert api.get("/api/console/changes", params={"after": f"m{2**31 - 1}-e{2**31 - 1}"}).status_code == 200
+
+
 def test_stream_holds_no_db_connection_between_polls(live_console):
     """C7.1 notes: each poll's session is closed before the generator sleeps."""
     from app import db
@@ -1137,7 +1153,7 @@ def test_delivered_per_message(api):
     assert got(demo) == [("agent", True), ("customer", True), ("system", False)]
     assert got(ev_c) == [("agent", True), ("customer", True), ("agent", False), ("agent", False)]
     cfg = _cfg()
-    tail = console.Tail(m=0, e=10**12, conversation_id=demo, shipment_id=None)
+    tail = console.Tail(m=0, e=console.MAX_ROW_ID, conversation_id=demo, shipment_id=None)
     console._bind_conversation(tail)
     items, _ = console.poll_changes(tail, cfg, limit=500)
     assert [i["data"]["delivered"] for i in items if i["event"] == "message"] == [True, True, False]

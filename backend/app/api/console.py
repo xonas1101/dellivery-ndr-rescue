@@ -70,6 +70,7 @@ LOOKBACK_CAP = 2000  # look-back rows per kind per poll at most
 _AWB_PREFIX = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _TENANT = re.compile(r"^[0-9a-f]{1,64}$")
 _CURSOR = re.compile(r"^m(\d{1,18})-e(\d{1,18})$")
+MAX_ROW_ID = 2**31 - 1  # Postgres INTEGER primary keys
 
 CATEGORIES = {
     "ndr_received": "ingest", "auto_start": "ingest",
@@ -144,7 +145,12 @@ def parse_cursor(raw: str | None) -> tuple[int, int] | None:
     m = _CURSOR.match(raw.strip())
     if not m:
         raise _Invalid("after")
-    return int(m.group(1)), int(m.group(2))
+    msg_id, event_id = int(m.group(1)), int(m.group(2))
+    if msg_id > MAX_ROW_ID or event_id > MAX_ROW_ID:
+        # Ids are 32-bit integer columns on Postgres; a larger value can't be a real cursor and
+        # would make the query fail (integer out of range) instead of returning 400.
+        raise _Invalid("after")
+    return msg_id, event_id
 
 
 def fmt_cursor(m: int, e: int) -> str:
