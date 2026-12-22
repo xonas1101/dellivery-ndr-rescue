@@ -136,7 +136,7 @@ export function DesignSystem() {
           {samples.flatMap((c) => c.messages.slice(-2)).map((m) => (
             <Bubble key={m.id} message={m} />
           ))}
-          <Bubble message={{ id: 1, role: "system", language: null, text: "Reminder scheduled", created_at: at(3), author: null }} />
+          <Bubble message={{ id: 1, role: "system", language: null, text: "Reminder scheduled", created_at: at(3), author: null, delivered: false }} />
         </ol>
       </section>
 

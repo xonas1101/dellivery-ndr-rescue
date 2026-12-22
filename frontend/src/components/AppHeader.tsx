@@ -2,9 +2,10 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { ThemeToggle } from "./ThemeToggle";
 
-export function AppHeader({ current, children }: { current: "console" | "chat" | "design" | "home"; children?: ReactNode }) {
+export function AppHeader({ current, children }: { current: "console" | "metrics" | "chat" | "design" | "home"; children?: ReactNode }) {
   const nav = [
     { href: "/console/", key: "console", label: "Queue" },
+    { href: "/metrics/", key: "metrics", label: "Metrics" },
     { href: "/chat/", key: "chat", label: "Customer chat" },
     { href: "/design/", key: "design", label: "Design system" },
   ] as const;

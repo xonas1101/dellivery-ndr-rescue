@@ -41,7 +41,14 @@ export function LangTag({ lang }: { lang: Language }) {
 }
 
 /** Who is in control of the conversation. */
-export function ControlBadge({ takenOverBy, state }: { takenOverBy: string | null; state?: ConversationState }) {
+export function ControlBadge({ takenOverBy, state, paused = false }: { takenOverBy: string | null; state?: ConversationState; paused?: boolean }) {
+  if (paused && !takenOverBy)
+    return (
+      <span className="control control--ops">
+        <span className="glyph glyph--human" aria-hidden="true" />
+        Agent paused, nobody named
+      </span>
+    );
   if (takenOverBy)
     return (
       <span className="control control--ops">

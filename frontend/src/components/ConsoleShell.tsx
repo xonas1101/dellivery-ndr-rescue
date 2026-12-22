@@ -1,14 +1,27 @@
 "use client";
 
 import { useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { consoleHref, getApi, type ConsoleApi } from "@/lib/api";
 import { fetchAllMessages, fetchAllTimeline } from "@/lib/api/http";
 import { LiveFeed, type LiveStatus } from "@/lib/api/live";
 import { formatTimeIST } from "@/lib/format";
 import { DEFAULT_VIEW, toQuery, type InboxView } from "@/lib/inbox";
 import { applyToBundle, applyToPage, needsDetailRefresh, type Bundle } from "@/lib/liveApply";
+import {
+  INITIAL_DESK,
+  addSentMessage,
+  applyControl,
+  confirmCopy,
+  deskReducer,
+  deskView,
+  describeDeskError,
+  reconcileBundle,
+  type DeskAction,
+} from "@/lib/desk";
 import type { InboxPage } from "@/lib/types";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { DeskPanel } from "./DeskPanel";
 import { AppHeader } from "./AppHeader";
 import { LiveBadge } from "./Badges";
 import { InboxPane } from "./InboxPane";
@@ -212,6 +225,59 @@ function Console({ api }: { api: ConsoleApi }) {
     el?.focus({ preventScroll: true });
   }, []);
 
+  // ---- Desk actions: takeover, hand-back, ops send (F-03) ----------------------------------
+  const [desk, dispatch] = useReducer(deskReducer, INITIAL_DESK);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const actionRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => dispatch({ type: "switch" }), [selectedId]);
+
+  // After every action (and every error that says the row changed) the open conversation is
+  // re-read from the server and merged with what the stream delivered meanwhile.
+  const reconcile = useCallback(
+    (id: string) => {
+      Promise.all([api.getConversation(id), fetchAllMessages(api, id), fetchAllTimeline(api, id)]).then(
+        ([detail, m, t]) =>
+          setBundle((cur) => (cur && cur.detail.id === id ? reconcileBundle(cur, { detail, messages: m.items, timeline: t.items }) : cur)),
+        () => undefined,
+      );
+      scheduleListRefresh();
+    },
+    [api, scheduleListRefresh],
+  );
+
+  const runDesk = useCallback(
+    async (action: DeskAction, text?: string): Promise<boolean> => {
+      const id = bundleRef.current?.detail.id;
+      if (!id) return false;
+      dispatch({ type: "start", action });
+      try {
+        if (action === "send") {
+          const r = await api.sendOpsMessage(id, text ?? "");
+          setBundle((cur) => (cur && cur.detail.id === id ? addSentMessage(cur, r.message) : cur));
+          dispatch({ type: "send_ok", message: r.message, delivered: r.delivered, warnings: r.warnings });
+          reconcile(id);
+          return true;
+        }
+        const r = action === "takeover" ? await api.takeover(id) : await api.handBack(id);
+        setBundle((cur) => (cur && cur.detail.id === id ? { ...cur, detail: applyControl(cur.detail, r) } : cur));
+        dispatch({ type: "control_ok", action, response: r });
+        reconcile(id);
+        // Keyboard flow: land in the composer after taking over, on the button after handing back.
+        requestAnimationFrame(() => (action === "takeover" ? composerRef.current : actionRef.current)?.focus());
+        return false;
+      } catch (e) {
+        const info = describeDeskError(action, e);
+        dispatch({ type: "fail", action, info, now: Date.now() });
+        if (info.reload) reconcile(id);
+        return false;
+      }
+    },
+    [api, reconcile],
+  );
+
+  const dview = bundle ? deskView(bundle.detail, desk.deskUser, desk.notMe) : null;
+  const confirm = desk.confirming && bundle ? confirmCopy(desk.confirming, bundle.detail.awb) : null;
+
   // The header shows the worse of the two feeds.
   const liveStatus = useMemo<LiveStatus>(() => {
     const rank = (s: LiveStatus) => (s.error ? 5 : { polling: 4, reconnecting: 3, connecting: 2, live: 1, off: 0 }[s.mode]);
@@ -260,7 +326,7 @@ function Console({ api }: { api: ConsoleApi }) {
       </AppHeader>
       {api.mode === "mock" ? (
         <p className="mockbar" role="note">
-          Sample data, read-only. Times are frozen at Tue 22 Dec, 15:40 IST. Remove <span className="ident">mock=1</span> from the address to use the live console.
+          Sample data. Takeover, replies and hand-back are simulated in this tab only and reset on reload. Times are frozen at Tue 22 Dec, 15:40 IST. Remove <span className="ident">mock=1</span> from the address to use the live console.
         </p>
       ) : null}
       <main className="panes">
@@ -285,10 +351,34 @@ function Console({ api }: { api: ConsoleApi }) {
           backHref={consoleHref(null, api.mode)}
           traceOpen={traceOpen}
           onToggleTrace={() => setTraceOpen((o) => !o)}
+          desk={
+            dview ? (
+              <DeskPanel
+                key={bundle?.detail.id}
+                view={dview}
+                desk={desk}
+                onAsk={(action) => dispatch({ type: "ask", action })}
+                onSend={(text) => runDesk("send", text)}
+                onRetry={() => desk.error && void runDesk(desk.error.action)}
+                onDismiss={() => dispatch({ type: "dismiss" })}
+                composerRef={composerRef}
+                actionRef={actionRef}
+              />
+            ) : null
+          }
         />
         <TracePane bundle={bundle} open={traceOpen} onClose={() => setTraceOpen(false)} onShowMessage={showMessage} hrefFor={hrefFor} />
         {traceOpen ? <button type="button" className="scrim" aria-label="Close decision trace" onClick={() => setTraceOpen(false)} /> : null}
       </main>
+      <ConfirmDialog
+        open={!!confirm}
+        title={confirm?.title ?? ""}
+        body={confirm?.body ?? ""}
+        confirmLabel={confirm?.confirm ?? ""}
+        tone={desk.confirming === "hand_back" ? "secondary" : "ops"}
+        onCancel={() => dispatch({ type: "cancel" })}
+        onConfirm={() => desk.confirming && void runDesk(desk.confirming)}
+      />
     </div>
   );
 }

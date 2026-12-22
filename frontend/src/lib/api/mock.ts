@@ -11,7 +11,8 @@ import type {
   OpsSendResponse,
   TimelinePage,
 } from "../types";
-import { ApiError, type ConsoleApi } from "./client";
+import { categoryOf } from "../trace";
+import { ApiError, type ApiErrorExtras, type ConsoleApi } from "./client";
 import { C6_8_METRICS } from "./fixtures";
 import { errorMessage } from "./http";
 
@@ -22,6 +23,8 @@ export interface MockOptions {
   fail?: boolean;
   data?: readonly MockRecord[];
   now?: number;
+  /** The simulated Basic user name (C6.0); `taken_over_by` and ops message author. */
+  user?: string;
 }
 
 const wait = (ms: number) => (ms > 0 ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve());
@@ -84,14 +87,19 @@ export class MockConsoleApi implements ConsoleApi {
   readonly mode = "mock" as const;
   private readonly latency: number;
   private readonly fail: boolean;
-  private readonly data: readonly MockRecord[];
+  private readonly data: MockRecord[];
   private readonly clock: number;
+  private readonly user: string;
+  private nextFailure: ApiError | null = null;
+  private tick = 0;
 
   constructor(opts: MockOptions = {}) {
     this.latency = opts.latencyMs ?? 0;
     this.fail = opts.fail ?? false;
-    this.data = opts.data ?? MOCK_CONVERSATIONS;
+    // A private copy, so writes on one instance never leak into another (or into tests).
+    this.data = structuredClone([...(opts.data ?? MOCK_CONVERSATIONS)]);
     this.clock = opts.now ?? MOCK_NOW;
+    this.user = opts.user ?? "ops";
   }
 
   now(): number {
@@ -154,21 +162,116 @@ export class MockConsoleApi implements ConsoleApi {
     return { items: this.find(id).timeline.filter((e) => e.id > afterId), next_after_id: null, cursor: this.cursor() };
   }
 
-  // State-changing calls are not simulated: the mock is read-only (F-03 builds those flows
-  // against the real API). They answer like a server that does not have the route.
-  async takeover(): Promise<ControlResponse> {
-    await this.gate();
-    throw new ApiError("Sample data is read-only.", 404, "Not Found");
+  // State-changing calls are simulated on this instance's own copy of the sample data, with
+  // the C6.5/C6.7 checks in the C6.10 order, so `?mock=1` can walk through takeover, send and
+  // hand-back. The sample desk user is "ops" (the contract example). Nothing leaves the page.
+
+  /** Makes the next state-changing call fail with this error (tests, error-state reviews). */
+  failNext(err: ApiError): void {
+    this.nextFailure = err;
   }
 
-  async handBack(): Promise<ControlResponse> {
-    await this.gate();
-    throw new ApiError("Sample data is read-only.", 404, "Not Found");
+  private takeFailure(): void {
+    const f = this.nextFailure;
+    if (f) {
+      this.nextFailure = null;
+      throw f;
+    }
   }
 
-  async sendOpsMessage(): Promise<OpsSendResponse> {
+  private conflict(status: number, code: string, extras: ApiErrorExtras = {}): ApiError {
+    return new ApiError(errorMessage(status, code, extras), status, code, extras);
+  }
+
+  private nextEventId(): number {
+    return Math.max(0, ...this.data.flatMap((r) => r.timeline.map((x) => x.id))) + 1;
+  }
+
+  private addEvent(r: MockRecord, type: string, detail: Record<string, unknown>): void {
+    r.timeline.push({ id: this.nextEventId(), type, category: categoryOf(type), conversation_id: r.detail.id, created_at: this.stamp(), detail });
+  }
+
+  private stamp(): string {
+    // The mock clock is frozen; each write moves a private tick on by a second so order holds.
+    this.tick += 1;
+    return new Date(this.clock + this.tick * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  }
+
+  private control(r: MockRecord): ControlResponse {
+    const d = r.detail;
+    d.needs_human = d.state === "HANDOFF" && !d.agent_paused;
+    return { id: d.id, state: d.state, agent_paused: d.agent_paused, taken_over_by: d.taken_over_by, needs_human: d.needs_human };
+  }
+
+  async takeover(id: string): Promise<ControlResponse> {
     await this.gate();
-    throw new ApiError("Sample data is read-only.", 404, "Not Found");
+    const r = this.find(id);
+    this.takeFailure();
+    const d = r.detail;
+    if (d.channel === "eval") throw this.conflict(409, "eval_conversation_read_only");
+    if (d.state === "CLOSED") throw this.conflict(409, "conversation_closed");
+    if (d.agent_paused && d.taken_over_by && d.taken_over_by !== this.user)
+      throw this.conflict(409, "taken_over_by_other", { taken_over_by: d.taken_over_by });
+    if (d.agent_paused && d.taken_over_by === this.user) return this.control(r);
+    d.agent_paused = true;
+    d.taken_over_by = this.user;
+    this.addEvent(r, "takeover", { by: this.user });
+    return this.control(r);
+  }
+
+  async handBack(id: string): Promise<ControlResponse> {
+    await this.gate();
+    const r = this.find(id);
+    this.takeFailure();
+    const d = r.detail;
+    if (d.channel === "eval") throw this.conflict(409, "eval_conversation_read_only");
+    if (!d.agent_paused) throw this.conflict(409, "not_taken_over");
+    if (d.taken_over_by && d.taken_over_by !== this.user) throw this.conflict(409, "taken_over_by_other", { taken_over_by: d.taken_over_by });
+    d.agent_paused = false;
+    d.taken_over_by = null;
+    this.addEvent(r, "hand_back", { by: this.user });
+    // C6.7.1 on_hand_back: drop a pending confirm-back, soften a HANDOFF with no open op.
+    const from = d.state;
+    if (from === "AWAITING_CONFIRMATION") d.state = "COLLECTING";
+    this.addEvent(r, "hand_back_applied", { from_state: from, to_state: d.state, pending_dropped: from === "AWAITING_CONFIRMATION" });
+    return this.control(r);
+  }
+
+  async sendOpsMessage(id: string, text: string): Promise<OpsSendResponse> {
+    await this.gate();
+    const r = this.find(id);
+    this.takeFailure();
+    const d = r.detail;
+    const body = text.trim();
+    if (!body || text.length > 2000) throw this.conflict(422, "invalid_request");
+    if (d.channel === "eval") throw this.conflict(409, "eval_conversation_read_only");
+    if (d.state === "CLOSED") throw this.conflict(409, "conversation_closed");
+    if (!d.agent_paused) throw this.conflict(409, "not_taken_over");
+    if (d.taken_over_by && d.taken_over_by !== this.user) throw this.conflict(409, "taken_over_by_other", { taken_over_by: d.taken_over_by });
+    if (d.opted_out) throw this.conflict(409, "opted_out");
+    const reasons = mockPromiseReasons(body);
+    if (reasons.length) {
+      this.addEvent(r, "guard_blocked", { reasons, source: "ops", by: this.user });
+      throw this.conflict(422, "promise_blocked", { reasons });
+    }
+    const demo = r.timeline.some((e) => e.type === "ndr_received" && e.detail.source === "demo");
+    const created_at = this.stamp();
+    const message = {
+      id: Math.max(0, ...this.data.flatMap((x) => x.messages.map((m) => m.id))) + 1,
+      role: "ops" as const,
+      text: body,
+      language: null,
+      created_at,
+      author: d.taken_over_by ?? this.user,
+      delivered: demo,
+    };
+    r.messages.push(message);
+    this.addEvent(r, "ops_message", { message_id: message.id, by: message.author });
+    d.last_message = { role: "ops", text: body.length > 140 ? `${body.slice(0, 140)}…` : body, created_at };
+    d.last_activity_at = created_at;
+    const booked = d.ops.some((o) => o.status === "succeeded" || o.status === "verified");
+    const warnings = !booked && mockClaimsBooking(body) ? ["booking_claim_without_confirmed_op"] : [];
+    return { message, delivered: demo, warnings };
   }
 
   async getMetrics(): Promise<MetricsResponse> {
@@ -190,4 +293,25 @@ export class MockConsoleApi implements ConsoleApi {
 export function toItem(d: ConversationDetail): InboxItem {
   const { outcome_detail: _o, reminder_sent_at: _r, shipment: _s, ops: _p, other_conversations: _c, cursor: _k, ...item } = d;
   return item;
+}
+
+// A small stand-in for app.safety.guard.check_promise and B-10's booking-claim list (C6.10),
+// enough to show the 422 and the warning in sample mode. The server's lists are the real ones.
+const MOCK_PROMISES: [string, RegExp][] = [
+  ["discount", /\bdiscount\w*|\bchh?oo?t\b|छूट/i],
+  ["refund", /\brefund\w*|\bmoney\s+back\b/i],
+  ["cashback", /\bcash\s?back\b/i],
+  ["free", /\bfree\s+(?:delivery|shipping)\b|\bfor\s+free\b/i],
+  ["percent_off", /\d+\s*%/],
+];
+
+export function mockPromiseReasons(text: string): string[] {
+  return MOCK_PROMISES.filter(([, re]) => re.test(text)).map(([k]) => k);
+}
+
+const MOCK_CLAIM = /\b(?:booked|confirmed|scheduled|updated|arranged)\b|ho gaya|kar diya|बुक|हो गया/i;
+const MOCK_NEGATION = /\b(?:not|nahi|never)\s+(?:\S+\s+)?(?:booked|confirmed|scheduled|updated|arranged)\b|नहीं/i;
+
+export function mockClaimsBooking(text: string): boolean {
+  return MOCK_CLAIM.test(text) && !MOCK_NEGATION.test(text);
 }

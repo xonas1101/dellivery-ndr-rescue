@@ -2020,3 +2020,537 @@
 .others__state {
   color: var(--ink-3);
 }
+
+/* ============================================================== F-03: desk actions */
+
+/* Confirm dialog: native <dialog>, a plain slip on a dimmed desk. */
+.dialog {
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-2);
+  background: var(--raised);
+  color: var(--ink);
+  width: min(28rem, calc(100vw - 2rem));
+  box-shadow: 0 12px 32px -12px rgb(0 0 0 / 0.4);
+}
+
+.dialog::backdrop {
+  background: rgb(10 16 20 / 0.45);
+}
+
+.dialog__panel {
+  padding: var(--s-4) var(--s-5);
+  border-top: 3px solid var(--ops);
+  border-radius: var(--r-2) var(--r-2) 0 0;
+}
+
+.dialog__title {
+  margin: 0 0 var(--s-2);
+  font-size: var(--fs-16);
+  font-weight: 700;
+  line-height: var(--lh-tight);
+}
+
+.dialog__body {
+  margin: 0 0 var(--s-4);
+  font-size: var(--fs-13);
+  line-height: var(--lh-text);
+  color: var(--ink-2);
+  max-width: 60ch;
+}
+
+.dialog__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--s-2);
+}
+
+.composer__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  margin: 0;
+}
+
+.composer__input {
+  resize: vertical;
+  min-height: 4.5rem;
+  max-height: 14rem;
+  font-size: var(--fs-14);
+  line-height: var(--lh-text);
+}
+
+.composer__count {
+  font-size: var(--fs-11);
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.composer__count.is-over {
+  color: var(--breach);
+  font-weight: 700;
+}
+
+.composer__problem {
+  color: var(--breach);
+}
+
+.composer__note--solo {
+  margin: 0;
+}
+
+/* A failed desk action. Left rule + words; colour is never the only signal. */
+.deskalert {
+  padding: var(--s-2) var(--s-3);
+  background: var(--breach-weak);
+  border-left: 3px solid var(--breach);
+  border-radius: var(--r-1);
+  font-size: var(--fs-13);
+}
+
+.deskalert p {
+  margin: 0;
+}
+
+.deskalert__title {
+  font-weight: 700;
+  color: var(--breach);
+}
+
+.deskalert__body {
+  color: var(--ink);
+  margin-top: 2px !important;
+}
+
+.deskalert__reasons {
+  margin-top: var(--s-1) !important;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-1);
+  align-items: baseline;
+  color: var(--ink-2);
+}
+
+.deskalert__reason {
+  padding: 0 6px;
+  border: 1px solid color-mix(in oklab, var(--breach) 40%, var(--line));
+  border-radius: var(--r-1);
+  background: var(--raised);
+  font-size: var(--fs-12);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.deskalert__ref {
+  margin-top: var(--s-1) !important;
+  font-size: var(--fs-12);
+  color: var(--ink-2);
+}
+
+.deskalert__actions {
+  display: flex;
+  gap: var(--s-2);
+  margin-top: var(--s-2);
+}
+
+/* The result of a send: stored, delivered or not, and any server warning. */
+.sentnote {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: start;
+  gap: 2px var(--s-2);
+  padding: var(--s-1) var(--s-1) var(--s-1) var(--s-3);
+  border-left: 3px solid var(--ops);
+  background: var(--ops-weak);
+  border-radius: var(--r-1);
+  font-size: var(--fs-12);
+}
+
+.sentnote p {
+  margin: 0;
+  grid-column: 1;
+}
+
+.sentnote .btn {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.sentnote--warn {
+  border-left-color: var(--warn);
+  background: var(--warn-weak);
+}
+
+.sentnote__warn {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+/* Message footer: delivery state, then time. */
+.bubble__meta {
+  display: flex;
+  justify-content: flex-end;
+  align-items: baseline;
+  gap: var(--s-2);
+  margin-top: 2px;
+}
+
+.bubble__meta .bubble__time {
+  margin-top: 0;
+}
+
+.bubble__undelivered {
+  font-size: var(--fs-11);
+  color: var(--ink-3);
+  padding: 0 4px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--r-1);
+  cursor: help;
+}
+
+/* ============================================================== F-03: metrics */
+
+.metrics {
+  padding: var(--s-4) var(--s-5) var(--s-8);
+  max-width: 88rem;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.metrics__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-3);
+  margin-bottom: var(--s-4);
+}
+
+.metrics__title {
+  margin: 0 var(--s-2) 0 0;
+  font-size: var(--fs-20);
+  font-weight: 700;
+  font-stretch: 90%;
+}
+
+.metrics__stamp {
+  margin-left: auto;
+  font-size: var(--fs-12);
+  color: var(--ink-3);
+}
+
+.metrics__stale {
+  margin: 0 0 var(--s-3);
+  padding: var(--s-1) var(--s-3);
+  font-size: var(--fs-12);
+  background: var(--warn-weak);
+  color: var(--warn);
+  border-left: 3px solid var(--warn);
+}
+
+.metrics__grid {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: var(--s-4);
+  align-items: start;
+}
+
+.metrics__side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+}
+
+.mcard {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-2);
+  padding: var(--s-3) var(--s-4) var(--s-4);
+}
+
+.mcard__title {
+  margin: 0 0 var(--s-3);
+  font-size: var(--fs-14);
+  font-weight: 700;
+}
+
+.mcard__foot {
+  margin: var(--s-3) 0 0;
+  font-size: var(--fs-12);
+  color: var(--ink-3);
+  max-width: 60ch;
+}
+
+.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Scorecard: one row per pilot target. */
+.score {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-13);
+}
+
+.score thead th {
+  font-size: var(--fs-12);
+  font-weight: 600;
+  color: var(--ink-3);
+  text-align: left;
+  padding: 0 var(--s-2) var(--s-2);
+  border-bottom: 1px solid var(--line);
+}
+
+.score thead th.num {
+  text-align: right;
+}
+
+.score td,
+.score tbody th {
+  padding: var(--s-3) var(--s-2);
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+  text-align: left;
+  font-weight: 400;
+}
+
+.score tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+.score__label {
+  display: block;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.score__note {
+  display: block;
+  margin-top: var(--s-1);
+  font-size: var(--fs-12);
+  color: var(--ink-3);
+  line-height: var(--lh-ui);
+  max-width: 62ch;
+}
+
+.score__actual {
+  font-size: var(--fs-16);
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.score__row--unmeasured .score__actual {
+  font-size: var(--fs-13);
+  font-weight: 600;
+  color: var(--ink-3);
+}
+
+.score__target {
+  color: var(--ink-2);
+}
+
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-12);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.status--done {
+  color: var(--done);
+}
+
+.status--breach {
+  color: var(--breach);
+}
+
+.status--quiet {
+  color: var(--ink-3);
+}
+
+/* Bullet: actual as a 6px bar from zero, target as a tick, one scale. */
+.bullet {
+  position: relative;
+  display: block;
+  height: 6px;
+  margin: var(--s-2) 0 2px;
+  max-width: 22rem;
+  background: var(--sunken);
+  box-shadow: inset 0 0 0 1px var(--line);
+  border-radius: 0 4px 4px 0;
+}
+
+.bullet__fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--agent);
+  border-radius: 0 4px 4px 0;
+}
+
+.bullet__target {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--ink);
+}
+
+/* Funnel: one hue, bars from a shared baseline, counts in text. */
+.funnel {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-13);
+}
+
+.funnel th,
+.funnel td {
+  padding: var(--s-1) var(--s-2) var(--s-2) 0;
+  vertical-align: bottom;
+  font-weight: 400;
+  text-align: left;
+}
+
+.funnel__label {
+  width: 100%;
+  color: var(--ink);
+}
+
+.funnel__track {
+  display: block;
+  height: 8px;
+  margin-top: 3px;
+}
+
+.funnel__fill {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+  background: var(--agent);
+  border-radius: 0 4px 4px 0;
+}
+
+.funnel__value {
+  font-weight: 700;
+}
+
+.funnel__share {
+  color: var(--ink-3);
+  font-size: var(--fs-12);
+  padding-right: 0;
+}
+
+.mlists {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--s-4);
+}
+
+.mlist {
+  margin: 0;
+  font-size: var(--fs-13);
+}
+
+.mlist > div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--s-2);
+  padding: 3px 0;
+  border-bottom: 1px dotted var(--line);
+}
+
+.mlist dt {
+  color: var(--ink-2);
+}
+
+.mlist dt::first-letter {
+  text-transform: uppercase;
+}
+
+.mlist dd {
+  margin: 0;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.mlist__sub dt {
+  padding-left: var(--s-3);
+  color: var(--ink-3);
+  font-size: var(--fs-12);
+}
+
+.mlist__sub dd {
+  font-weight: 400;
+  color: var(--ink-2);
+}
+
+.metrics__foot {
+  margin-top: var(--s-4);
+  font-size: var(--fs-12);
+  color: var(--ink-3);
+}
+
+.metrics__foot p {
+  margin: 0 0 var(--s-1);
+  max-width: 80ch;
+}
+
+@media (max-width: 1024px) {
+  .metrics__grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 640px) {
+  .metrics {
+    padding: var(--s-3);
+  }
+
+  .metrics__stamp {
+    margin-left: 0;
+    flex-basis: 100%;
+  }
+
+  .score thead {
+    display: none;
+  }
+
+  .score tbody tr {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .score tbody th {
+    grid-column: 1 / -1;
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
+
+  .score td {
+    border-bottom: 0;
+    padding-top: var(--s-1);
+  }
+
+  .score__target::before {
+    content: "Target ";
+    color: var(--ink-3);
+  }
+
+  .mlists {
+    grid-template-columns: 1fr;
+  }
+}
+
+.composer__actions {
+  flex-wrap: wrap;
+}
+
+@media (max-width: 640px) {
+  .composer__form .composer__note {
+    flex-basis: 100%;
+  }
+}

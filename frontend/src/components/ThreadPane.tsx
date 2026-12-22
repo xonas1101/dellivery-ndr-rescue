@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import { formatTimeIST, reasonLabel } from "@/lib/format";
 import { describeEvent, isThreadMarker, mergeThread } from "@/lib/trace";
 import type { Bundle } from "@/lib/liveApply";
@@ -23,6 +23,7 @@ export function ThreadPane({
   backHref,
   onToggleTrace,
   traceOpen,
+  desk,
 }: {
   bundle: ConversationBundle | null;
   loading: boolean;
@@ -32,6 +33,8 @@ export function ThreadPane({
   backHref: string;
   onToggleTrace: () => void;
   traceOpen: boolean;
+  /** The desk actions and composer (DeskPanel), rendered under the messages. */
+  desk?: ReactNode;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const id = bundle?.detail.id;
@@ -79,8 +82,7 @@ export function ThreadPane({
   }
 
   const s = bundle.detail;
-  const held = !!s.taken_over_by;
-  const readOnly = s.channel === "eval";
+  const held = s.agent_paused;
   return (
     <section className="pane pane--thread" aria-labelledby="thread-title" id="thread" aria-busy={loading || undefined}>
       <header className="thread__head">
@@ -113,9 +115,11 @@ export function ThreadPane({
       </header>
 
       <div className={`control-strip control-strip--${held ? "ops" : s.state === "HANDOFF" ? "waiting" : s.state === "CLOSED" ? "closed" : "agent"}`}>
-        <ControlBadge takenOverBy={s.taken_over_by} state={s.state} />
+        <ControlBadge takenOverBy={s.agent_paused ? s.taken_over_by : null} paused={s.agent_paused} state={s.state} />
         <span className="control-strip__note">
-          {held
+          {s.channel === "eval"
+            ? "Organiser test conversation: the agent answers the organiser's hooks. Read-only for the desk."
+            : held
             ? "The agent is paused and sends nothing until this conversation is handed back."
             : s.state === "HANDOFF"
               ? "Nobody has taken this over. The agent sends holding replies only and makes no writes."
@@ -141,30 +145,7 @@ export function ThreadPane({
         )}
       </div>
 
-      <div className="composer" role="group" aria-label="Desk actions">
-        <div className="composer__actions">
-          <span id="composer-note" className="composer__note">
-            {readOnly
-              ? "Organiser test conversation: read-only for the desk."
-              : s.state === "CLOSED"
-                ? "This conversation is closed. Nothing more is sent to the customer."
-                : held
-                  ? `${s.taken_over_by} holds this conversation. Replying and handing back are not enabled in this build yet.`
-                  : "Taking over is not enabled in this build yet."}
-          </span>
-          {!readOnly && s.state !== "CLOSED" ? (
-            held ? (
-              <Button variant="secondary" size="sm" disabled aria-describedby="composer-note">
-                Hand back to agent
-              </Button>
-            ) : (
-              <Button variant="ops" size="sm" disabled aria-describedby="composer-note">
-                <Icon name="hand" /> Take over
-              </Button>
-            )
-          ) : null}
-        </div>
-      </div>
+      {desk}
     </section>
   );
 }
