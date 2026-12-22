@@ -1,6 +1,7 @@
 import logging
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from fastapi import FastAPI, Request
@@ -11,6 +12,7 @@ from app.api import webhooks
 from app.config import Settings, get_settings
 from app.db import init_db, session_scope, verify_schema
 from app.errlog import describe
+from app.models import utcnow
 from app.safety.pii import install_log_filter
 
 settings = get_settings()
@@ -24,15 +26,35 @@ def poll_active(cfg: Settings) -> bool:
     return bool(cfg.poll_enabled and cfg.tms_api_key)
 
 
+def autostart_active(cfg: Settings) -> bool:
+    """Auto-start (B-16, C2.7) runs only when switched on, with our key, and with an ingest
+    source for our tenant: polling, or the webhook (mounted with WEBHOOK_SECRET)."""
+    return bool(cfg.autostart_enabled and cfg.tms_api_key and (poll_active(cfg) or cfg.webhook_secret))
+
+
 def retry_active(cfg: Settings) -> bool:
-    """The write-back retry job runs whenever something can create ops: the eval hooks or polling."""
-    return bool(cfg.enable_eval_hooks or poll_active(cfg))
+    """The write-back retry job runs whenever something can create ops: the eval hooks, polling
+    or auto-started conversations."""
+    return bool(cfg.enable_eval_hooks or poll_active(cfg) or autostart_active(cfg))
 
 
-def _make_poll_job(cfg: Settings, clock=time.monotonic):
+def make_autostarter(cfg: Settings, since: datetime):
+    """The AutoStarter for our tenant, on the key's shared client and limiter (C2.2, C2.3)."""
+    from app.ingest.autostart import AutoStarter
+    from app.tms.client import get_client
+
+    return AutoStarter(
+        client=get_client(cfg.tms_api_key), since=since, max_age_min=cfg.autostart_max_age_min,
+        optional_headroom=cfg.tms_optional_headroom, read_deadline_s=cfg.tms_read_deadline_s,
+        lock_timeout_s=cfg.write_deadline_s + 5.0, batch=cfg.autostart_batch,
+    )
+
+
+def _make_poll_job(cfg: Settings, clock=time.monotonic, started_at: datetime | None = None):
     from app.ingest.poller import PollState
 
     state = PollState()
+    since = started_at or utcnow()
 
     def poll_job() -> None:
         try:
@@ -44,8 +66,13 @@ def _make_poll_job(cfg: Settings, clock=time.monotonic):
                 return
             state.last_run = clock()
             client = get_client(cfg.tms_api_key)  # shares the key's limiter with every other caller
+            kwargs = {}
+            if autostart_active(cfg):
+                # Fresh NDRs are greeted within the cycle that ingests them (B-16).
+                kwargs["on_new"] = make_autostarter(cfg, since).on_new
             with session_scope() as s:
-                stats = poll_once(s, client, state=state, max_pages=cfg.poll_max_pages, headroom=cfg.tms_optional_headroom)
+                stats = poll_once(s, client, state=state, max_pages=cfg.poll_max_pages, headroom=cfg.tms_optional_headroom,
+                                  **kwargs)
             log.info("poll: %s", stats)
         except Exception as e:  # noqa: BLE001
             # Type name and frames only: exception text can carry URLs, bodies or bound values.
@@ -69,11 +96,30 @@ def _make_retry_job(cfg: Settings):
     return retry_job
 
 
-def register_jobs(scheduler: BackgroundScheduler, cfg: Settings) -> None:
+def _make_autostart_job(cfg: Settings, started_at: datetime):
+    def autostart_job() -> None:
+        try:
+            with session_scope() as s:
+                stats = make_autostarter(cfg, started_at).sweep(s)
+            if stats.get("attempted") or stats.get("errors"):
+                log.info("autostart: %s", stats)
+        except Exception as e:  # noqa: BLE001
+            log.error("autostart job failed: %s", describe(e))
+
+    return autostart_job
+
+
+def register_jobs(scheduler: BackgroundScheduler, cfg: Settings, started_at: datetime | None = None) -> None:
+    started_at = started_at or utcnow()  # auto-start skips NDRs attempted before this (B-16)
     if poll_active(cfg):
         scheduler.add_job(
-            _make_poll_job(cfg), "interval", seconds=cfg.poll_interval_s, id="poll", max_instances=1, coalesce=True,
+            _make_poll_job(cfg, started_at=started_at), "interval", seconds=cfg.poll_interval_s, id="poll", max_instances=1, coalesce=True,
             replace_existing=True,
+        )
+    if autostart_active(cfg):
+        scheduler.add_job(
+            _make_autostart_job(cfg, started_at), "interval", seconds=cfg.autostart_interval_s, id="autostart",
+            max_instances=1, coalesce=True, replace_existing=True,
         )
     if retry_active(cfg):
         scheduler.add_job(
@@ -128,7 +174,7 @@ def create_app(cfg: Settings | None = None) -> FastAPI:
     def health(request: Request):
         c: Settings = request.app.state.settings
         return {"ok": True, "eval_hooks": c.enable_eval_hooks, "llm": c.llm_provider, "poll": poll_active(c),
-                "orchestrator": eval_api.orchestrator_kind()}
+                "autostart": autostart_active(c), "orchestrator": eval_api.orchestrator_kind()}
 
     return app
 

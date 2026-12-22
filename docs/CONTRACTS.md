@@ -1,5 +1,7 @@
 # Dellivery NDR Rescue: interface contracts
 
+**v2.2 (B-16, auto-start, Wed 23 Dec 2026; additive)**: new C2.7 (auto-start conversations from ingested NDRs, behind `AUTOSTART_ENABLED`, default off), event `auto_start` (C3.5, C6.6 category `ingest`), settings (C3.9), the `autostart` job and `/health` `"autostart"` (C3.11), and a C1.2 lock note (auto-start takes the shipment lock; lock order unchanged). See the change log.
+
 **v2.1 (R-06 fixes to C6–C8, Wed 23 Dec 2026)**: hand-back hook `on_hand_back` (C6.7), demo scope by the `source: "demo"` marker and its own request budget (C8), deny-by-default auth middleware (C6.0), CSRF checks (C6.1), SSE look-back 60 s and C1.3 rule 15, honest metric names (C6.8), retry-hook failure cap (C1.2, C3.5). See the change log.
 
 **v2.0 (C6–C8 added) + v1.3.2 (C1–C5), task B-09 + the R-04 N3 follow-up, Wed 23 Dec 2026**: C6 console API, C7 SSE and polling fallback, C8 demo, written for D5 option A (HTTP Basic, decided by the user) and D1(c) option (i) (demo on the real sandbox key, held on the host for the demo only, paced; amends D1(e)), pending gate R-06. v1.3.2: the retry job runs `apply_retry_success` exactly once per op (`retry_applied` marker, `via: "retry"` on resumed ok events; C1.2, C3.4, C3.5). **v1.3.1 (C1–C5), R-04 N1–N3 fix round, Tue 22 Dec 2026**: never auto-retry a write that never reached the TMS (`outbox.cancel_unsent`), the retry job's `apply_retry_success` hook, the shared 429 pause and the conditional start headroom (C1.2, C1.3 rule 14, C2.2, C2.3, C3.4, C3.5, C4.3). **v1.3 (C1–C5), tasks B-fix4 + B-05, Tue 22 Dec 2026** (v1.2 by B-04, reviewed at gate R-04; v1.1 by B-01, approved on the R-01 re-check). Owner: backend-engineer. Status: **v1.3 records the R-04 / silent-failure fixes, B-05 (retry job, rate headroom, pincode cache, stand-in removal) and the lead's decisions from the conversation-side fix round, pending gate R-05**. Two status-code changes are flagged in C4.3 and C4.4; the `tms_state_unknown` start keyword (C1.1) is new. See the change log.
@@ -79,6 +81,7 @@ Locks live in `app.locks` (B-04). They are process-local (single instance, D2) a
 - `conversation_lock(conversation_id: str, timeout: float | None = None)` is a context manager. It raises `LockBusy` (new, B-04) if not acquired within `timeout` (`None` = wait).
 - `shipment_lock(tenant: str, awb: str, timeout: float | None = None)` is a context manager with the same `LockBusy` behaviour. It is used only inside `outbox.execute`/`outbox.resume` and (v1.3.1) `outbox.cancel_unsent`, which the orchestrator calls while holding the conversation lock (same lock order).
 - **Lock order:** conversation lock, then shipment lock. Nothing acquires a conversation lock while holding a shipment lock.
+- **Auto-start (v2.2, B-16):** `app.ingest.autostart` also takes `shipment_lock(tenant, awb, timeout=WRITE_DEADLINE_S + 5)` around its final checks and the `start_conversation` call (C2.7). It holds no conversation lock and takes none inside, makes no TMS call under the lock (its shipment read happens before), and `start_conversation` takes no lock (above), so the lock order holds. While it is held, an `outbox.execute` on the same shipment waits (bounded by its own deadline), never the other way round. (The `app/locks.py` docstring, "used only inside outbox", predates this.)
 
 **Order of operations inside `outbox.execute`** (B-04 builds this around B-03's logic). Everything happens inside one `Deadline(settings.write_deadline_s)`, which the caller may also pass in:
 1. Normalise the payload and compute the Idempotency-Key.
@@ -330,6 +333,39 @@ So with 28 slots, reads stop at 20 used and optional reads at 12 used; writes al
 - `write_landed(action, payload, shipment_or_summary)` and `existing_reattempt(shipment) -> {date, slot, count, source} | None` (C3.4 guard).
 - `log_path(path)`: path template for logs, never the AWB or pincode.
 
+### C2.7 Auto-start from ingest (B-16, v2.2; built)
+
+Module `app.ingest.autostart`. Greets a fresh NDR of **our own tenant** (`key_fingerprint(TMS_API_KEY)`) without waiting for the customer, through the C1 `start_conversation` (`channel="web"`, no key). Eval tenants are never auto-started: they start through the hooks (C4.3).
+
+**Switches.** `AUTOSTART_ENABLED` (default **false**). It is active (`app.main.autostart_active(cfg)`) only with the flag on, `TMS_API_KEY` set, **and** an ingest source for our tenant: `POLL_ENABLED` (C3.11) or the webhook (mounted with `WEBHOOK_SECRET`). On the host polling stays off (D1(e), C8), so until the webhook is registered (B-15) auto-start does nothing there even with the flag on. With it active the retry job is registered too (`retry_active`).
+
+**Entry points** (one path for every ingest source):
+- `AutoStarter(client, since, *, max_age_min, optional_headroom, read_deadline_s, lock_timeout_s, batch)`; `app.main.make_autostarter(cfg, since)` builds it on `get_client(TMS_API_KEY)` (the key's shared limiter).
+- `AutoStarter.on_new(session, shipment) -> str`: the callback for an NDR `upsert_ndr` has just reported as new. The poll job passes it as `poll_once(on_new=...)` when auto-start is active, so a fresh NDR is greeted **in the cycle that ingests it**. **For B-15:** the webhook route may call it the same way after `upsert_ndr(...)` returned `is_new=True` and the session was committed (with `make_autostarter(cfg, started_at)`; `started_at` is in the poll/autostart job closures today, B-15 may move it to `app.state`). It commits the session and **never raises**.
+- `AutoStarter.sweep(session) -> dict`: the scheduled `autostart` job (`AUTOSTART_INTERVAL_S`, 60 s), at most `AUTOSTART_BATCH` (5) start attempts per pass. It re-tries deferred starts and picks up our tenant's NDRs ingested without a callback (today's webhook route). Candidates: `tenant` = ours, `tms_status == "NDR"`, `attempted_at` in the window, not yet started, not demo.
+- Helpers: `already_started(session, shipment)`, `marker(session, shipment, ndr_id=None)`, `has_conversation_for_ndr`, `is_demo_shipment` (the C8 marker).
+
+**Order of checks for one NDR** (`on_new`):
+1. Commit the caller's session.
+2. **Window:** skip (`stale`, no marker) when `attempted_at` is before service start minus `CLOCK_SKEW_S` (120 s). Service start = when the jobs were registered; a restart moves it, so NDRs attempted while the service was down are not auto-started. Not our tenant: `stale` too.
+3. **Demo shipment** (C8 marker): skip (`demo`, no marker); the demo route starts its own conversation.
+4. **Already started** (below): `exists`.
+5. **Too old:** `attempted_at` older than `AUTOSTART_MAX_AGE_MIN` (720): marker `expired`.
+6. **Local opt-out** (`OptOut` row for `(tenant, awb)`, C3.7): marker `opted_out`, **no conversation and no TMS call**.
+7. **TMS shipment read**, outside any lock: `get_shipment(awb, deadline=Deadline(TMS_READ_DEADLINE_S), headroom=TMS_OPTIONAL_HEADROOM, wait=False)`, an **optional read** in the C2.3 table (non-blocking; leaves 16 slots free). If it is skipped for budget or fails: `deferred`, **no marker, no conversation**; the sweep tries again. Auto-start **never greets with the TMS state unknown** (`tms_state_unknown` is never passed): an outbound first contact to a customer who may have opted out in the TMS is not made blind. (The eval start route keeps its own rule, C2.3.)
+8. Under `shipment_lock(tenant, awb, timeout=WRITE_DEADLINE_S + 5)` (busy: `busy`, retried by the sweep), on freshly read rows (`populate_existing`):
+   - the shipment's `ndr_id` changed meanwhile: `superseded` (the newer NDR has its own start);
+   - already started: `exists`; local opt-out: marker `opted_out`;
+   - TMS `status != "NDR"` and not opted out: marker `not_open` with `tms_status` (the NDR was resolved elsewhere; no proactive message);
+   - otherwise `start_conversation(session, shipment, channel="web", tms_shipment=<read>, now=...)`. A TMS `opted_out: true` gives the C1.3 rule 12 result (a `CLOSED` conversation, outcome `opt_out`, **no message**, the `OptOut` row with `source="tms"`): marker `opted_out_tms`. Otherwise marker `started`. The marker is added and committed **in the same transaction** as the conversation.
+   - `start_conversation` raising: rolled back, logged with an error id (type and frames only), marker `error`; **not retried automatically** (ops see it on the timeline).
+
+**Idempotency (never twice per (tenant, AWB, ndr_id)).** An NDR counts as started when it has an `auto_start` marker with a final result (`started`, `opted_out_tms`, `opted_out`, `not_open`, `expired`, `error`) for its `ndr_id`, **or** any conversation on the shipment created at or after that NDR's `ndr_received` event (so a demo, console or eval start on the same tenant also counts). The final decision is made under the shipment lock, so concurrent poll, webhook and sweep calls for one NDR start one conversation (tested with 4 threads). A later failed attempt on the same AWB is a new `ndr_id` and gets its own start. No model change: the marker is a timeline event; the lock is process-local, which holds for the single instance (D2).
+
+**Messages.** An auto-started conversation is `channel="web"`; its greeting is stored and shown in the console, with `delivered: false` (C6.5): there is no outbound customer channel yet.
+
+**Budget.** One optional shipment read per started NDR, plus nothing else (`start_conversation` makes no TMS call). Writes, the write path's reads and the eval start route keep priority by construction (C2.3).
+
 ---
 
 ## C3 Shared data
@@ -526,6 +562,7 @@ A `duplicate_blocked` result on `resume` (another booking for the NDR exists) ma
 | `type` | Written by | Required `detail` keys |
 |---|---|---|
 | `ndr_received` | ingest (exists) | `ndr_id`, `reason_code`, `courier_remark`, `attempt_no`, `source` (`poll`, `webhook`, `eval`, `demo`) |
+| `auto_start` | ingest auto-start (B-16, v2.2) | `ndr_id`, `result` (`started`, `opted_out_tms`, `opted_out`, `not_open`, `expired`, `error`), `conversation_id` (str or null). Optional: `messages` (int, agent messages the start created), `tms_status` (on `not_open`), `error_id` (on `error`). One per (shipment, `ndr_id`); the C2.7 idempotency marker |
 | `conversation_started` | orchestrator start | `channel`, `language`, `opted_out` (bool); `tms_state_unknown` (bool, v1.3, C1.1) |
 | `intent` | orchestrator | `intent`, `language`, `source` (`rules`/`llm`), `message_id`; optional `address_note: true` (v2.1, C-05b) |
 | `slot_checked` | orchestrator | `date`, `slot`, `result` (`app.agent.slots.check` value: `ok`, `past`, `too_far`, `sunday`, `bad_slot`, `slot_passed`), `alternative` (`{date, slot}` or null) |
@@ -645,6 +682,7 @@ class OptOut(SQLModel, table=True):
   | `TMS_READ_DEADLINE_S` | 8 | all reads of one message turn, or one read call by default |
   | `START_DEADLINE_S` | 20 | the start route's reads |
 
+- **Added by B-16 (built, v2.2):** `AUTOSTART_ENABLED` (false), `AUTOSTART_MAX_AGE_MIN` (720), `AUTOSTART_INTERVAL_S` (60), `AUTOSTART_BATCH` (5). See C2.7.
 - **Added by B-05 (built, v1.3):**
 
   | Setting | Default | Covers |
@@ -672,7 +710,8 @@ class OptOut(SQLModel, table=True):
 - `app.state.settings`: the `Settings` the app was built with. The eval flag gate reads `request.app.state.settings.enable_eval_hooks` per request.
 - `app.state.scheduler`: the APScheduler `BackgroundScheduler`; jobs are registered at startup (`poll` only when `POLL_ENABLED` and `TMS_API_KEY`; `retry` when the eval hooks or polling are on, `app.main.retry_active`), and it starts only if it has jobs.
 - **Polling (B-05):** the `poll` job keeps a `app.ingest.poller.PollState` cursor across cycles and calls `poll_once(session, client, *, state, max_pages=POLL_MAX_PAGES, headroom=TMS_OPTIONAL_HEADROOM)`: every request is `status=open`; catch-up from page 1 at most `max_pages` per cycle; once caught up, each cycle starts one page before the last page seen (fresh NDRs are appended to the last page; a feed that shrank moves the cursor back by its `total`); upserts dedupe by `ndr_id`; a page request that cannot leave the optional headroom free ends the cycle with no request (`skipped_budget`). Once caught up, a cycle runs at most every `POLL_IDLE_INTERVAL_S`. The client is `get_client(TMS_API_KEY)`, sharing the key's limiter.
-- `GET /health` → `{"ok": true, "eval_hooks": bool, "llm": str, "poll": bool, "orchestrator": "real" | "missing"}`. `"poll"` is true only when polling is active; **changed in v1.3:** `"orchestrator"` is `"missing"` (was `"stand-in"`) when the module does not exist, which can only happen with the hooks off (C1).
+- **Auto-start (B-16, v2.2):** with `app.main.autostart_active(cfg)` the poll job passes `on_new=AutoStarter.on_new` to `poll_once`, and an `autostart` job runs `AutoStarter.sweep` every `AUTOSTART_INTERVAL_S` (C2.7). `register_jobs(scheduler, cfg, started_at=None)` records the service start used by both. `poll_once` tallies string results of `on_new` in `stats["on_new"]`.
+- `GET /health` → `{"ok": true, "eval_hooks": bool, "llm": str, "poll": bool, "autostart": bool (v2.2), "orchestrator": "real" | "missing"}`. `"poll"` is true only when polling is active; **changed in v1.3:** `"orchestrator"` is `"missing"` (was `"stand-in"`) when the module does not exist, which can only happen with the hooks off (C1).
 - Startup: `init_db()`, the PII log filter, `app.db.verify_schema()`, then the orchestrator check (C1; fails with the hooks on and no orchestrator). `app.db.missing_schema(bind=None) -> list[str]` returns the `table` or `table.column` names the models define but the database lacks (names only, never values); `verify_schema` logs each and raises `app.db.SchemaMismatch` (a `RuntimeError`), so a model change deployed without the DB reset fails startup and the host keeps the previous deploy (`docs/DEPLOY.md` section 6).
 - The eval router is always mounted; its dependency answers 404 unless the flag is on (C4.2 option b). The webhook router is mounted only with `WEBHOOK_SECRET`.
 
@@ -873,6 +912,7 @@ Every per-attempt HTTP timeout is capped at the time left. **No TMS request star
 | `app.agent.orchestrator.on_hand_back(session, conv, *, now=None) -> None` (C6.7.1, v2.1); event `hand_back_applied`; `handoff_resumed.reason`; `intent.address_note` | orchestrator | C-05b (built) |
 | `outbox.RETRY_HOOK_FAILED`, `RETRY_HOOK_MAX_FAILURES`, `_hook_failures`; event `retry_hook_failed` (C1.2, v2.1) | outbox | R-06 F8 (built) |
 | settings `CONSOLE_USER`, `CONSOLE_PASSWORD`, `ENABLE_API_DOCS`, `AUTH_FAIL_MAX` (B-08); `CONSOLE_LOCK_WAIT_S`, `SLA_FIRST_CONTACT_MIN`, `SLA_RESOLVE_MIN`, `RTO_COST_INR`, `MESSAGE_COST_INR`, `SSE_POLL_S`, `SSE_LOOKBACK_S` (60), `SSE_HEARTBEAT_S` (B-10); `ENABLE_DEMO`, `DEMO_MIN_INTERVAL_S`, `DEMO_BUDGET_PER_MIN` (B-11); `/health` `"console_auth"` (B-08) | config | as listed |
+| `app.ingest.autostart` (`AutoStarter`, `on_new`, `sweep`, `already_started`, `marker`, `is_demo_shipment`, `CLOCK_SKEW_S`); `app.main.autostart_active`, `make_autostarter`, the `autostart` job; event `auto_start`; settings `AUTOSTART_ENABLED`, `AUTOSTART_MAX_AGE_MIN`, `AUTOSTART_INTERVAL_S`, `AUTOSTART_BATCH`; `/health` `"autostart"`; `poll_once` `stats["on_new"]` | ingest, app | B-16 (built, v2.2) |
 | `TmsClient.stats` `server_errors`, `last_error_at`, `last_error_status`; a read-only accessor over the client cache | client | B-13 |
 
 Names B-03 added (merged `16096bc`), relied on here (see also C2.6):
@@ -1186,7 +1226,7 @@ Returns the `TimelineEvent` rows with this `conversation_id`, plus the rows of t
 
   | `category` | Types |
   |---|---|
-  | `ingest` | `ndr_received` |
+  | `ingest` | `ndr_received`, `auto_start` (v2.2) |
   | `conversation` | `conversation_started`, `conversation_closed`, `context_corrupt`, `reminder` |
   | `understanding` | `intent` |
   | `slot` | `slot_checked`, `pincode_checked` |
@@ -1509,3 +1549,4 @@ Same 404 rule as C8.3 (demo conversations only); no TMS call, so no budget. (The
   - **F8 outbox (C1.2, C3.5), built with tests:** the `retry_applied` marker is re-checked in `_apply_hook` under the lock before the hook runs; a raising hook leaves a `retry_hook_failed {op_id, error_id}` event in its own commit; 3 of them stop the hook for that op (shown in C6.6 category `retry`, "conversation not updated").
   - **F9 (C6.5):** example ops text is neutral; ops send returns `warnings` (`booking_claim_without_confirmed_op`), a warning, never a block.
   - **C-05b catch-up (lead-approved):** `handoff_resumed.reason` (`unclear`/`hand_back`), `intent.address_note`, handoff reason `cancel_unconfirmed` listed (and `tms_unavailable` for a failed pincode read); C3.4 address payload from the orchestrator is `{line1, landmark?, pincode}`, the outbox fills `city` from `Shipment.address_city` (known limitation until C-10: a new pincode in another city keeps the old city).
+- **v2.2 (Wed 23 Dec 2026, B-16; additive).** New C2.7: auto-start conversations for fresh NDRs of our own tenant, behind `AUTOSTART_ENABLED` (default off) and only with an ingest source (polling or the webhook). One entry point for poll and webhook (`AutoStarter.on_new`) plus a scheduled `sweep`. Skips NDRs attempted before service start (120 s skew allowance), demo shipments, NDRs older than `AUTOSTART_MAX_AGE_MIN`; local opt-out checked before any TMS call; the TMS shipment read is an optional read (C2.3) and a skipped/failed read defers the start instead of greeting blind. At most one start per (tenant, AWB, ndr_id): `auto_start` marker event plus conversation-after-NDR check, decided under the shipment lock. C1.2 lock note (auto-start takes the shipment lock; order unchanged), C3.5 event `auto_start`, C3.9 settings, C3.11 `autostart` job and `/health` `"autostart"`, C6.6 category `ingest` gains `auto_start`. No model change. Consumers: B-10 (category, timeline rendering), B-11 (demo NDRs are skipped through the C8 marker), B-15 (webhook may call `on_new`), C-07 (the auto-started greeting sets `first_contact_at`; reminders apply as for any `web` conversation).

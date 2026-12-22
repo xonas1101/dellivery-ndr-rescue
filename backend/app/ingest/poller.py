@@ -9,6 +9,9 @@ B-05 (CONTRACTS C2.3, FINDINGS #9):
 - Polling is the lowest-priority traffic on the key: each page request is non-blocking and
   is made only if `headroom` limiter slots stay free afterwards. Otherwise the cycle stops
   where it is (the cursor keeps its place) and the next cycle continues.
+- `on_new(session, shipment)` is called for each NDR this cycle ingested as new, after its
+  page is committed (B-16: `app.ingest.autostart.AutoStarter.on_new`). It may commit and must
+  not raise; a string it returns is tallied in `stats["on_new"]`.
 """
 from __future__ import annotations
 
@@ -34,7 +37,7 @@ class PollState:
     last_run: float = field(default=float("-inf"))  # monotonic time of the last cycle (the job's idle interval)
 
 
-def poll_once(session: Session, client: TmsClient, on_new: Callable[[Session, Shipment], None] | None = None,
+def poll_once(session: Session, client: TmsClient, on_new: Callable[[Session, Shipment], object] | None = None,
               max_pages: int | None = None, state: PollState | None = None, headroom: int | None = None) -> dict:
     """One poll cycle. Commits once per page; upserts make re-runs safe.
 
@@ -65,7 +68,10 @@ def poll_once(session: Session, client: TmsClient, on_new: Callable[[Session, Sh
             stats["new"] += len(fresh)
             if on_new:
                 for shipment in fresh:
-                    on_new(session, shipment)
+                    result = on_new(session, shipment)
+                    if isinstance(result, str):
+                        tally = stats.setdefault("on_new", {})
+                        tally[result] = tally.get(result, 0) + 1
             nxt = got.get("next_page")
             if nxt is None:
                 # End of the feed: remember the last page by the feed's own total, so a feed that
