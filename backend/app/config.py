@@ -34,6 +34,13 @@ class Settings(BaseSettings):
     poll_max_pages: int = 5
     poll_idle_interval_s: int = 300  # once caught up, a cycle runs at most this often
 
+    # Auto-start (B-16, CONTRACTS C2.7): greet fresh NDRs of our own tenant. Off by default; it
+    # also needs TMS_API_KEY and an ingest source (POLL_ENABLED or the webhook's WEBHOOK_SECRET).
+    autostart_enabled: bool = False
+    autostart_max_age_min: float = 720.0  # NDRs attempted longer ago than this are never auto-started
+    autostart_interval_s: int = 60  # the sweep job (deferred starts, webhook-ingested NDRs)
+    autostart_batch: int = 5  # start attempts per sweep at most
+
     # Retry job (B-05, CONTRACTS C2.4, C3.4)
     retry_interval_s: int = 30
     retry_batch: int = 10  # ops resumed per pass at most
