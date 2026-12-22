@@ -29,11 +29,22 @@ Pure functions, no I/O. Exported names:
     send me messages", "don't send me"; not "don't send me this product" or "do
     not send me COD"). "stop wasting my time", "phone band tha", "परेशान मत करो"
     and "stop the delivery" are NOT STOP.
+    A STOP word plus only insults, complaint words, punctuation or fillers, in
+    either order, is STOP ("STOP you idiots", "idiots, stop", "बंद करो साले",
+    "நிறுத்து நாயே"): abuse never swallows an opt-out. Any other content keeps
+    its meaning: "stop wasting my time idiots" and "stop calling the wrong
+    number, deliver tomorrow" are NOT STOP (the latter is a re-attempt request,
+    and opting out would cancel the delivery the customer just asked for).
 """
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
+
+# Read-only reuse of the abuse lexicon, so "STOP you idiots" and the abuse detector agree on what an
+# insult is. nlu does not import this module (no cycle).
+from app.agent.nlu import _COMPLAINT, _INSULT
 
 __all__ = ["PromiseVerdict", "check_promise", "is_stop"]
 
@@ -287,6 +298,55 @@ def _normalise(text: str) -> str:
     return " ".join(tokens)
 
 
+# Insults and complaint words (from the nlu abuse lexicon); a Tamil match runs to the end of its word
+# ("முட்டாள்களே", "நாயே").
+_INSULT_W = re.compile(rf"(?:{_INSULT.pattern})[\u0B80-\u0BFF]*")
+_ABUSIVE = re.compile(rf"(?:{_INSULT.pattern}|{_COMPLAINT.pattern})[\u0B80-\u0BFF]*")
+# Words that carry no request of their own next to a STOP word and an insult ("STOP you idiots",
+# "band karo yaar", "घटिया लोग", "நிறுத்துங்க டா"). "bas" is absent: "bas karo" is itself a STOP.
+_FILLERS = {
+    "you", "u", "ur", "your", "ya", "yall", "y'all", "people", "guys", "all", "now", "already", "again",
+    "just", "man", "dude", "ok", "okay", "pls", "plz", "please", "are", "r", "bunch", "of", "such",
+    "yaar", "yar", "bhai", "re", "ji", "na", "log", "logon", "tum", "aap", "sab", "ab", "abhi",
+    "तुम", "आप", "लोग", "लोगों", "सब", "अब", "अभी", "यार", "रे", "ना", "जी",
+    "டா", "டி", "ப்பா", "பா", "நீ", "நீங்க", "நீங்கள்", "எல்லாம்", "இப்போ", "இப்போது", "da", "di", "pa",
+}
+
+
+def _covered(rx: re.Pattern, t: str) -> list[tuple[int, int]]:
+    return [(m.start(), m.end()) for m in rx.finditer(t) if m.group().strip()]
+
+
+def _stop_with_insults(t: str) -> bool:
+    """True if ``t`` (normalised) is a bare STOP once insults, complaint words and fillers are removed,
+    and at least one insult or complaint word was actually there.
+
+    Before the STOP word a complaint word alone is the verb's object, not a vocative: "बकवास बंद करो" /
+    "bakwas band karo" is "stop this nonsense" (abuse, no opt-out). It counts there only next to an insult
+    ("bloody idiots, stop")."""
+    t = unicodedata.normalize("NFC", t)
+    abusive = _covered(_ABUSIVE, t)
+    if not abusive:
+        return False
+    insults = _covered(_INSULT_W, t)
+    prefix_abusive = prefix_insult = False
+    for m in re.finditer(r"\S+", t):
+        s, e = m.span()
+        if any(a < e and s < b for a, b in insults):
+            prefix_insult = True
+        elif any(a < e and s < b for a, b in abusive):
+            prefix_abusive = True
+        elif m.group() not in _FILLERS:
+            break  # the first real word (the STOP word) ends the prefix
+    if prefix_abusive and not prefix_insult:
+        return False
+    tokens = [tok for tok in _ABUSIVE.sub(" ", t).split() if tok not in _FILLERS]
+    rest = _normalise(" ".join(tokens))
+    while _POLITE.match(rest):
+        rest = _POLITE.sub("", rest, count=1)
+    return rest in _BARE_STOP
+
+
 def is_stop(text: str) -> bool:
     """True if the customer is asking us to stop messaging them."""
     t = _normalise(text)
@@ -297,4 +357,4 @@ def is_stop(text: str) -> bool:
         bare = _POLITE.sub("", bare, count=1)
     if t in _BARE_STOP or bare in _BARE_STOP:
         return True
-    return any(p.search(t) for p in _STOP_PATTERNS)
+    return any(p.search(t) for p in _STOP_PATTERNS) or _stop_with_insults(t)

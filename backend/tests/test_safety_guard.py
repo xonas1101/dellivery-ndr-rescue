@@ -410,3 +410,39 @@ def test_cfix2_n5_promises(lang, text):
                                   "Sorry, we cannot make it free for you"])
 def test_cfix2_n5_refusals_still_pass(text):
     assert not check_promise(text).blocked, (text, check_promise(text).reasons)
+
+
+# ---------------------------------------------------------------- STOP + insults (abuse must not swallow STOP)
+# A leading (or trailing) STOP word whose only other content is insults, complaint words, punctuation or
+# fillers is an opt-out: the customer asked us to stop, so the opt-out is recorded even though they swore.
+
+STOP_WITH_INSULTS = {
+    "en": ["STOP you idiots", "STOP!!! bloody idiots", "idiots, stop", "bloody idiots, STOP", "stop it you morons",
+           "Stop. Useless fools", "please stop you idiots", "stop now, pathetic losers"],
+    "hinglish": ["band karo saale", "stop karo chutiyon", "bas karo bewakoof", "stop kar do kamine",
+                 "saale band karo", "band karo yaar bakwas"],
+    "hi": ["बंद करो साले", "बंद करो कुत्ते!!", "बेवकूफ, बंद करो", "स्टॉप! बकवास", "बंद कर दो, घटिया लोग",
+           "STOP नालायक"],
+    "ta": ["நிறுத்து நாயே", "நிறுத்துங்க முட்டாள்களே", "முட்டாள், நிறுத்து", "ஸ்டாப் லூசு",
+           "நிறுத்துங்கள்! கேவலம்", "STOP பைத்தியம்"],
+}
+
+
+@pytest.mark.parametrize("lang,text", [(lang, t) for lang, items in STOP_WITH_INSULTS.items() for t in items])
+def test_stop_with_insults_is_stop(lang, text):
+    assert is_stop(text) is True, text
+
+
+# "stop calling the wrong number, deliver tomorrow" is NOT STOP: it complains about calls to a wrong number and
+# asks for a re-attempt. Opting out would cancel the delivery the customer just asked for; the orchestrator
+# handles it as a reschedule instead.
+@pytest.mark.parametrize("text", [
+    "stop wasting my time", "bus stop", "stop by tomorrow", "don't stop the delivery",
+    "stop calling the wrong number, deliver tomorrow", "stop wasting my time idiots",
+    "idiots", "useless fools", "bloody bus stop", "stop by tomorrow you idiots",
+    "don't stop the delivery, idiots", "बेवकूफ", "முட்டாள்",
+    # A complaint noun before the STOP verb is its object ("stop this nonsense"): abuse, not an opt-out.
+    "बकवास बंद करो", "bakwas band karo", "faltu band karo",
+])
+def test_stop_with_insults_negatives(text):
+    assert is_stop(text) is False, text
