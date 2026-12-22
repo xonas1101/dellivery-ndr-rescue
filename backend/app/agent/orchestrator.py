@@ -743,6 +743,11 @@ def _active_turn(session: Session, client: TmsClient, conv: Conversation, shipme
             if soft:
                 ctx["soft_handoff"] = True
             turn.send("handoff", lang)
+        elif pending:
+            # I-01: a question or an unreadable turn while a confirm-back is open ("Kitna amount hai?",
+            # "Is that the full amount?") gets the same confirm-back again, re-validated, instead of
+            # the generic clarify that dropped it. It still counts toward MAX_UNCLEAR. No write.
+            _repropose(session, conv, ctx, turn, lang, pending, now)
         else:
             if expecting_address:
                 ctx["expecting"] = "address"  # keep reading the next turn leniently as an address

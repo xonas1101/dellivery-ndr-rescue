@@ -442,7 +442,7 @@ def test_not_ordered_declined_asks_for_a_day_and_never_writes_rto(fake, pin):
 def test_not_ordered_second_time_is_the_plain_return_confirm(fake, pin):
     _, cid = conv(reason="CUSTOMER_REFUSED")
     say(cid, "I never ordered this", pin)
-    say(cid, "hmm", pin)  # the question is dropped
+    say(cid, "What is the cricket score?", pin)  # the question is dropped (an unclear turn re-asks it since I-01)
     assert say(cid, "I didn't order it", pin) == [templates.render("confirm_rto", "en", brand="Plum")]
     assert fake.calls == []
 

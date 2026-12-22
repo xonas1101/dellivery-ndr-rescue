@@ -38,11 +38,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--rate-limit", type=int, default=None,
                    help="real limits: our limiter at N/min with real sleeps, the mock at 30/min")
     p.add_argument("--ci", action="store_true", help="also print a one-line JSON summary as the last line")
-    p.add_argument("--data", default=str(replay.DATA_FILE))
+    p.add_argument("--data", default=str(replay.DATA_FILE),
+                   help=f"cases file (default the gold set); the I-01 adversarial set is {replay.ADVERSARIAL_FILE.relative_to(ROOT)}")
     p.add_argument("--out", default=str(replay.RESULTS_DIR), help="results directory (gitignored)")
     p.add_argument("--no-save", action="store_true")
     p.add_argument("--progress", action="store_true", help="print one line per case")
     p.add_argument("--verbose", action="store_true", help="show app/httpx warnings (retries under chaos)")
+    p.add_argument("--all-failures", action="store_true", help="list every failure (default: the first 25)")
     return p.parse_args(argv)
 
 
@@ -53,7 +55,7 @@ def main(argv: list[str] | None = None) -> int:
     replay.prepare_env(hooks=args.mode == "hooks")  # before any app import (C2.5 item 1)
     if not args.verbose:
         # Under chaos the client logs every retried 5xx; keep the report readable.
-        for name in ("app", "tms", "writeback", "poller", "httpx"):
+        for name in ("app", "agent", "tms", "writeback", "poller", "httpx", "apscheduler"):
             logging.getLogger(name).setLevel(logging.ERROR)
     try:
         cases = replay.load_cases(args.data, actions=_csv(args.actions), cases=_csv(args.cases), limit=args.limit)
@@ -82,7 +84,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args.mode == "orchestrator":
         report.config["orchestrator"] = args.orchestrator or replay.DEFAULT_ORCHESTRATOR
-    print(replay.format_report(report))
+    print(replay.format_report(report, max_failures=None if args.all_failures else 25))
     if not args.no_save:
         print(f"Results: {replay.save(report, args.out)}")
     if args.ci:

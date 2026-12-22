@@ -51,7 +51,11 @@ _RELATIVE_DAYS = {
     0: ["today", "tdy", "tonight", "tonite", "aaj", "आज", "இன்று", "இன்றைக்கு", "இன்னைக்கு"],
     1: ["tomorrow", "tomorow", "tommorow", "tommorrow", "tmrw", "tmr", "tmw", "tmrow", "tomm", "kal", "kl", "कल",
         "நாளை", "நாளைக்கு", "naalai", "nalai", "nalaiku", "naalaiku", "naalaikku"],
+    # I-01: misspellings of "day after tomorrow" must never fall back to "tomorrow" (+1) on the second word.
     2: ["day after tomorrow", "day after tmrw", "day after", "parso", "parson", "parsoon", "parsu",
+        *[f"{a} {t}" for a in ("day after", "day aftr", "day afer", "day afterr", "dayafter")
+          for t in ("tomorow", "tommorow", "tommorrow", "tomorrw", "tmrw", "tmr", "tomorrow")],
+        "day aftr", "day afer", "dayafter",
         "परसों", "परसो", "நாளை மறுநாள்", "நாளைமறுநாள்", "நாளன்னைக்கு"],
     3: ["narso", "narson", "नरसों"],
 }
@@ -67,10 +71,13 @@ _WEEKDAY_WORDS = {  # date.weekday() numbering: Monday = 0
 }
 _SLOT_WORDS = {
     "morning": ["morning", "mrng", "subah", "subha", "subeh", "sube", "savere", "sawere", "सुबह",
-                "सवेरे", "காலை", "kaalai"],
+                "सवेरे", "காலை", "kaalai",
+                "subh", "mornin", "mornng", "morng", "morming", "moring"],  # I-01 typos
     "afternoon": ["afternoon", "noon", "post lunch", "after lunch", "dopahar", "dopehar", "dupahar", "dophar", "दोपहर",
+                  "aftrnoon", "afternon", "afternun", "aftrnun", "afternoun", "dopaher", "dopehr",  # I-01 typos
                   "மதியம்", "மத்தியானம்", "பிற்பகல்"],
     "evening": ["evening", "evng", "eve", "shaam", "sham", "शाम", "மாலை", "சாயங்காலம்", "சாயந்திரம்",
+                "evenin", "evning", "evenng", "evning", "eveing", "shaaam",  # I-01 typos
                 "maalai", "tonight", "tonite", "night", "nite", "raat", "रात", "ராத்திரி", "இரவு"],
 }
 _MONTH_WORDS = {
