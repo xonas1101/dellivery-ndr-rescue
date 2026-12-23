@@ -20,6 +20,23 @@ jobs:
         working-directory: backend
         run: python -m pytest -q
 
+  # The agent replayed over the 300 gold and 64 robustness conversations against the mock TMS with
+  # chaos on (C-12). Fails below 90% accuracy, or on any wrong write or double booking.
+  eval-accuracy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - run: pip install -r backend/requirements.txt
+      - name: Replay gold and extra conversations
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python eval/run.py --ci --no-save
+
   # The same suite against a real Postgres (R-00 F10): naive/aware datetimes, unique
   # races and DDL differ from SQLite. conftest.py uses DATABASE_URL only when it points
   # at a local Postgres like this service container.
