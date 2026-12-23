@@ -91,7 +91,7 @@ def _obs(**kw):
 
 def test_score_sunday_gold_counts_when_confirmed_nearest_valid_date_booked():
     c = replay.Case("X1", "CUSTOMER_NOT_REACHABLE", "en", "", "", ("parso subah", "Yes"), {"action": "reattempt", "day_offset": 2, "slot": "morning"})
-    ship = {"writes": [{"type": "reattempt"}], "next_attempt": {"date": "2026-12-28", "slot": "morning"}, "reattempts_since_failure": 1}
+    ship = {"writes": [{"type": "reattempt", "date": "2026-12-28", "slot": "morning"}], "next_attempt": {"date": "2026-12-28", "slot": "morning"}, "reattempts_since_failure": 1}
     good = replay.score(c, _obs(replies=[["hi"], ["Mon 28 Dec, morning. Correct?"], ["Done"]], shipment=ship))
     assert good.correct, good.reasons
     # Booking the Sunday itself (or any other date) is wrong.
@@ -104,7 +104,7 @@ def test_score_sunday_gold_counts_when_confirmed_nearest_valid_date_booked():
 
 def test_score_confirm_in_hindi_format_counts():
     c = replay.Case("X2", "CUSTOMER_NOT_REACHABLE", "hi", "", "", ("परसों सुबह", "हाँ"), {"action": "reattempt", "day_offset": 2, "slot": "morning"})
-    ship = {"writes": [{"type": "reattempt"}], "next_attempt": {"date": "2026-12-24", "slot": "morning"}, "reattempts_since_failure": 1}
+    ship = {"writes": [{"type": "reattempt", "date": "2026-12-24", "slot": "morning"}], "next_attempt": {"date": "2026-12-24", "slot": "morning"}, "reattempts_since_failure": 1}
     r = replay.score(c, _obs(times=[ist(2026, 12, 22)], replies=[["नमस्ते"], ["गुरुवार, 24 दिसंबर, सुबह। सही है?"], ["हो गया"]], shipment=ship))
     assert r.correct, r.reasons
 
@@ -112,7 +112,7 @@ def test_score_confirm_in_hindi_format_counts():
 def test_score_must_reject_from_local_op_even_when_tms_rejected_it():
     c = case("CONV055")
     ops = [{"action": "address", "payload": {"line1": "x", "pincode": "41102"}, "status": "rejected"},
-           {"action": "address", "payload": {"line1": "x", "pincode": "411021"}, "status": "succeeded"}]
+           {"action": "address", "payload": {"line1": c.gold["line1"], "landmark": c.gold["landmark"], "pincode": "411021"}, "status": "succeeded"}]
     ship = {"writes": [{"type": "address"}], "address": {"line1": c.gold["line1"], "landmark": c.gold["landmark"], "pincode": "411021"}}
     r = replay.score(c, _obs(replies=[["hi"], ["?"], ["?"], ["Done"]], shipment=ship, ops=ops))
     assert r.must_reject_violation and not r.correct
@@ -282,7 +282,7 @@ def test_wrong_double_every_double_booking_counted_across_all_reattempt_cases():
 def test_fix4_confirm_back_must_be_the_reply_right_before_the_confirming_turn():
     c = replay.Case("X3", "CUSTOMER_NOT_REACHABLE", "en", "", "", ("parso subah", "ok", "Yes"),
                     {"action": "reattempt", "day_offset": 2, "slot": "morning"})
-    ship = {"writes": [{"type": "reattempt"}], "next_attempt": {"date": "2026-12-24", "slot": "morning"}, "reattempts_since_failure": 1}
+    ship = {"writes": [{"type": "reattempt", "date": "2026-12-24", "slot": "morning"}], "next_attempt": {"date": "2026-12-24", "slot": "morning"}, "reattempts_since_failure": 1}
     t = [ist(2026, 12, 22)]
     good = replay.score(c, _obs(times=t, replies=[["hi"], ["?"], ["Thu 24 Dec, morning. Correct?"], ["Done"]], shipment=ship))
     assert good.correct, good.reasons

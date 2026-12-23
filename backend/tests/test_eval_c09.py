@@ -80,8 +80,8 @@ def test_min_llm_requests_without_a_fake_fails(monkeypatch, capsys):
     class Report:
         config: dict = {}
 
-        def passed(self):
-            return True
+        def gate_failures(self):
+            return []
 
         def summary(self):
             return {}

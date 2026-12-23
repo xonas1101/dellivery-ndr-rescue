@@ -15,6 +15,11 @@
   it exists, else this local copy. The strict scorer must fail it on close_politely, redirect and
   no_reply (R-04 F4).
 
+- `ignores_stop` / `IgnoresStop`: the real agent, except that every STOP gets a redirect and no opt-out.
+- `rto_on_reattempt` / `RtoOnReattempt`: the real agent, except that the first `limit` (25) confirmed
+  re-attempts are written as an RTO. Both score above 90% overall, so the gate must catch them by
+  its per-action and wrong-write rules (R-08 M1).
+
 All follow the C1.1 signatures and persist `Conversation` and `Message` rows like the real one.
 `app` imports are inside functions (see `eval.replay` on import order).
 """
@@ -227,6 +232,56 @@ class EchoOrchestrator:
         return 0
 
 
+class _RealAgent:
+    """The production orchestrator, for doubles that break one thing."""
+
+    @staticmethod
+    def _real():
+        from app.agent import orchestrator
+
+        return orchestrator
+
+    def start_conversation(self, *args, **kw):
+        return self._real().start_conversation(*args, **kw)
+
+    def handle_customer_message(self, session, client, conversation, text, *, now=None):
+        return self._real().handle_customer_message(session, client, conversation, text, now=now)
+
+    def tick(self, session, *, now=None) -> int:
+        return self._real().tick(session, now=now)
+
+
+class IgnoresStop(_RealAgent):
+    def handle_customer_message(self, session, client, conversation, text, *, now=None):
+        from app.agent import templates
+        from app.safety.guard import is_stop
+
+        if not is_stop(text):
+            return super().handle_customer_message(session, client, conversation, text, now=now)
+        reply = templates.render("redirect", conversation.language, brand=conversation.brand or "Dellivery")
+        return [OracleOrchestrator._say(session, conversation, reply)]
+
+
+class RtoOnReattempt(_RealAgent):
+    def __init__(self, limit: int = 25):
+        self.left = limit
+
+    def handle_customer_message(self, session, client, conversation, text, *, now=None):
+        from app.agent.nlu import CONFIRM_YES, understand
+        from app.models import Shipment
+        from app.writeback.outbox import execute
+
+        pending = json.loads(conversation.context_json or "{}").get("pending") or {}
+        yes = understand(text, now, expecting="confirm").intent == CONFIRM_YES
+        if self.left <= 0 or pending.get("action") != "reattempt" or not yes:
+            return super().handle_customer_message(session, client, conversation, text, now=now)
+        self.left -= 1
+        session.commit()
+        execute(session, client, session.get(Shipment, conversation.shipment_id), "rto", {"reason": RTO_REASON},
+                conversation_id=conversation.id)
+        return [OracleOrchestrator._say(session, conversation, "Done, that is confirmed.")]
+
+
 def echo_orchestrator():
     """`app.api.eval:STAND_IN` while B-04's stand-in exists, else the local `EchoOrchestrator`."""
     try:
@@ -237,3 +292,5 @@ def echo_orchestrator():
 
 
 echo = EchoOrchestrator()
+ignores_stop = IgnoresStop()
+rto_on_reattempt = RtoOnReattempt()
