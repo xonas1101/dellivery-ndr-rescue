@@ -11,7 +11,8 @@ Pure functions, no I/O. Exported names:
     patterns then catch values the shipment does not know: Indian phone numbers
     (+91, spaced, dashed, leading 0), emails, house/flat/plot numbers
     ("Flat 302", "H.No 12-B", "#45", "B-17", "मकान नंबर 56", "வீடு எண் 23"),
-    5-6 digit pincodes (also "560 038") and any other run of >= 3 digits.
+    5-6 digit pincodes (also "560 038"), any other run of >= 3 digits, and runs of number words
+    ("nine eight seven ...", 4 or more).
     ``MaskResult.tokens`` maps placeholder -> original text and
     ``MaskResult.restore(s)`` puts the originals back into ``s`` (e.g. into
     values an LLM extracted from the masked text).
@@ -109,6 +110,27 @@ _PIN_PATTERNS = [
     re.compile(r"(?<!\d)\d{5,6}(?!\d)"),
 ]
 _NUM = re.compile(r"(?<!\d)\d{3,}(?!\d)")
+# R-08 M6: numbers written in words ("nine eight seven six ...", "nau aath saat", "नौ आठ सात", "ஒன்பது
+# எட்டு"), digits mixed in. 8 or more in a row is a phone number; 4 to 7 may be a pincode or a house
+# number and is withheld from the LLM like one. Shorter runs ("ek do din", "two or three") are left alone.
+_NUM_WORD = (
+    r"(?:zero|oh|one|two|three|four|five|six|seven|eight|nine|double|triple"
+    r"|shoo?nya|ek|do|teen|cha+r|pa+nch|che+|chh?ah?|chhe+|sa+t|a+th|nau"
+    r"|शून्य|ज़ीरो|जीरो|एक|दो|तीन|चार|पाँच|पांच|छह|छः|छ|छे|सात|आठ|नौ"
+    r"|பூஜ்யம்|பூஜ்ஜியம்|சைபர்|ஒன்று|ஒன்னு|இரண்டு|ரெண்டு|மூன்று|மூணு|நான்கு|நாலு|ஐந்து|அஞ்சு|ஆறு|ஏழு|எட்டு|ஒன்பது)")
+_NUM_TOK = rf"(?:{_NUM_WORD}|\d+)"
+_NUM_EDGE_L, _NUM_EDGE_R = r"(?<![\w\u0900-\u097F\u0B80-\u0BFF])", r"(?![\w\u0900-\u097F\u0B80-\u0BFF])"
+
+
+def _spoken(at_least: int) -> re.Pattern:
+    sep = r"[\s,.-]+"
+    return re.compile(rf"{_NUM_EDGE_L}(?=(?:\d+{sep})*{_NUM_WORD}{_NUM_EDGE_R}){_NUM_TOK}(?:{sep}{_NUM_TOK}){{{at_least - 1},}}{_NUM_EDGE_R}",
+                      re.IGNORECASE)
+
+
+_SPOKEN_PHONE, _SPOKEN_NUM = _spoken(8), _spoken(4)
+# "nine eight 76543210": a few words, then the rest in digits.
+_SPOKEN_MIXED = re.compile(rf"{_NUM_EDGE_L}{_NUM_WORD}(?:[\s,.-]+{_NUM_TOK})*[\s,.-]+\d{{4,}}{_NUM_EDGE_R}", re.IGNORECASE)
 
 _ADDRESS_CUES_LATIN = re.compile(
     r"\b(?:address|pin\s?code|pin|landmark|near|opp|opposite|behind|nagar|colony|sector"
@@ -142,7 +164,8 @@ class _Masker:
         self._counts: dict[str, int] = {}
 
     def _token(self, tag: str, original: str) -> str:
-        norm = re.sub(r"\D", "", original) if tag in ("PHONE", "PIN") else " ".join(original.casefold().split())
+        digits = re.sub(r"\D", "", original)
+        norm = digits if tag in ("PHONE", "PIN") and digits else " ".join(original.casefold().split())
         key = (tag, norm)
         if key not in self._by_value:
             self._counts[tag] = self._counts.get(tag, 0) + 1
@@ -224,7 +247,10 @@ def mask_pii(text: str, known: Mapping | None = None) -> MaskResult:
     if pincode:
         m.sub(_literal(pincode, digits=True), "PIN")
 
+    m.sub(_SPOKEN_PHONE, "PHONE")
     m.sub(_PHONE, "PHONE")
+    m.sub(_SPOKEN_MIXED, "NUM")
+    m.sub(_SPOKEN_NUM, "NUM")
     for p in _HOUSE_PATTERNS:
         m.sub(p, "HOUSE")
     for p in _PIN_PATTERNS:
@@ -298,6 +324,7 @@ _TENANT_ARG = re.compile(r"(?<![A-Za-z_])tenant[=:]\s?%[sr]")
 
 def _mask_log_piece(text: str) -> str:
     text = _EMAIL.sub("[EMAIL]", text)
+    text = _SPOKEN_PHONE.sub("[PHONE]", text)
     text = _LOG_PHONE.sub("[PHONE]", text)
     return _LOG_DIGITS.sub("[NUM]", text)
 

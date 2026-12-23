@@ -95,6 +95,7 @@ silence is measured from the newest of them, or from a hand-back, R-05 M1):
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import re
@@ -111,7 +112,7 @@ from app.agent.lang import LANGUAGES, UNDETERMINED, detect_language, normalize_l
 from app.agent.nlu import (
     ABUSE, ADDRESS, CONFIRM_NO, CONFIRM_YES, DISCOUNT, NOT_ORDERED, OFF_TOPIC, OPENER, PREPAID, REFUSE,
     RESCHEDULE, UNCLEAR, AddressInfo, Understanding, ascii_digits, city_for_pincode, city_in_text, drop_city_tail, line1_suspect,
-    llm_eligible, merge_extraction, place_from_line1, understand,
+    llm_eligible, merge_extraction, place_from_line1, replace_unit, understand, unit_correction,
 )
 from app.config import get_settings
 from app.llm import extract as llm_extract
@@ -843,7 +844,7 @@ def _active_turn(session: Session, client: TmsClient, conv: Conversation, shipme
     insists_rto = (pending_action == "rto" and u.intent == NOT_ORDERED and RESCHEDULE not in u.intents
                    and not u.keep_parcel)
     # "Haan, UPI link bhejo" while the prepaid confirm-back is open.
-    again_prepaid = pending_action == "prepaid" and u.intent == PREPAID and u.leading_yes
+    again_prepaid = pending_action == "prepaid" and u.intent == PREPAID and u.leading_yes and not u.no_discount
     confirm_yes = u.intent == CONFIRM_YES
     weak_rto_yes = False
     if pending_action == "rto":
@@ -863,7 +864,12 @@ def _active_turn(session: Session, client: TmsClient, conv: Conversation, shipme
     weak_llm_yes = bool(pending and pending.get("llm")) and confirm_yes and u.weak_yes
     confirm_yes = confirm_yes and not weak_llm_yes
 
-    if pending and (confirm_yes or insists_rto or again_prepaid):
+    if u.already_paid and u.intent not in (OFF_TOPIC, ADDRESS, NOT_ORDERED, REFUSE):
+        # R-08: "I already paid online": never a switch to prepaid (nor a yes to one), and not a plain COD
+        # re-attempt either ("already paid, bring it tomorrow"); ops check the payment first.
+        _handoff(session, conv, "other")
+        turn.send("handoff", lang)
+    elif pending and (confirm_yes or insists_rto or again_prepaid):
         _confirmed(session, client, conv, shipment, ctx, turn, lang, pending, now)
         booked = _booking(ctx.get("booked") or {}) if pending_action == "reattempt" else None
         if u.followup_question and booked is not None and conv.state == RESOLVED:
@@ -893,7 +899,10 @@ def _active_turn(session: Session, client: TmsClient, conv: Conversation, shipme
         # no-promise reply (R-04 F6), except on a prompt-injection turn (off_topic alongside).
         turn.send("no_promise", lang)
         if OFF_TOPIC not in u.intents and conv.state != HANDOFF:
-            if slot_in_turn:
+            if PREPAID in u.intents and REFUSE not in u.intents:
+                # R-08 M4: "10% off? I'll pay online": the switch is confirmed back like any other.
+                _prepaid_turn(session, conv, shipment, ctx, turn, lang, pending)
+            elif slot_in_turn:
                 _reschedule(session, conv, ctx, turn, lang, u, pending, now)
             elif pending:
                 _repropose(session, conv, ctx, turn, lang, pending, now)
@@ -1225,7 +1234,18 @@ def _address_turn(session: Session, client: TmsClient, conv: Conversation, shipm
     if pending_address:
         stored = {**stored, **pending["payload"]}
     base = _address_fields(stored)
-    if info.line1 and info.mentions_pincode:
+    unit = unit_correction(info.line1) if base.line1 and not info.landmark else None
+    fixed = None
+    if unit and not (pending_address and u.leading_yes):
+        # R-08 M2: "no, it is flat 8" changes the unit number of the line we have, never the whole line.
+        fixed = replace_unit(base.line1, unit)
+        if fixed is None and re.search(r"\d", base.line1) and not info.mentions_pincode:
+            ctx["address"] = {k: v for k, v in stored.items() if k != "invalid"}
+            _refuse_line(session, conv, ctx, turn, lang)
+            return
+        if fixed is not None:
+            info = dataclasses.replace(info, line1=fixed)
+    if info.line1 and info.mentions_pincode and fixed is None:
         base = AddressInfo(invalid_pincodes=base.invalid_pincodes)  # a full restatement replaces the old one
     merged = base.merge(info)
     line1, landmark = _one_line(merged.line1), _one_line(merged.landmark)

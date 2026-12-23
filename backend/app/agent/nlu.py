@@ -82,6 +82,12 @@ ok-word) lets the orchestrator read "yes, cancel it" as the yes to an open retur
 `followup_question` marks "Yes correct, what time will he come?" under a re-attempt confirm-back.
 `place_from_line1`, `same_city` and `drop_city_tail` serve the address city.
 
+R-08: a day and the delivery words around an address part are cut out of it and reported as
+`slot_aside` (_cut_schedule); `unit_correction` / `replace_unit` change one unit number of a known line;
+digits alone are never a line1; a negated discount is not a discount request (_NO_DISCOUNT);
+`already_paid` marks a payment the customer says is done; a yes to a re-attempt may carry one of the
+remarks in _HARMLESS_REMARK.
+
 `expecting="address"` (the orchestrator asked for an address) parses a turn with no other intent
 leniently as an address ("near SBI ATM" -> landmark). It never overrides intents 1-10.
 `expecting="confirm"`: see 10 above.
@@ -545,7 +551,8 @@ accha|acha|achha|chalega|ho jayega|kar do|pakka|theek h|thik h|sahi h|
 कर दो|कर दीजिए|चलेगा|
 ஆம்|ஆமாம்|ஆமா|ஆமாங்க|சரி|சரிங்க|சரிதான்|சரி தான்|ஓகே|ஓக்கே|செய்யுங்கள்|
 corect|currect|corret|correcct|corrct|crct|rite|ryt|ryte|thats rite|that's rite|yesh|yas|okie|okies|
-hn|hnji|hn ji|hanji|haa ji|sahi he|theek he|thik he|thik hai ji|सही हे|ठीक हे|aama|aamam|aamaa|sari|seri
+hn|hnji|hn ji|hanji|haa ji|sahi he|theek he|thik he|thik hai ji|सही हे|ठीक हे|aama|aamam|aamaa|sari|seri|
+கரெக்ட்|கரெக்ட்டு|கரெக்டு|சரியானது
 """
 _NO_PHRASES = """
 no|nope|nah|n|not correct|incorrect|wrong|that's wrong|thats wrong|is wrong|not right|
@@ -556,7 +563,9 @@ nahi|nahin|nhi|nai|na|galat|galat hai|sahi nahi|sahi nahi hai|theek nahi|theek n
 """
 _FILLER_PHRASES = """
 please|pls|plz|sir|madam|mam|maam|bhai|bhaiya|bro|boss|thanks|thank you|thankyou|thx|ty|dhanyavad|
-shukriya|hmm|hm|hmmm|and|then|so|aur|to|toh|ko|on|at|mein|me|for|
+shukriya|dhanyavaad|dhanyawad|dhanyawaad|shukriyaa|thanks a lot|thank you so much|thank you very much|
+thanks so much|thanks very much|many thanks|bahut dhanyavaad|bahut dhanyavad|bahut shukriya|बहुत धन्यवाद|
+बहुत शुक्रिया|बहुत बहुत धन्यवाद|மிக்க நன்றி|ரொம்ப நன்றி|hmm|hm|hmmm|and|then|so|aur|to|toh|ko|on|at|mein|me|for|
 no problem|no worries|no issue|koi baat nahi|कोई बात नहीं|பரவாயில்லை|
 it|is|it's|its|that|that's|thats|the|hai|hain|h|है|धन्यवाद|शुक्रिया|भाई|भैया|और|तो|को|में|
 நன்றி|ங்க
@@ -706,7 +715,7 @@ _PIN_KW = (r"(?:pin\s*-?\s*code|pincode|pin|zip\s*code|zip|postal\s*code|पि�
            r"பின்\s*கோடு|பின்கோடு|அஞ்சல்\s*குறியீடு)")
 _PIN_CHUNK = re.compile(
     rf"(?<![a-z\u0900-\u097F\u0B80-\u0BFF]){_PIN_KW}(?![a-z])\s*(?:is|no\.?|number|hai|है)?\s*[:\-]?\s*"
-    r"(\d{3}[\s-]\d{3}(?!\d)|\d+)", re.I)
+    r"([1-9](?:[ -]\d){5}(?![ -]?\d)|\d{3}[\s-]\d{3}(?!\d)|\d+)", re.I)
 _BARE_NUM = re.compile(r"(?<![\w/-])\d+(?![\w/-])")
 _PHONE = re.compile(r"(?<![\d+])(?:\+?91[\s-]?|0)?[6-9]\d{4}[\s-]?\d{5}(?!\d)")
 _CLOCK_NUM = re.compile(r"(?<!\d)\d{1,2}(?::\d{2})?\s*(?:am|pm|baje|बजे)(?![a-z])", re.I)
@@ -723,7 +732,7 @@ _ADDRESS_UNIT = _lexicon(
     "street", "nagar", "colony", "apartment*", "apts", "apt", "tower", "floor", "society", "layout",
     "phase", "extension", "gali", "marg", "chowk", "mohalla", "village", "building", "bldg", "wing",
     "मकान", "फ्लैट", "फ़्लैट", "प्लॉट", "गली", "सेक्टर", "नगर", "कॉलोनी", "मोहल्ला", "रोड",
-    "தெரு", "நகர்", "சாலை", "வீடு", "குடியிருப்பு", "காலனி",
+    "peth", "पेठ", "தெரு", "நகர்", "சாலை", "வீடு", "குடியிருப்பு", "காலனி",
 )
 # Statements about the address, not part of it ("The address is wrong", "पता गलत है").
 _ADDRESS_PROBLEM = re.compile(
@@ -778,7 +787,7 @@ _LEAD_PREAMBLE = (
     r"|(?:the\s+)?(?:full\s+|complete\s+)?address\s*(?:is)?"
     r"|(?:i\s+am|i'?m|i\s+will\s+be|i'?ll\s+be|we\s+are|we'?re|we\s+will\s+be|we'?ll\s+be)\s+(?:at\s+)?home"
     r"(?:\s+(?:today|tomorrow|all\s+day|now))?"  # C-fix6 N5: "I am at home, flat 9 ..."
-    r"|(?:i\s+am|i'?m|i\s+stay|i\s+live|we\s+are|we'?re|we\s+stay|we\s+live)\s+(?:at|in)"
+    r"|(?:i\s+am|i'?m|i\s+will\s+be|i'?ll\s+be|i\s+stay|i\s+live|we\s+are|we'?re|we\s+stay|we\s+live)\s+(?:at|in)"
     r"|(?:please\s+|pls\s+|plz\s+|kindly\s+)?(?:deliver|send|bring)\s+(?:it\s+|the\s+(?:parcel|order|package)\s+)?(?:to|at)"
     r"|(?:mera|meraa|hamara|humara)\s+(?:naya\s+|sahi\s+|pura\s+|poora\s+)?(?:address|pata)\s*(?:hai|he|is|h)?"
     r"|(?:naya|sahi|pura|poora)\s+(?:address|pata)\s*(?:hai|he|is|h)?"
@@ -807,6 +816,8 @@ def _strip_lead(text: str) -> str:
 
 
 # Parts that are a contact instruction, not an address ("and call me on <phone>").
+_TRAILING_THANKS = re.compile(r"(?<=\S)[\s,.]+(?:many\s+)?(?:thanks(?:\s+a\s+lot)?|thank\s*you|thx|dhanya[vw]a+d|shukriya+|धन्यवाद|शुक्रिया"
+                              r"|நன்றி)[\s.!]*$", re.I)
 _CONTACT_PART = re.compile(r"^(?:and\s+|also\s+|please\s+)*(?:call|phone|ring|contact|whatsapp|message|msg)"
                            r"(?:\s+(?:me|us|him|her))?(?:\s+(?:on|at))?(?:\s+(?:this|my)\s+(?:number|no))?\s*$", re.I)
 _LANDMARK_PREFIX = re.compile(
@@ -820,7 +831,8 @@ _LANDMARK_KEEP_SUFFIX = re.compile(
 _PART_FILLER = re.compile(
     r"^(?:sorry|so+rry|maaf\s+kijiye|maaf\s+karna|माफ़\s+कीजिए|माफ\s+कीजिए|माफ़ी|மன்னிக்கவும்|"
     r"it\s+is|it's|its|is|hai|है|ஆகும்|yes|ok|okay|no|correct|pin|pincode|pin\s*code|पिनकोड|பின்கோடு|"
-    r"the\s+address|address|full\s+address|new\s+address|ji|please)?$",
+    r"the\s+address|address|full\s+address|new\s+address|ji|please|(?:many\s+)?thanks(?:\s+a\s+lot)?"
+    r"|thank\s*you(?:\s+(?:so|very)\s+much)?|thx|dhanya[vw]a+d|shukriya+|धन्यवाद|शुक्रिया|நன்றி)?$",
     re.I,
 )
 _LANDMARK_INFIX = re.compile(
@@ -831,6 +843,7 @@ _ABBREVIATION_DOT = re.compile(r"(?<![a-z])(h\.?\s?no|no|opp|nr|st|rd|apt|apts|b
 _TRAILING_COPULA = re.compile(r"\s+(?:hai|है|ஆகும்)$", re.I)
 _ABBREVIATIONS = {"no", "h.no", "h", "st", "nr", "opp", "rd", "apt", "apts", "bldg", "flat", "plot"}
 _SENTENCE_END = re.compile(r"[.।!?:]\s+")
+_LETTER = re.compile(r"[^\W\d_]")
 _PART_SPLIT = re.compile(r"[,;\n]+|(?<=[.।!?])\s+")
 
 
@@ -868,6 +881,8 @@ def _is_valid_pincode(digits: str) -> bool:
 # C-09 (R-00c F7): "560 034", a pincode written as 3 + 3 digits. Read only in address context (an
 # address turn, or the reply to an address question), never as an address signal on its own.
 _SPACED_PIN = re.compile(r"(?<![\w/.:-])[1-9]\d{2} \d{3}(?![\w/.:-])")
+# R-08 M2: "4 0 0 0 1 3", a pincode typed digit by digit (address context only, like _SPACED_PIN).
+_SPELLED_PIN = re.compile(r"(?<![\w/.:-])(?<!\d )[1-9](?:[ -]\d){5}(?![ -]?\d|[\w/])")
 _UNIT_BEFORE = re.compile(r"(?:flat|house|plot|door|room|shop|block|no\.?|number|#|मकान|फ्लैट|नंबर|எண்)\s*$", re.I)
 
 
@@ -878,11 +893,11 @@ def _pincode_candidates(text: str, spaced: bool = False) -> list[tuple[int, int,
     for m in _PIN_CHUNK.finditer(text):
         found.append((m.start(), m.end(), re.sub(r"\D", "", m.group(1))))
     if spaced:
-        for m in _SPACED_PIN.finditer(text):
+        for m in [*_SPACED_PIN.finditer(text), *_SPELLED_PIN.finditer(text)]:
             if _UNIT_BEFORE.search(text[max(0, m.start() - 12):m.start()]):
                 continue  # "Flat 101 202" is a unit number, not a pincode
             if not any(s <= m.start() < e for s, e, _ in found):
-                found.append((m.start(), m.end(), m.group().replace(" ", "")))
+                found.append((m.start(), m.end(), re.sub(r"\D", "", m.group())))
     numbers = [m for m in _BARE_NUM.finditer(text)
                if not any(s <= m.start() < e for s, e, _ in found)
                and not _CLOCK_NUM.match(text, m.start())]
@@ -918,16 +933,221 @@ def _clean_part(part: str) -> str:
 _TRAILING_ASK = re.compile(r"[\s,]*(?<![a-z])(?:ok|okay|right|correct|na|theek\s+hai|thik\s+hai|sahi\s+hai)\s*\?+\s*$", re.I)
 
 
+def _house_like(text: str, start: int, end: int) -> bool:
+    """A numeric "24/12" mention with no date word before it: in an address it is a house number."""
+    return bool(re.match(r"\d+\s*[/-]\s*\d+", text[start:end])
+                and not re.search(r"(?<![a-z])(?:on|date|by|dated)\s*$", text[:start]))
+
+
 def _schedule_only(part: str, now: datetime | None) -> bool:
     """A part that only asks for a day or time ("deliver tomorrow morning", "kal subah"): it has a
     date or slot mention and neither a digit nor an address unit word. Never part of an address."""
-    if now is None or re.search(r"\d", part):
+    if now is None:
         return False
     lowered = part.lower()
     if _ADDRESS_UNIT.search(lowered):
         return False
     found = find_mentions(lowered, now)
-    return bool(found.dates or found.slots)
+    rest = found.text
+    for s, e, _ in found.dates + found.slots:  # "Deliver tomorrow at 5pm" (R-08 M1), but not "24/12"
+        if not _house_like(found.text, s, e):
+            rest = rest[:s] + " " * (e - s) + rest[e:]
+    return bool(found.dates or found.slots) and not re.search(r"\d", rest)
+
+
+# R-08 M1: a day / time and the delivery words around it at the start or end of an address part
+# ("deliver tomorrow evening at Flat 9", "Palm Court ko kal shaam bhej do", "பின்கோடு 400013 அனுப்புங்க").
+# A run is cut only when every word in it is in these lists or is a date / slot mention, so a name
+# ("Good Morning Lane", "Monday Market Road", "Evening Tower 5") is never touched.
+_RUN_LINK = frozenset("""
+at in on of to by before after around about from for and or then aur any time anytime between the this that is ko tak ke ki ka se baad bad pehle pahle
+mein me par pe pr ek bhi hi na will be can could would
+को के की का से तक बाद पहले में पर पे और ही भी एक மற்றும் மேல் முன் பிறகு க்கு அன்று
+""".split())
+_RUN_ASK = frozenset("""
+please pls plz kindly you i we my it want need like parcel order package courier item product just only sir bhai bhaiya
+mera meri mujhe apna aap wala
+कृपया मेरा मेरी मुझे आप प्लीज एन் என் எனக்கு தயவுசெய்து
+""".split())
+_RUN_DELIVERY = frozenset("""
+deliver delivered delivery send bring come redeliver bhej bhejo bhejna bhejiye bhejiyega bhejdo dena dijiye dijiyega de do
+aana aao aaiye aa jao jaiye lana laana lao laiye kar karna karo kariye karwa dilwa pahuncha pohcha
+भेज भेजो भेजिए भेजिये भेजिएगा भेजना भेजें दो देना दीजिए दीजिये दे डिलीवर डिलीवरी कर करना करें करो करिए कीजिए आना आओ आइए लाना लाओ पहुंचा पहुँचा
+அனுப்புங்க அனுப்புங்கள் அனுப்பவும் அனுப்பு அனுப்பி வையுங்கள் வாங்க வாருங்கள் வரவும் கொண்டு டெலிவரி செய்யுங்கள் செய்யவும் பண்ணுங்க பண்ணுங்கள் பண்ணவும்
+""".split())
+_RUN_WEAK = frozenset("de do kar aa come delivery दो दे कर दें".split())  # never enough by themselves ("Flat 9 De Do")
+_ADDRESS_HEAD = re.compile(
+    r"^(?:#?\d|[a-z]{1,2}\s?-?\s?\d|(?:flat|house|h\.?\s?no|no|ghar|makan|makaan|plot|door|d\.?\s?no|shop|room|block|apt)(?![a-z])"
+    r"|(?:near|nr|opp|opposite|behind|beside|next\s+to|landmark)(?![a-z])|मकान|फ्लैट|फ़्लैट|प्लॉट|घर|दुकान|கதவு|வீட்டு|வீடு|பிளாட்|ஃப்ளாட்|எண்)", re.I)
+_LANDMARK_HEAD = re.compile(r"^(?:near|nr|opp|opposite|behind|beside|next\s+to|landmark)(?![a-z])", re.I)
+_DAY_NAME_TAIL = re.compile(rf"(?:{_NAME_WORD}|(?:bazar|haat|college|hostel)(?![a-z])|बाज़ार|बाजार|हाट|வீதி|சந்தை|பஜார்)", re.I)
+_NOT_ADDRESS_HEAD = re.compile(r"^(?:home|office|work|ghar|house)\s*$", re.I)
+_CLOCK_WORD = r"\d{1,2}(?::\d{2})?\s*(?:(?:baje|bje|am|pm|o'?clock)(?![a-z])|बजे|மணி[஀-௿]*)"  # "6 baje": never an address
+_RUN_NEG = frozenset("not nahi nahin mat नहीं मत வேண்டாம்".split())
+_RUN_WORD = re.compile(_CLOCK_WORD + r"|[a-z0-9][a-z0-9'./#-]*|[ऀ-ॣ०-ॿ]+|[஀-௿]+|#")
+
+
+def _run_tokens(part: str, now: datetime) -> list[tuple[int, int, str]]:
+    """The part as (start, end, kind) tokens. Kinds: "day" / "slot" (a mention), "delivery", "weak" (a
+    delivery word that is also an ordinary one), "neg", "ask", "link", "word" (anything else: the address)."""
+    lowered = part.lower()
+    if len(lowered) != len(part):
+        return []
+    found = find_mentions(lowered, now)
+    spans: list[tuple[int, int, str]] = []
+    for s, e, kind in sorted([(s, e, "day") for s, e, _ in found.dates] + [(s, e, "slot") for s, e, _ in found.slots]):
+        # "24/12 MG Road", "Flat 5 May": a number that belongs to the address, not a date.
+        if _house_like(lowered, s, e) or (lowered[s].isdigit() and _UNIT_BEFORE.search(lowered[:s])):
+            continue
+        while e < len(lowered) and "\u0B80" <= lowered[e] <= "\u0BFF":
+            e += 1  # Tamil suffixes: "வெள்ளி" + "க்கிழமை"
+        if not spans or s >= spans[-1][1]:
+            spans.append((s, e, kind))
+    tokens, at = [], 0
+    for s, e, kind in [*spans, (len(lowered), len(lowered), "")]:
+        for m in _RUN_WORD.finditer(lowered[at:s]):
+            word = m.group().strip(".-/'")
+            tokens.append((at + m.start(), at + m.end(),
+                           "link" if re.match(_CLOCK_WORD, word) else "neg" if word in _RUN_NEG else "weak" if word in _RUN_WEAK else "delivery" if word in _RUN_DELIVERY
+                           else "ask" if word in _RUN_ASK else "link" if word in _RUN_LINK else "word"))
+        if kind:
+            tokens.append((s, e, kind))
+        at = e
+    return tokens
+
+
+def _slot_word_name(part: str, now: datetime) -> bool:
+    """"Golden Evening Homes", "Morning Star": a capitalised name with a slot word in it, no day."""
+    tokens = _run_tokens(part, now)
+    kinds = [k for _, _, k in tokens]
+    if any(kinds[i] in ("day", "slot") and kinds[i + 1] == "word" and _DAY_NAME_TAIL.match(part[tokens[i + 1][0]:])
+           for i in range(len(tokens) - 1)):
+        return True  # "near Friday Market", "Shukravaar bazaar", "வெள்ளி வீதி"
+    return set(kinds) == {"word", "slot"} and all(part[s].isupper() for s, _, _ in tokens)
+
+
+def _reads_as_name(text: str) -> bool:
+    """What is left of a part once the day is cut is a place name: a digit, a unit word, a landmark, or
+    capitalised ("Silver Oak"). "will come home" is not."""
+    words = re.findall(r"[^\W\d_]+", text)
+    return bool(re.search(r"\d", text) or _ADDRESS_UNIT.search(text.lower()) or _LANDMARK_HEAD.match(text)
+                or (text[:1].isupper() and 2 * sum(w[0].isupper() for w in words) >= len(words)))
+
+
+def _cut_schedule(part: str, now: datetime | None) -> tuple[str, list[str]]:
+    """`part` without a leading / trailing run of schedule and delivery words, and the cut runs that
+    name a day or a time. "" when the whole part is such a run."""
+    cut: list[str] = []
+    if now is None or not part:
+        return part, cut
+    for _ in range(3):
+        tokens = _run_tokens(part, now)
+        kinds = [k for _, _, k in tokens]
+        if not tokens:
+            break
+        if "word" not in kinds:
+            if not {"day", "slot", "delivery"} & set(kinds):
+                break  # "the", "to": nothing about a delivery
+            if {"day", "slot"} & set(kinds):
+                cut.append(part)
+            return "", cut
+        first = kinds.index("word")
+        last = len(kinds) - 1 - kinds[::-1].index("word")
+        lead, tail = set(kinds[:first]), kinds[last + 1:]
+        glued = first > 0 and part[tokens[first - 1][0]:tokens[first - 1][1]].lower() in ("at", "to")
+        if ({"day", "slot", "delivery"} & lead or ("weak" in lead and glued)) and "neg" not in lead:
+            rest = part[tokens[first][0]:]
+            if (_ADDRESS_HEAD.match(rest) or (glued and rest[:1].isupper())) and not _NOT_ADDRESS_HEAD.match(rest):
+                if {"day", "slot"} & lead:
+                    cut.append(part[:tokens[first][0]])
+                part = _clean_part(rest)
+                continue
+        if "day" in tail or "delivery" in tail or ("slot" in tail and (
+                len(tail) > 1 or re.search(r"\d", part[tokens[-1][0]:]))):  # "... between 10 and 2"
+            start = tokens[last][1]
+            if {"day", "slot"} & set(tail):
+                cut.append(part[start:])
+            part = _clean_part(part[:start])
+            continue
+        middle = next((i for i in range(first + 1, last + 1) if kinds[i - 1] != "word" and kinds[i] == "word"
+                       and _LANDMARK_HEAD.match(part[tokens[i][0]:])), None)
+        if middle is None:  # "flat 9 kal shaam palm court": a day with its time is never part of a name
+            middle = next((i + 2 for i in range(first, last - 1) if {kinds[i], kinds[i + 1]} == {"day", "slot"}), None)
+            while middle is not None and kinds[middle] != "word":
+                middle += 1
+        if middle is not None:  # "Palm Court tomorrow evening near metro"
+            begin = middle
+            while kinds[begin - 1] != "word":
+                begin -= 1
+            if "day" in kinds[begin:middle]:
+                a, b = tokens[begin][0], tokens[middle][0]
+                cut.append(part[a:b])
+                part = part[:a] + part[b:]
+                continue
+        break
+    return part, cut
+
+
+# R-08 M3: "My house no is 45", "मेरा मकान नंबर 45": the owner word is not part of the line, and the
+# "is" goes when more of the address follows (a lone "the flat is 9B" stays a fragment, see _LINE1_FRAGMENT).
+_UNIT_WORD = (r"(?:flat|house|ghar|makan|makaan|door|plot|shop|room|apartment|apt|h\.?\s?no|मकान|घर|फ्लैट|फ़्लैट|प्लॉट"
+              r"|வீட்டு|வீடு|கதவு|ஃப்ளாட்|பிளாட்)")
+_UNIT_NO = r"(?:\s*(?:number|num|no\.?|नंबर|नम्बर|नं\.?|எண்|நம்பர்))?"
+_UNIT_VALUE = r"(?!(?:is|no|hai|not|or)(?![a-z]))#?\s?[a-z]{0,2}\s?-?\s?\d[\w/-]*"
+_UNIT_SENTENCE = re.compile(
+    rf"^(?:the\s+|my\s+|our\s+|mera\s+|meri\s+|mere\s+|hamara\s+|मेरा\s+|मेरी\s+|हमारा\s+|என்\s+|எங்கள்\s+|எனது\s+)?"
+    rf"({_UNIT_WORD}{_UNIT_NO})(?:\s+(is|hai|है)(?=\s))?\s*({_UNIT_VALUE})(?=$|[\s,])(?:\s+(?:hai|है))?\s*(.*)$", re.I)
+
+
+def _unit_sentence(part: str, more: bool) -> str:
+    """The unit part without "my" / "is" ("My house no is 45" -> "house no 45"). `more`: other address
+    parts are in the turn; without them only a part that itself goes on with a street is changed."""
+    m = _UNIT_SENTENCE.match(part)
+    if not m:
+        return part
+    rest = m.group(4).strip()
+    if m.group(2) and not (_ADDRESS_UNIT.search(rest.lower()) if rest else more):
+        return part  # "the flat is 9B": still a fragment
+    return " ".join(x for x in (m.group(1), m.group(3), rest) if x)
+
+
+# R-08 M2: a turn that only gives another unit number ("no, it is flat 8", "nahi flat 8 hai", "flat 8 not 3").
+_UNIT_GROUPS = {"flat": "flat", "apartment": "flat", "apt": "flat", "फ्लैट": "flat", "फ़्लैट": "flat", "ஃப்ளாட்": "flat",
+                "பிளாட்": "flat", "plot": "plot", "प्लॉट": "plot", "shop": "shop", "room": "room", "block": "block",
+                "tower": "tower"}
+_CORRECTION_LEAD = (r"(?:(?:no|nope|nah|nahi|nahin|wait|sorry|actually|it\s+is|it'?s|its|the|my|mera|नहीं|नही|मेरा|இல்லை|இல்ல|என்)"
+                    r"(?![a-z\u0900-\u097F\u0B80-\u0BFF])[\s,.]*)*")
+_UNIT_ANY = rf"(?:{_UNIT_WORD}|block|tower)"
+_UNIT_ONLY = re.compile(
+    rf"^\s*{_CORRECTION_LEAD}({_UNIT_ANY}){_UNIT_NO}\s*(?:(?:is|should\s+be|hai|है)\s+)?({_UNIT_VALUE})(?:\s+(?:hai|है))?"
+    rf"(?:[\s,]+(?:not|nahi)\s+(?:{_UNIT_ANY}\s+)?({_UNIT_VALUE}))?\s*(?:please|pls|ok|sorry)?[\s.!]*$", re.I)
+
+
+def unit_correction(line1: str | None) -> tuple[str, str, str | None] | None:
+    """(unit group, new number, old number the customer named or None) when `line1` is nothing but one
+    unit number, else None. The orchestrator then changes only that number (`replace_unit`)."""
+    m = _UNIT_ONLY.match(_nfc(line1 or ""))
+    if not m:
+        return None
+    new, old = ("".join(g.split()).lstrip("#") if g else None for g in (m.group(2), m.group(3)))
+    return _UNIT_GROUPS.get(m.group(1).lower(), "house"), new, old
+
+
+def replace_unit(line1: str, correction: tuple[str, str, str | None]) -> str | None:
+    """`line1` with only the corrected unit number replaced ("Flat 3, Rose Apts" -> "Flat 8, Rose
+    Apts"), or None when it is not clear which number is meant (the full line is asked for again)."""
+    group, new, old = correction
+    spots = [m for m in re.finditer(rf"(?<![a-z])({_UNIT_ANY}){_UNIT_NO}\s*[:#-]?\s*({_UNIT_VALUE})(?=$|[\s,])", line1, re.I)
+             if _UNIT_GROUPS.get(m.group(1).lower(), "house") == group]
+    spans = [m.span(2) for m in spots]
+    if not spans and group == "house" and (m := re.match(r"\s*#?(\d+[a-z]?(?:[/-]\d+[a-z]?)*)(?=[\s,])", line1, re.I)):
+        spans = [m.span(1)]  # "45 MG Road": the leading number is the house number
+    if len(spans) != 1:
+        return None
+    s, e = spans[0]
+    if old is not None and "".join(line1[s:e].split()).lower() != old.lower():
+        return None
+    return line1[:s] + new + line1[e:]
 
 
 def _drop_abuse(part: str) -> str:
@@ -960,22 +1180,34 @@ def _parse_address_parts(text: str, lenient: bool, now: datetime | None = None) 
     for start, end, _ in reversed(candidates):
         stripped = stripped[:start] + "," + stripped[end:]
     stripped = _ABBREVIATION_DOT.sub(r"\1", stripped)
-    body = _strip_lead(stripped[_address_start(stripped):])
+    begin = _address_start(stripped)
+    body = _strip_lead(stripped[begin:])
 
-    raw_parts = []
-    for raw in _PART_SPLIT.split(body):
-        part = _clean_part(_strip_lead(_clean_part(raw)))
+    raw_parts, schedule = [], []
+    if now is not None and begin:
+        # R-08 M1: "Deliver tomorrow evening. Flat 9, ...": the day asked for before the address.
+        for sentence in _PART_SPLIT.split(_neutral_greetings(stripped[:begin])):
+            kinds = {k for _, _, k in _run_tokens(sentence, now)}
+            if {"day", "slot"} & kinds and ("word" not in kinds or _WANT_DELIVERY.search(sentence.lower())):
+                schedule.append(sentence)
+    for raw in _PART_SPLIT.split(_TRAILING_THANKS.sub("", body)):
+        whole = _clean_part(_strip_lead(_clean_part(raw)))
+        part, cut = _cut_schedule(whole, now)
+        if cut and part and not _reads_as_name(part) and _schedule_only(whole, now):
+            part, cut = "", [whole]  # "will come home tomorrow": nothing of it is an address
+        schedule += cut
+        part = _clean_part(_strip_lead(part)) if cut else part
         if m := _LANDMARK_INFIX.match(part):  # "Shivaji Colony landmark SBI ATM"
             raw_parts += [_clean_part(m.group(1)), _clean_part(m.group(2))]
         else:
             raw_parts.append(part)
 
-    line_parts, landmark, schedule = [], None, []
+    line_parts, landmark = [], None
     for part in raw_parts:
         part = _drop_abuse(part)
         if not part or _PART_FILLER.match(part) or _CONTACT_PART.match(part):
             continue
-        if _schedule_only(part, now):
+        if _schedule_only(part, now) and not _slot_word_name(part, now):
             schedule.append(part)
             continue
         if _ADDRESS_PROBLEM.search(part) and not re.search(r"\d", part):
@@ -989,6 +1221,10 @@ def _parse_address_parts(text: str, lenient: bool, now: datetime | None = None) 
         else:
             line_parts.append(part)
 
+    others = sum(bool(_LETTER.search(p)) for p in line_parts) > 1 or bool(landmark and pincode)
+    line_parts = [_unit_sentence(p, others) for p in line_parts]
+    if not any(_LETTER.search(p) for p in line_parts):
+        line_parts = []  # R-08 M2: digits alone ("4 0 0 0 1") are never an address line
     lowered = " ".join(line_parts).lower()
     has_substance = bool(re.search(r"\d", lowered)) or bool(_ADDRESS_UNIT.search(lowered))
     line1 = ", ".join(line_parts) if line_parts and (has_substance or lenient) else None
@@ -1005,7 +1241,7 @@ def _parse_address(text: str, lenient: bool, now: datetime | None = None) -> Add
 # insult or complaint, is a fragment correcting one part ("the flat is 9B"), or is only filler.
 _LINE1_BAD_START = re.compile(
     r"^\s*(?:yes|yeah|yep|yup|ya|ok|okay|haan|han|haa|ha|ji|no|nope|nah|nahi|nahin|but|par|lekin|magar|and|aur|"
-    r"correct|right|sahi|theek|thik|wait|sorry|हाँ|हां|नहीं|लेकिन|मगर|पर|और|ஆம்|ஆமா|ஆமாம்|இல்லை|ஆனால்|சரி)"
+    r"correct|right|sahi|theek|thik|wait|sorry|don'?t|do\s+not|can'?t|cannot|हाँ|हां|नहीं|लेकिन|मगर|पर|और|ஆம்|ஆமா|ஆமாம்|இல்லை|ஆனால்|சரி)"
     r"(?![a-z0-9'\u0900-\u097F\u0B80-\u0BFF])", re.I)
 _LINE1_FRAGMENT = re.compile(
     r"^\s*(?:the\s+|my\s+)?(?:flat|house|door|plot|building|apartment|street|lane|road|floor|block|pincode|pin|landmark"
@@ -1029,6 +1265,8 @@ def line1_suspect(line1: str | None) -> bool:
     original = _nfc(line1)
     lowered = original.lower()
     named = bool(_LINE1_HOUSE_NO.match(original) or _LINE1_NAME_START.match(original))
+    if not _LETTER.search(lowered):
+        return True  # digits only (R-08 M2)
     if (_LINE1_BAD_START.match(lowered) and not named) or _LINE1_FRAGMENT.match(lowered):
         return True
     if _INSULT.search(lowered) or _COMPLAINT.search(lowered):
@@ -1199,6 +1437,10 @@ class Understanding:
     strong_leading_yes: bool = False
     # C-fix6 N4: confirm_yes followed by a separate question about the visit ("Yes, what time?").
     followup_question: bool = False
+    # R-08: "I already paid online": never a switch to prepaid; ops check the payment.
+    already_paid: bool = False
+    # R-08 M4: "okay no discount, pay online then": about the discount, so not a yes to an open question.
+    no_discount: bool = False
 
 
 # ---------------------------------------------------------------- negation scope for dates
@@ -1238,6 +1480,14 @@ _BACK_BRIDGE = frozenset(
 # and a contact word ends the scope: "no need to call ... tomorrow evening" keeps the date.
 _FWD_SKIP = frozenset("to it the be on a an in at for me by this that".split())
 _CONTACT = frozenset("call calling phone ring ringing bell message msg text contact disturb bother knock".split())
+
+
+# R-08: "any day except Friday" (forward), "Friday chhod kar" / "வெள்ளி தவிர" (backward) exclude a day.
+_EXCEPT_FWD = re.compile(r"(?<![a-z])(?:except(?:\s+for)?|excluding|other\s+than|apart\s+from)(?![a-z])")
+_EXCEPT_BACK = re.compile(r"(?<![a-z])(?:(?:ko\s+)?ch+h?od\s*(?:kar|ke)|ke\s+(?:siwa+y?|sivay|alawa))(?![a-z])"
+                          r"|(?:को\s+)?छोड़\s*कर|के\s+(?:सिवा|सिवाय|अलावा)|தவிர")
+# "tomorrow or Friday": a negator that reaches one of the two excludes both.
+_OR_LINK = re.compile(r"\s*(?:or|nor|ya|या|அல்லது)\s+(?:on\s+)?")
 
 
 @dataclass
@@ -1294,7 +1544,8 @@ def _slot_request(lowered: str, now: datetime) -> tuple[SlotRequest, str]:
     # (match, looks forward, looks back): English negators both (forward first), English absence
     # forward only ("I'm busy tomorrow"), Hindi/Tamil negators and absence back only.
     negators = ([(m, True, True) for m in _EN_NEG.finditer(scan)] + [(m, True, False) for m in _ABSENT_EN.finditer(scan)]
-                + [(m, False, True) for rx in (_IN_NEG, _ABSENT_IN) for m in rx.finditer(scan)])
+                + [(m, True, False) for m in _EXCEPT_FWD.finditer(scan)]
+                + [(m, False, True) for rx in (_IN_NEG, _ABSENT_IN, _EXCEPT_BACK) for m in rx.finditer(scan)])
     for m, fwd, back in negators:
         forward = next((p for p in phrases if p.start >= m.end()), None)
         backward = next((p for p in reversed(phrases) if p.end <= m.start()), None)
@@ -1309,6 +1560,14 @@ def _slot_request(lowered: str, now: datetime) -> tuple[SlotRequest, str]:
         if target is not None:
             target.negated = True
             blank.append((min(target.start, m.start()), max(target.end, m.end())))
+            i, step = phrases.index(target), 1 if target is forward else -1
+            while 0 <= i + step < len(phrases):  # "can't do tomorrow or Friday"
+                a, b = sorted((phrases[i], phrases[i + step]), key=lambda p: p.start)
+                if not _OR_LINK.fullmatch(text[a.end:b.start]):
+                    break
+                i += step
+                phrases[i].negated = True
+                blank.append((phrases[i].start, phrases[i].end))
     kept = [p for p in phrases if not p.negated]
     dates = [v for p in kept for _, v in p.dates]
     slots = [v for p in kept for _, v in p.slots]
@@ -1342,9 +1601,51 @@ def _prepaid(lowered: str, reason_code: str | None = None) -> bool:
     return False
 
 
+# R-08: a payment already made ("I already paid online", "pehle hi pay kar diya", "பணம் செலுத்திவிட்டேன்").
+_ALREADY_PAID = re.compile(
+    r"(?<![a-z])(?:already\s+(?:paid|made\s+(?:the\s+)?payment|done\s+(?:the\s+)?payment)|paid\s+already"
+    r"|(?:i|we)(?:\s+have|'ve)?\s+paid|payment\s+(?:is\s+|was\s+)?already\s+(?:done|made))(?![a-z])"
+    r"|(?<![a-z])(?:pay|payment)\s+(?:to\s+)?(?:pehle\s+(?:hi\s+|se\s+)?)?(?:online\s+)?"
+    r"(?:kar\s+(?:diya|di|chuka|chuki)|ho\s+(?:gaya|gayi|chuka))(?!\s*(?:to|toh|jayega|jaega|jayegi)(?![a-z]))(?![a-z])"
+    r"|(?<![a-z])(?:paise|paisa)\s+(?:pehle\s+hi\s+|online\s+)?de\s+(?:diya|diye|chuka|chuki)(?![a-z])"
+    r"|(?:पेमेंट|भुगतान|पे)\s+(?:तो\s+)?(?:पहले\s+(?:ही\s+|से\s+)?)?(?:कर\s+(?:दिया|दी|चुका|चुकी)|हो\s+(?:गया|चुका))(?!\s*(?:तो|जाएगा))"
+    r"|(?:பணம்|பேமெண்ட்|பே|காசு)\s*(?:ஏற்கனவே\s*)?(?:ஆன்லைனில்\s*)?(?:செலுத்தி\s*விட்டேன்|செலுத்திட்டேன்|கட்டிட்டேன்|கட்டி\s*விட்டேன்"
+    r"|பண்ணிட்டேன்|பண்ணி\s*விட்டேன்|கொடுத்துட்டேன்|கொடுத்து\s*விட்டேன்)")
+
+# R-08 M4: a discount the customer gives up or does not want ("okay no discount, pay online then",
+# "discount nahi chahiye"). Not "if no discount ...", which is still a condition.
+_DISCOUNT_WORD = r"(?:discounts?|offers?|cashback|cash\s+back|coupons?|vouchers?|chh?oot)"
+_NO_DISCOUNT = re.compile(
+    rf"(?<![a-z])(?<!if )(?<!if there is )(?<!agar )(?:no|without|bina|don'?t\s+(?:want|need)|do\s+not\s+(?:want|need)|forget|leave)\s+"
+    rf"(?:any\s+|the\s+|a\s+|kisi\s+|about\s+the\s+)?{_DISCOUNT_WORD}(?:\s+ke)?(?![a-z])"
+    rf"|(?<![a-z])(?<!agar ){_DISCOUNT_WORD}\s+(?:nahi|nahin|nhi|mat)\s+(?:chahiye|chaiye|lena|do|dijiye)(?![a-z])(?!\s+(?:to|toh)(?![a-z]))"
+    r"|(?:छूट|डिस्काउंट|ऑफर|ऑफ़र)\s+(?:नहीं|नही|मत)\s+(?:चाहिए|दो|दीजिए)|(?:बिना|बगैर)\s+(?:छूट|डिस्काउंट)(?:\s+के)?"
+    r"|(?:தள்ளுபடி|டிஸ்கவுண்ட்|ஆஃபர்|ஆபர்)\s*(?:வேண்டாம்|வேணாம்|தேவையில்லை|இல்லாமல்)")
+
 # Payment-charge refusals are discount requests, not parcel refusals ("டெலிவரி கட்டணம் வேண்டாம்").
 _CHARGE_REFUSAL = re.compile(r"(?:கட்டண[஀-௿]*|charges?|fees?|चार्ज|शुल्क)\s*"
                              r"(?:வேண்டாம்|nahi\s+chahiye|नहीं\s+चाहिए)")
+
+
+# R-08 M5: remarks after a yes that change nothing about the visit. A narrow allow-list: "I will be
+# home" and "call before coming", each as a whole phrase. Any other word left over ("if", "not", "but",
+# a different day) keeps the turn from being a yes. Only for a re-attempt confirm-back.
+_HARMLESS_REMARK = re.compile(
+    r"(?<![a-z'])(?:i|we)(?:\s+will|'ll|\s+shall)\s+be\s+(?:(?:at\s+)?home|there|available)(?![a-z'])"
+    r"|(?<![a-z'])(?:but\s+)?(?:please\s+|pls\s+|just\s+|do\s+)*(?:call|phone|ring|give\s+(?:me\s+)?a\s+call)(?:\s+(?:me|us|once|first))*\s+before\s+"
+    r"(?:you\s+come|coming|you\s+deliver|delivering|delivery)(?![a-z'])"
+    r"|(?<![a-z])(?:(?:main|mai|hum)\s+)?ghar\s+(?:pe|par|pr|mein)\s+(?:hi\s+)?(?:rahunga|rahungi|rahoonga|rahoongi|rahenge|hunga|hungi|honge"
+    r"|milunga|milungi)(?![a-z])"
+    r"|(?<![a-z])(?:(?:but|par|lekin|magar|bas)\s+)?(?:(?:aane|ane|delivery)\s+se\s+(?:pehle|pahle|phle)\s+(?:ek\s+baar\s+|mujhe\s+|zara\s+|please\s+)*)?"
+    r"(?:call|phone)\s+(?:karke|kar\s+ke)\s+(?:aana|aaiye|aaiyega|aao)(?![a-z])"
+    r"|(?<![a-z])(?:(?:but|par|lekin|magar|bas)\s+)?(?:aane|ane|delivery)\s+se\s+(?:pehle|pahle|phle)\s+(?:ek\s+baar\s+|mujhe\s+|zara\s+|please\s+)*"
+    r"(?:call|phone)\s+(?:kar\s*(?:na|dena|do|lena|dijiye|dijiyega)|kariye|kariyega|karo)(?![a-z])"
+    r"|(?<![ऀ-ॿ])(?:(?:मैं|हम)\s+)?घर\s+(?:पर|पे|में)\s+(?:ही\s+)?(?:रहूँगा|रहूंगा|रहूँगी|रहूंगी|रहेंगे|मिलूँगा|मिलूंगा|मिलूँगी|मिलूंगी)(?![ऀ-ॿ])"
+    r"|(?<![ऀ-ॿ])(?:(?:लेकिन|मगर|पर|बस)\s+)?आने\s+से\s+पहले\s+(?:एक\s+बार\s+|मुझे\s+)*(?:फोन|फ़ोन|कॉल)\s+"
+    r"(?:कर\s*(?:ना|देना|दीजिए|दीजिएगा|दो|लेना)|करिए|करिएगा|कीजिए|कीजिएगा|करें|करो)(?![ऀ-ॿ])"
+    r"|(?<![஀-௿])(?:(?:நான்|நாங்கள்|நாங்க)\s+)?(?:வீட்டில்|வீட்டிலேயே|வீட்ல)\s*(?:தான்\s*)?இருப்(?:பேன்|போம்)(?![஀-௿])"
+    r"|(?<![஀-௿])(?:(?:ஆனால்|ஆனா)\s+)?வரு(?:ம்|வதற்கு|றதுக்கு)\s*முன்(?:னாடி|னால்|னே|பு)?\s*(?:ஒரு\s+|எனக்கு\s+)*(?:கால்|போன்|ஃபோன்|call|phone)\s*"
+    r"(?:பண்ணுங்க|பண்ணுங்கள்|பண்ணவும்|செய்யுங்க|செய்யுங்கள்|செய்யவும்)(?![஀-௿])")
 
 
 def _expect_confirm(lowered: str, slot: SlotRequest | None, pending, now: datetime) -> bool:
@@ -1354,6 +1655,8 @@ def _expect_confirm(lowered: str, slot: SlotRequest | None, pending, now: dateti
     rest = found.text
     for s, e, _ in found.dates + found.slots:
         rest = rest[:s] + " " * (e - s) + rest[e:]
+    if pending is not None:
+        rest = _HARMLESS_REMARK.sub(" , ", rest)
     if _bare_confirmation(rest, allow_verbs=True) != "yes" or not _leading_yes(_phrase_kinds(rest)):
         return False
     if slot is None or (slot.date is None and slot.slot is None):
@@ -1362,6 +1665,14 @@ def _expect_confirm(lowered: str, slot: SlotRequest | None, pending, now: dateti
         return False
     p_date, p_slot = pending
     return slot.date in (None, p_date) and slot.slot in (None, p_slot)
+
+
+def _slot_aside(parts: list[str], now: datetime) -> SlotRequest | None:
+    """The day / time named next to an address (R-04b F10), from the parts left out of it."""
+    aside = _slot_request(_neutral_greetings(", ".join(parts)).lower(), now)[0] if parts else None
+    if aside is None or aside.ambiguous or (aside.date is None and aside.slot is None):
+        return None
+    return aside
 
 
 _QUESTION_START = re.compile(r"^\s*(?:is\s+(?:that|it|this)|are\s+you\s+sure|kya|क्या)(?![a-z])")
@@ -1401,7 +1712,10 @@ def understand(
     found: list[str] = []
     if stop_detector is not None and stop_detector(script_raw):
         found.append(STOP)
-    if _DISCOUNT.search(lowered):
+    # R-08 M4: a negated discount is not a request, unless the turn holds nothing else to act on.
+    no_discount = bool(_NO_DISCOUNT.search(lowered))
+    wants_text = _NO_DISCOUNT.sub(" ", lowered) if no_discount else lowered
+    if _DISCOUNT.search(wants_text):
         found.append(DISCOUNT)
     # R-04b F1: "don't return it" / "I'll take it" keeps the parcel; "I ordered it", "ordered it for me
     # as a gift", "my son ordered it, he will collect it" say it was ordered. Neither is "not ordered".
@@ -1415,7 +1729,7 @@ def understand(
     address, schedule_parts = None, []
     if _has_address_signal(no_phone, no_phone_lower):
         address, schedule_parts = _parse_address_parts(no_phone, lenient=False, now=now)
-    delivery_verb = bool(_WANT_DELIVERY.search(lowered)) and not _NEGATED_DELIVERY.search(lowered)
+    delivery_verb = bool(_WANT_DELIVERY.search(wants_text)) and not _NEGATED_DELIVERY.search(lowered)
     address_note = False
     if address is not None and _weak_address(no_phone, no_phone_lower):
         # C-05b: "I'm on the 2nd floor, come tomorrow afternoon" is a re-attempt with a delivery note,
@@ -1430,19 +1744,18 @@ def understand(
     else:
         slot, undated = (None, lowered) if is_address_turn else _slot_request(lowered, now)
     slot_aside = None
-    if is_address_turn and schedule_parts:
-        aside = _slot_request(_neutral_greetings(", ".join(schedule_parts)).lower(), now)[0]
-        if not aside.ambiguous and (aside.date is not None or aside.slot is not None):
-            slot_aside = aside
+    if is_address_turn:
+        slot_aside = _slot_aside(schedule_parts, now)
     strong_slot = slot is not None and slot.slot is not None
     off_topic_marker = bool(_OFF_TOPIC.search(lowered))
     strong_reschedule = strong_slot or (slot is not None and slot.date is not None and delivery_verb)
 
     if is_address_turn or (address is not None and not strong_reschedule):
         found.append(ADDRESS)
-    if _prepaid(lowered, reason_code):
+    if _prepaid(wants_text, reason_code):
         found.append(PREPAID)
-    refuse_words = bool(_REFUSE.search(_CHARGE_REFUSAL.sub(" ", undated))) and not keep_parcel
+    already_paid = bool(_ALREADY_PAID.search(lowered))
+    refuse_words = bool(_REFUSE.search(_NO_DISCOUNT.sub(" ", _CHARGE_REFUSAL.sub(" ", undated)))) and not keep_parcel
     has_date_or_slot = slot is not None and (slot.date is not None or slot.slot is not None)
     if ADDRESS not in found:
         if has_date_or_slot and not (off_topic_marker and not strong_reschedule):
@@ -1454,6 +1767,8 @@ def understand(
             found.append(RESCHEDULE)  # the parcel is wanted: a delivery day is what is missing
     if refuse_words and not has_date_or_slot:
         found.append(REFUSE)
+    if no_discount and DISCOUNT not in found and not found:
+        found.append(DISCOUNT)
     if off_topic_marker and RESCHEDULE not in found:
         found.append(OFF_TOPIC)
 
@@ -1522,6 +1837,8 @@ def understand(
         city=city,
         strong_leading_yes=_strong_leading_yes(lowered),
         followup_question=followup_question and found == [CONFIRM_YES],
+        already_paid=already_paid and not injection,
+        no_discount=no_discount,
     )
 
 
@@ -1566,7 +1883,7 @@ def address_like(text: str) -> bool:
 
 def llm_eligible(u: Understanding, text: str, expecting: str | None) -> bool:
     """The rules left this turn unclear, no question is open, and the text is not address-like."""
-    if u.intent != UNCLEAR or expecting is not None or u.address is not None:
+    if u.intent != UNCLEAR or expecting is not None or u.address is not None or u.already_paid:
         return False
     if not (text or "").strip():
         return False

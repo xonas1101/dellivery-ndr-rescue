@@ -59,6 +59,8 @@ _I = re.IGNORECASE
 
 # Always blocked, even with a negation (the negation IS the promise).
 _ALWAYS = [
+    ("price_offer", re.compile(r"\bspecial\s+price\b|\bpay\b[^.!?]{0,30}\d+\s+instead\s+of\b"
+                               r"|\b(?:send|give|pay)\s+(?:you\s+)?back\s+(?:the\s+|your\s+)?(?:rs\.?\s*|₹\s*)?\d{2,}", _I)),
     ("percent_off", re.compile(r"\d+\s*%|\bper\s?cent\b|प्रतिशत|சதவீத")),
     ("amount_off", re.compile(r"(?:rs\.?|₹|inr)\s*\d+\s*(?:/-)?\s*off\b", _I)),
     ("waiver_en", re.compile(
@@ -249,6 +251,8 @@ _BARE_STOP = {
     "बंद", "बंद करो", "बंद कर दो", "बंद करें", "बंद कीजिए", "बंद करिए", "स्टॉप",
     "நிறுத்து", "நிறுத்துங்கள்", "நிறுத்துங்க", "நிறுத்தவும்", "நிறுத்துக", "நிறுத்துங்கப்பா",
     "ஸ்டாப்",
+    "stop this", "stop sending", "stop karein", "stop kariye", "stop करो", "stop कर दो", "stop कीजिए", "stop करें",
+    "stop pannunga", "stop pannu", "stop பண்ணுங்க", "dnd", "do not disturb", "do not disturb me",
     # C-fix6: romanised Tamil.
     "niruthu", "nirutthu", "niruthunga", "nirutthunga", "niruthungal", "nirutthungal",
 }
@@ -276,6 +280,12 @@ _STOP_PATTERNS = [
                r"(?:karo|kar\s*do|kariye|kijiye|karein|karo\s+na)\b", _I),
     re.compile(rf"\b{_MSG_EN}\s+(?:mat|na|nahi|mt)\s+(?:bhejo|bhejiye|bhejna|bhejein|karo|kariye"
                r"|karna|karein)\b", _I),
+    # R-08 B1: "take me off your list", "opt me out", "remove me from this", "mat karo message",
+    # "message panna vendam".
+    re.compile(r"\btake\s+me\s+off\s+(?:your|the|this)\s+(?:list|database|messages)\b|\bopt\s+me\s+out\b"
+               r"|\bremove\s+me\s+from\s+this\b", _I),
+    re.compile(rf"\b(?:mat|na)\s+(?:karo|bhejo|kariye|bhejiye)\s+{_MSG_EN}\b"
+               rf"|\b{_MSG_EN}\s+(?:panna|anuppa)\s*(?:vendaa?m|venaa?m)\b", _I),
     # Hindi: "मैसेज मत भेजो", "संदेश न भेजें", "मैसेज भेजना बंद करो".
     re.compile(rf"{_MSG_HI}\s*(?:भेजना\s*)?(?:बंद|मत(?![\u0900-\u097F])|न(?![\u0900-\u097F])\s*(?:भेज|कर))"
                r"|भेजना\s*बंद"),
@@ -384,6 +394,46 @@ def _bare_core(t: str) -> str:
     return t
 
 
+# R-08 B1: a STOP is still a STOP with other words around it. Three rules, all on top of the ones above:
+# 1. one clause of the message is a bare STOP once fillers are dropped ("STOP bhai, bahut ho gaya",
+#    "Stop. Not interested.", "tomorrow evening. STOP");
+# 2. "I said stop";
+# 3. the keyword in capitals in an otherwise normal sentence, first or last ("STOP cancel it",
+#    "tomorrow evening STOP"), unless it is about something else ("STOP the return", "near the bus STOP").
+_STOP_CLAUSE = re.compile(r"[.,;:!?।\n…—–]+|\s-\s")
+_CLAUSE_FILLERS = _FILLERS | {
+    "bhaiya", "sir", "madam", "bro", "enough", "bas", "bohot", "bahut", "ho", "gaya", "right", "immediately", "everything",
+    "भाई", "भैया", "सर", "बस", "बहुत", "हो", "गया", "प्लीज", "ஐயா", "அண்ணா", "சார்", "போதும்", "ப்ளீஸ்",
+}
+_BUS_STOP = re.compile(r"(?:^|\s)(?:bus|bas|बस)\s+(?:stop|स्टॉप)(?:\s|$)")
+# "बंद" alone in a clause is also "closed" ("दुकान, बंद"), so it counts only as the whole message.
+_CLAUSE_STOP = _BARE_STOP - {"बंद"}
+_SAID_STOP = re.compile(r"\b(?:i|we)\s+(?:already\s+)?(?:said|say|told\s+you(?:\s+to)?)\s+(?:to\s+)?stop$")
+_CAPS_OBJECT = re.compile(
+    r"\s+(?:the|my|that|these|those|return\w*|rto|order\w*|deliver\w*|courier|at|by|near|in|on|for|n|and|wasting|calling|asking|lying"
+    r"|making|being|coming|trying|telling|talking)\b", _I)
+_CAPS_PLACE = re.compile(r"\b(?:bus|bas|metro|tram|auto|next|last|first|the|a|this|school|not|didn'?t|don'?t|non)[\s-]+$|बस\s+$", _I)
+
+
+def _clause_stop(text: str) -> bool:
+    for raw in _STOP_CLAUSE.split(text):
+        clause = _normalise(raw)
+        if not clause or _BUS_STOP.search(clause):
+            continue
+        core = " ".join(tok for tok in clause.split() if tok not in _CLAUSE_FILLERS)
+        if clause in _CLAUSE_STOP or core in _CLAUSE_STOP or _bare_core(clause) in _CLAUSE_STOP or _SAID_STOP.search(clause):
+            return True
+    if any(ch.islower() for ch in text) or not text.isascii():
+        body = text.strip().rstrip(".!?। ")
+        first = re.match(r"STOP(?=\s)", body)
+        if first and not _CAPS_OBJECT.match(body, first.end()):
+            return True
+        last = re.search(r"(?<=\s)STOP$", body)
+        if last and not _CAPS_PLACE.search(body[:last.start()]):
+            return True
+    return False
+
+
 def is_stop(text: str) -> bool:
     """True if the customer is asking us to stop messaging them."""
     t = _normalise(text)
@@ -393,5 +443,7 @@ def is_stop(text: str) -> bool:
     while _POLITE.match(bare):
         bare = _POLITE.sub("", bare, count=1)
     if t in _BARE_STOP or bare in _BARE_STOP or _bare_core(t) in _BARE_STOP:
+        return True
+    if re.fullmatch(r"stopp+|s\s*t\s*o\s*p", t) or _clause_stop(text):
         return True
     return any(p.search(t) for p in _STOP_PATTERNS) or _stop_with_insults(t)

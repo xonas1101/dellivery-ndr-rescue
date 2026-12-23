@@ -65,8 +65,8 @@ def test_without_ci_nothing_changes(monkeypatch):
 
 
 def test_extra_set_failures_cannot_hide_behind_the_gold_set(monkeypatch, capsys):
-    """7 wrong extra re-attempts pass every rule of the whole run: the extra set is gated on its own."""
-    wrong = {c.id for c in replay.load_cases(replay.EXTRA_FILE, actions=["reattempt"])[:7]}
+    """10 wrong extra re-attempts pass every rule of the whole run: the extra set is gated on its own."""
+    wrong = {c.id for c in replay.load_cases(replay.EXTRA_FILE, actions=["reattempt"])[:10]}
     monkeypatch.setattr(replay, "run", fake_run({}, wrong))
     assert run.main(["--ci", "--no-save", "--verbose"]) == 1
     out = capsys.readouterr().out

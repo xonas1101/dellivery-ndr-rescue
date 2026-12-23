@@ -122,7 +122,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"LLM requests below --min-llm-requests {args.min_llm_requests}: FAIL")
     failed, sets = report.gate_failures(), None
     if ci_sets:
-        # Each set on its own too: the 64 extra cases must not hide behind the 300 gold ones.
+        # Each set on its own too: the extra cases must not hide behind the 300 gold ones.
         extra_ids = {c.id for c in extra}
         by_set = {"gold": [r.correct for r in report.results if r.case_id not in extra_ids],
                   "extra": [r.correct for r in report.results if r.case_id in extra_ids]}

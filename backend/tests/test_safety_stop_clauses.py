@@ -1,0 +1,76 @@
+"""R-08 B1: a STOP with other words around it is still an opt-out. R-08 M6: numbers written in words."""
+from __future__ import annotations
+
+import pytest
+
+from app.safety.guard import check_promise, is_stop
+from app.safety.pii import is_llm_safe, mask_log_text, mask_pii
+
+STOP = [
+    "STOP! I said STOP", "I said STOP", "STOP, I'm done with you people", "STOP. Cancel my order", "STOP cancel it",
+    "STOP I don't want this order", "STOP bhai, bahut ho gaya", "STOP yaar", "STOP!! enough", "Stop. Not interested.",
+    "enough, stop", "ok stop now", "tomorrow evening. STOP", "tomorrow evening STOP", "stop\nkal shaam ko bhej do", "yes, stop",
+    "stop sending", "stopp", "s t o p", "STOP this", "STOP 🙏 please bhaiya", "Take me off your list", "Opt me out",
+    "remove me from this", "DND", "Do not disturb me",
+    "band karo bhai", "bas band karo yaar", "mat karo message", "STOP pannunga", "message panna vendam",
+    "STOP करो", "STOP कीजिए", "भाई STOP", "बंद करो भाई", "बस बंद करो", "बहुत हो गया, बंद करो",
+    "STOP ஐயா", "போதும் நிறுத்து", "நிறுத்துங்க, போதும்",
+]
+NOT_STOP = [
+    "don't stop at the gate", "bus stop ke paas", "near bus stop", "near the bus STOP", "the courier did not stop",
+    "stop at gate 2", "flat 4, Stop N Shop", "flat 4, Shanti Apts, bus stop, 400013", "metro stop, gate 2",
+    "Stop the return, deliver tomorrow", "STOP the return, deliver tomorrow", "stop the return", "RTO band karo, deliver karo",
+    "return mat karo", "gate band hai", "gate band rahega", "shop closed, stop by tomorrow", "dukaan band hai kal",
+    "don't stop, deliver tomorrow", "Stop calling me, just deliver tomorrow morning", "non-stop rain here, come tomorrow",
+    "पास में बस स्टॉप है", "बस स्टॉप, गली 4", "गेट बंद है, कल आना", "दुकान, बंद", "bas stop ke paas",
+    "enough time tomorrow", "tomorrow is ok bhai", "போதும் நாளைக்கு வாங்க",
+]
+
+
+@pytest.mark.parametrize("text", STOP)
+def test_stop_with_other_words_is_an_opt_out(text):
+    assert is_stop(text) is True
+
+
+@pytest.mark.parametrize("text", NOT_STOP)
+def test_the_word_stop_about_something_else_is_not(text):
+    assert is_stop(text) is False
+
+
+NUMBERS = [
+    "call nine eight seven six five four three two one zero", "my number is nine eight 76543210",
+    "nine-eight-seven-six, five four three two one zero", "double nine eight seven six five four three two one",
+    "nau aath saat chhe paanch chaar teen do ek shunya pe call karo", "नौ आठ सात छह पाँच चार तीन दो एक शून्य पर बात करो",
+    "ஒன்பது எட்டு ஏழு ஆறு ஐந்து நான்கு மூன்று இரண்டு ஒன்று பூஜ்யம்", "pin is four zero zero zero one three",
+]
+
+
+@pytest.mark.parametrize("text", NUMBERS)
+def test_numbers_in_words_are_masked_and_kept_from_the_llm(text):
+    masked = mask_pii(text)
+    assert masked.tokens and masked.restore(masked.text) == text
+    assert not is_llm_safe(text)
+    assert not any(w in masked.text.casefold() for w in ("eight", "aath", "आठ", "எட்டு", "zero"))
+
+
+def test_masked_phone_in_words_reads_like_any_other_masked_phone():
+    masked = mask_pii("call nine eight seven six five four three two one zero").text
+    assert masked == "call [PHONE_1]" and is_llm_safe(masked)
+    assert "eight" not in mask_log_text("bad input: nine eight seven six five four three two one zero")
+
+
+@pytest.mark.parametrize("text", [
+    "one or two days", "ek do din mein bhej do", "do teen din baad", "come at two or three", "एक दो दिन बाद", "do one thing",
+    "between four and six tomorrow", "இரண்டு மூன்று நாள்"])
+def test_everyday_numbers_are_left_alone(text):
+    assert mask_pii(text).text == text
+
+
+@pytest.mark.parametrize("text", ["Pay only 300 instead of 399", "We'll send back the 399", "Special price for you", "We will give back Rs 399"])
+def test_price_promises_without_the_usual_words(text):
+    assert check_promise(text).blocked
+
+
+@pytest.mark.parametrize("text", ["We will send it back to Wakefit", "Come at 6 instead of 5", "Please pay 399 to the courier"])
+def test_price_rules_leave_normal_sentences(text):
+    assert not check_promise(text).blocked

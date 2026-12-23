@@ -69,14 +69,22 @@ _WEEKDAY_WORDS = {  # date.weekday() numbering: Monday = 0
     5: ["saturday", "sat", "shanivar", "shanivaar", "shaniwar", "शनिवार", "சனி"],
     6: ["sunday", "ravivar", "ravivaar", "raviwar", "itvaar", "itwar", "रविवार", "इतवार", "ஞாயி"],
 }
+# R-08: Roman Tamil weekdays, only with "kizhamai" ("sanikizhamai", "vellikkizhamai", "sani kilamai"), and
+# short Hindi ones, only with "को" ("शनि को सुबह"; "शनि मंदिर" is a temple).
+for _day, _stems in {0: ["thingal", "thingat"], 1: ["sevvai", "chevvai"], 2: ["budhan", "pudhan"], 3: ["viyazha", "viyala"],
+                     4: ["velli"], 5: ["sani"], 6: ["nyayiru", "nyayitru", "gnayiru", "gnayitru"]}.items():
+    _WEEKDAY_WORDS[_day] += [f"{stem}{link} {tail}" for stem in _stems for link in ("", "k")
+                             for tail in ("kizhamai", "kilamai", "kelamai")]
+for _day, _short in {0: "सोम", 1: "मंगल", 2: "बुध", 4: "शुक्र", 5: "शनि"}.items():
+    _WEEKDAY_WORDS[_day].append(f"{_short} को")
 _SLOT_WORDS = {
-    "morning": ["morning", "mrng", "subah", "subha", "subeh", "sube", "savere", "sawere", "सुबह",
+    "morning": ["morning", "mornings", "mrng", "subah", "subha", "subeh", "sube", "savere", "sawere", "सुबह",
                 "सवेरे", "காலை", "kaalai",
                 "subh", "mornin", "mornng", "morng", "morming", "moring"],  # I-01 typos
-    "afternoon": ["afternoon", "noon", "post lunch", "after lunch", "dopahar", "dopehar", "dupahar", "dophar", "दोपहर",
+    "afternoon": ["afternoon", "afternoons", "madhiyam", "mathiyam", "noon", "post lunch", "after lunch", "dopahar", "dopehar", "dupahar", "dophar", "दोपहर",
                   "aftrnoon", "afternon", "afternun", "aftrnun", "afternoun", "dopaher", "dopehr",  # I-01 typos
                   "மதியம்", "மத்தியானம்", "பிற்பகல்"],
-    "evening": ["evening", "evng", "eve", "shaam", "sham", "शाम", "மாலை", "சாயங்காலம்", "சாயந்திரம்",
+    "evening": ["evening", "evenings", "evng", "eve", "shaam", "sham", "शाम", "மாலை", "சாயங்காலம்", "சாயந்திரம்",
                 "evenin", "evning", "evenng", "evning", "eveing", "shaaam",  # I-01 typos
                 "maalai", "tonight", "tonite", "night", "nite", "raat", "रात", "ராத்திரி", "இரவு"],
 }
@@ -158,6 +166,10 @@ _ORDINAL_UNIT = (r"(?:floor|flr|block|cross|main|street|st|lane|road|rd|sector|p
 _ORDINAL_RE = re.compile(rf"(?<![\d/-])(\d{{1,2}})(?:st|nd|rd|th)(?![a-z0-9])(?!\s*{_ORDINAL_UNIT}(?![a-z]))")
 _TAREEKH_RE = re.compile(r"(?<![\d/-])(\d{1,2})\s*(?:-?\s*(?:ஆம்|ம்)\s*)?(?:tareekh|tarikh|tarik|तारीख़?|தேதி)")
 _XMAS_EVE_RE = re.compile(r"(?<![a-z])(?:christmas|x-?mas)\s+eve(?![a-z])")
+# R-08: Christmas as a delivery day ("Christmas ke din", "on Christmas"), never "after Christmas".
+_XMAS_RE = re.compile(r"(?<!after )(?<!before )(?:(?<![a-z])(?:(?<=on )(?:christmas|x-?mas)(?:\s+day)?|(?:christmas|x-?mas)\s+(?:day|ke\s+din|ko))"
+                      r"(?![a-z])(?!\s+(?:eve|ke\s+baad|se\s+pehle|party)(?![a-z]))|क्रिसमस\s+(?:के\s+दिन|को)(?![ऀ-ॿ])"
+                      r"|கிறிஸ்துமஸ்\s*அன்று)")
 # Weekday abbreviations ("sat", "mon") and bare ordinals ("3rd") are ordinary words too ("I sat at
 # home", "3rd standard"): they count only next to a slot word or after a date preposition.
 _WEEKDAY_ABBREV = {"mon", "tue", "tues", "wed", "thu", "thur", "thurs", "fri", "sat"}
@@ -301,6 +313,8 @@ def _date_mentions(text: str, today: date) -> list[tuple[int, int, date]]:
         found.append((m.start(), m.end(), today + timedelta(days=_RELATIVE_KEY[m.lastgroup])))
     for m in _XMAS_EVE_RE.finditer(text):
         found.append((m.start(), m.end(), _nearest_year(24, 12, today)))
+    for m in _XMAS_RE.finditer(text):
+        found.append((m.start(), m.end(), _nearest_year(25, 12, today)))
     for m in _WEEKDAY_RE.finditer(text):
         if m.group() in _WEEKDAY_ABBREV and not _anchored(text, m.start(), m.end()):
             continue  # "I sat at home"
