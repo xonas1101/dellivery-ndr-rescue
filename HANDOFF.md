@@ -257,6 +257,7 @@ This section is newer than everything above it. Where they disagree, trust this 
 - **C-10 closed, not built:** a pincode re-check question drops gold from 300/300 to 263/300, because the gold scripts end after the yes. The read-back already names the city.
 - **Eval gate (R-08 M1):** the first version passed an agent that ignored every STOP. It now also fails on any wrong write, any missed opt-out or polite close, and any action or language under 90%. After the second review pass it also fails on any write before the customer's yes, any success reply the TMS does not back up, and any refund or discount promise. Four broken agents in `eval/doubles.py` prove it.
 - **Tests:** 4131 backend, 368 frontend, gold 300/300, adversarial 215/215, extra 64/64. The backend suite is faster as 3 parallel pytest processes over separate files (each gets its own temp database).
+- **Plan:** `docs/PLAN.md` v2.6 still lists R-08 part 2 as ready to run; it is done (on `bb3c9bb`, findings fixed). Only the final R-08 on Sat 26 is left.
 - **Contract:** `docs/CONTRACTS.md` v2.6.3. Demo budget default is 20 a minute.
 
 ### Still true from Tue 22
