@@ -255,9 +255,11 @@ This section is newer than everything above it. Where they disagree, trust this 
 - **Everything in the plan that needs no user action is built and merged**, about two days ahead. Milestones M0, M1 and "P0 done" were met on Tue 22. Deadline **Sun 27 Dec 23:59 IST**; our freeze is Sun 27 20:00.
 - **Done today:** F-03 and F-04 browser checks (local backend, temp SQLite, mock TMS); R-07 and all its fixes; B-07 live top-up S21 to S26, 6/6, 37 requests, message p95 0.36 s (**live run 1 of 4**); B-06b AC7 persistence (a stored conversation answers after a redeploy); B-13 health API; B-15 registration script (**not run live**); C-12 and B-12 eval gate in CI; C-11 per-brand prepaid switch; F-05 health panel; F-06 browser voice (code only); R-08 parts 1 and 2 (approve with fixes, applied); README rewritten.
 - **F-04 live part passed (Wed 23, 10:27), so "P1 done" is met on the code side** (language fixes still to come). Commit `48446b9`, local backend with temp SQLite against the real sandbox, three fresh NDRs. Hindi: explicit-date confirm-back, booked in one attempt. Tamil with every write response dropped: the read-back verified it. Read straight from the TMS afterwards: exactly one `REATTEMPT_SCHEDULED` on each of the two booked shipments. Hinglish: one follow-up from the server, then the button disables; a finished chat is refused (409). No overflow at 360 px, no key in the log. Not checked: the demo on the Render URL itself. `docs/PLAN.md` still shows this part as open.
+- **B-15 done (Wed 23, 11:09):** the user set `TMS_API_KEY`, `ENABLE_DEMO=true` and `WEBHOOK_SECRET` in Render; `/health` shows `demo: true`, `webhook: true`. `register_webhook.py --live` ran once: HTTP 200. A fresh sandbox NDR (`DLVS28805806`) was already in our database when we posted the same item to our own receiver about 5 minutes later (`new: false`), so the TMS had delivered it. `docs/PLAN.md` still shows B-15 as open.
+- **Home page redesigned (Wed 23):** a worked example in four languages (answer yes or no as the customer, and the shipment slip changes), the four rules, and links to the queue, metrics and chat. It runs in the page only. `homeExample.test.ts` fails when its replies drift from `templates.py`, so after the C-14 language fixes update `frontend/src/lib/homeExample.ts` too.
 - **C-10 closed, not built:** a pincode re-check question drops gold from 300/300 to 263/300, because the gold scripts end after the yes. The read-back already names the city.
 - **Eval gate (R-08 M1):** the first version passed an agent that ignored every STOP. It now also fails on any wrong write, any missed opt-out or polite close, and any action or language under 90%. After the second review pass it also fails on any write before the customer's yes, any success reply the TMS does not back up, and any refund or discount promise. Four broken agents in `eval/doubles.py` prove it.
-- **Tests:** 4131 backend, 368 frontend, gold 300/300, adversarial 215/215, extra 64/64. The backend suite is faster as 3 parallel pytest processes over separate files (each gets its own temp database).
+- **Tests:** 4131 backend, 372 frontend, gold 300/300, adversarial 215/215, extra 64/64. The backend suite is faster as 3 parallel pytest processes over separate files (each gets its own temp database).
 - **Plan:** `docs/PLAN.md` v2.6 still lists R-08 part 2 as ready to run; it is done (on `bb3c9bb`, findings fixed). Only the final R-08 on Sat 26 is left.
 - **Contract:** `docs/CONTRACTS.md` v2.6.3. Demo budget default is 20 a minute.
 
@@ -270,11 +272,11 @@ This section is newer than everything above it. Where they disagree, trust this 
 
 ### Next steps
 Waiting on the user, in order:
-1. **Thu 24:** set `TMS_API_KEY` (our sandbox key) and `ENABLE_DEMO=true` in Render. The live demo check already passed locally, so this is only for the deployed demo and the voice check; the lead does one quick pass on the Render URL. Demo off during any live smoke run.
+1. **Sign in to the Render console** in the browser pane, so the lead can do one quick pass of the demo on the Render URL (the env values are set). Demo off during any live smoke run.
 2. **Any quiet half hour:** pause the keep-warm monitor so the lead can time a cold start (B-06b AC6).
 3. **Fri 25, 12:00:** Hindi review of `eval/template_review.md`, Tamil by back-translation. Also new: `clarify_no_prepaid`, the "Not confirmed" chat labels, the mic labels and the spoken "hidden address" phrases (`frontend/src/lib/voice/clean.ts`). Then C-14 fixes.
 4. **Fri 25 evening:** voice check together in Chrome or Edge on the Render URL (F-06 AC5; fallback Sat 10:00). Check which on-device Hindi and Tamil voices the demo laptop has.
-5. **Before Sat 26:** set `WEBHOOK_SECRET` in Render and in `backend/.env` (same value), then the lead runs `register_webhook.py --live` (B-15). Ask before `AUTOSTART_ENABLED`; never set `POLL_ENABLED`.
+5. Ask before `AUTOSTART_ENABLED`; never set `POLL_ENABLED`.
 
 Lead: final R-08 on a pinned commit and final deploy (Sat 26), final live smoke and walkthrough prep (Sun 27). `ENABLE_DEMO=false` from the freeze through the evaluation. Live writes stay within D1(b): fresh NDRs only, never seeded shipments, never `DLVSA3C87753`.
 
