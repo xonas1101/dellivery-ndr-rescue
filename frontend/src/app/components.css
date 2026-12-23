@@ -2835,3 +2835,199 @@
     flex-basis: 100%;
   }
 }
+
+/* ==================================================================== TMS requests (F-05) */
+
+.tms {
+  margin-top: var(--s-4);
+}
+
+.tms__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-1) var(--s-3);
+  margin-bottom: var(--s-3);
+}
+
+.tms__bar .mcard__title {
+  margin: 0;
+}
+
+.tms__empty {
+  color: var(--ink-2);
+}
+
+.tms__table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.tms__table th,
+.tms__table td {
+  padding: var(--s-2);
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+  font-weight: 400;
+}
+
+.tms__table .num {
+  text-align: right;
+}
+
+.tms__table thead th {
+  padding-top: 0;
+  font-size: var(--fs-12);
+  font-weight: 600;
+  color: var(--ink-3);
+}
+
+.tms__role {
+  font-weight: 600;
+}
+
+.tms__id {
+  color: var(--ink-2);
+}
+
+.tms__also,
+.tms__what {
+  display: block;
+  font-size: var(--fs-12);
+  color: var(--ink-3);
+}
+
+.tms__also {
+  margin-top: var(--s-1);
+  max-width: 48ch;
+}
+
+.tms .mcard__foot {
+  max-width: 80ch;
+}
+
+@media (max-width: 820px) {
+  .tms__table,
+  .tms__table tbody {
+    display: block;
+  }
+
+  .tms__table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+
+  .tms__table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(5, auto);
+    padding: var(--s-2) 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .tms__table tbody th,
+  .tms__table tbody td,
+  .tms__table tbody .num {
+    padding: var(--s-1) var(--s-2) var(--s-1) 0;
+    border-bottom: 0;
+    text-align: left;
+  }
+
+  .tms__table tbody th,
+  .tms__table .tms__wide {
+    grid-column: 1 / -1;
+  }
+
+  .tms__table td::before {
+    content: attr(data-label);
+    display: block;
+    font-size: var(--fs-12);
+    color: var(--ink-3);
+  }
+}
+
+/* ============================================================= voice in the customer chat (F-06) */
+
+.phone__mic {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid var(--agent);
+  border-radius: 50%;
+  background: var(--raised);
+  color: var(--agent);
+  cursor: pointer;
+}
+
+.phone__mic.is-on {
+  background: var(--breach);
+  border-color: var(--breach);
+  color: var(--surface);
+}
+
+.phone__mic:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.phone__interim {
+  padding: var(--s-1) var(--s-3);
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+  color: var(--ink-3);
+  font-style: italic;
+  overflow-wrap: anywhere;
+}
+
+.phone__voice {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+  padding: 0 var(--s-3) var(--s-2);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: var(--fs-12);
+  line-height: var(--lh-ui);
+}
+
+.phone__speak {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-1) var(--s-3);
+  min-height: 24px;
+}
+
+.phone__speak label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+  cursor: pointer;
+}
+
+.phone__speak input {
+  margin: 0;
+  accent-color: var(--agent);
+}
+
+.phone__stop {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+  padding: 2px var(--s-2);
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--raised);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.phone__voicenote {
+  color: var(--ink);
+}

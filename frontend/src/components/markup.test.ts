@@ -22,7 +22,7 @@ function inMedia(condition: string, selector: string): string {
 const message = (text: string): Message => ({ id: 1, role: "customer", text, language: "en", created_at: "2026-12-23T05:00:00Z", author: null, delivered: true });
 const phone = (over: { messages?: Message[]; pending?: PendingBubble[] }) =>
   renderToStaticMarkup(
-    createElement(CustomerPhone, { language: "en", messages: [], pending: [], options: [], canSend: true, note: null, onSend: async () => true, ...over }),
+    createElement(CustomerPhone, { language: "en", messages: [], pending: [], options: [], canSend: true, note: null, onSend: async () => true, voiceOn: false, onVoice: () => undefined, ...over }),
   );
 const MASK_LINE = "Addresses are masked in this view; the customer sees the full text.";
 

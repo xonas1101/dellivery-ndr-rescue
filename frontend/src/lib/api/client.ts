@@ -9,6 +9,7 @@ import type {
   MetricsResponse,
   OpsSendResponse,
   TimelinePage,
+  TmsHealthResponse,
 } from "../types";
 
 /**
@@ -38,6 +39,8 @@ export interface ConsoleApi {
   sendOpsMessage(id: string, text: string): Promise<OpsSendResponse>;
   /** C6.8 */
   getMetrics(query?: MetricsQuery): Promise<MetricsResponse>;
+  /** C6.9 */
+  getTmsHealth(): Promise<TmsHealthResponse>;
   /** C7.2 */
   getChanges(after: string, conversationId?: string, limit?: number): Promise<ChangesResponse>;
   /**
@@ -90,4 +93,16 @@ export class ApiError extends Error {
     super(message);
     this.name = "ApiError";
   }
+}
+
+/** Refused before anything was stored, although the status is 503 (C6.2). */
+const REFUSED_503 = new Set<string | null>(["conversation_busy", "console_auth_not_configured"]);
+
+/**
+ * True when a message may be stored although its request failed: no answer, an answer we cannot
+ * read, or a 5xx that is not a refusal. The one rule for the customer chat and the ops composer.
+ */
+export function isUncertain(e: ApiError): boolean {
+  if (REFUSED_503.has(e.code)) return false;
+  return e.status == null || e.status >= 500 || e.code === "bad_response";
 }

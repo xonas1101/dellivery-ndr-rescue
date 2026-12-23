@@ -1,8 +1,9 @@
-import { ApiError } from "./api/client";
+import { ApiError, isUncertain } from "./api/client";
 import { buildSendPayload, type DemoApi } from "./api/demo";
-import { reconcileBundle } from "./desk";
-import type { Bundle } from "./liveApply";
 import type { ConversationDetail, Message } from "./types";
+
+export { isUncertain } from "./api/client";
+export { mergeRefresh } from "./desk";
 
 // Pure state for the customer chat and the demo panel (F-04). Components hold these values in
 // React state; everything here is testable without a DOM.
@@ -85,15 +86,6 @@ export async function sendCustomerTurn(api: DemoApi, conversationId: string, tex
   } catch (e) {
     return { kind: "error", error: asApiError(e) };
   }
-}
-
-/**
- * True when the customer row may be stored although the turn failed: no answer, an answer we
- * cannot read, or a 5xx. A busy conversation (503) was refused before anything was stored.
- */
-export function isUncertain(e: ApiError): boolean {
-  if (e.code === "conversation_busy") return false;
-  return e.status == null || e.status >= 500 || e.code === "bad_response";
 }
 
 const UNCERTAIN_TAIL = "The message may or may not have been stored. The chat is reloaded from the server; check it before sending again.";
@@ -196,15 +188,6 @@ export async function runTurn(o: {
   }
   void o.refresh().catch(() => undefined);
   return true;
-}
-
-/**
- * Applies a full re-read of the conversation. Rows are a union, so an answer that lands late
- * never removes newer ones; `outdated` (a later read already landed) also keeps the shown detail.
- */
-export function mergeRefresh(cur: Bundle | null, fresh: Bundle, outdated: boolean): Bundle {
-  if (!cur || cur.detail.id !== fresh.detail.id) return fresh;
-  return reconcileBundle(cur, outdated ? { ...fresh, detail: cur.detail } : fresh);
 }
 
 // ---- Notes shown while the server makes us wait -----------------------------------------------

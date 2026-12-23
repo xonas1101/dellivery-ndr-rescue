@@ -27,6 +27,7 @@ import { CustomerPhone } from "./CustomerPhone";
 import { DemoPanel, type CreateInput } from "./DemoPanel";
 import { LoadingRows } from "./StateViews";
 import { TraceBody } from "./TracePane";
+import { speechOutputExists } from "./useChatVoice";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : "Unknown error.");
 const REFRESH_AFTER_LIVE_MS = 1_200;
@@ -227,9 +228,14 @@ function Demo({ api, demo }: { api: ConsoleApi; demo: DemoApi }) {
     [id, busyId, turnCooldown, bundle, demo, refresh],
   );
 
+  // ---- Spoken replies (F-06): on for one conversation only, off again in the next -------------
+  const [voiceFor, setVoiceFor] = useState<string | null>(null);
+
   // ---- Non-responder follow-up (C8.6) -------------------------------------------------------
   const onRemind = useCallback(async () => {
     if (!id) return;
+    // Before the request: the reminder may arrive on the stream first.
+    setVoiceFor(id);
     dispatch({ type: "remind", conversationId: id, state: { kind: "sending" } });
     const run = await runRemind(demo, id, () => Date.now());
     dispatch({ type: "remind", conversationId: id, state: run.state });
@@ -287,6 +293,7 @@ function Demo({ api, demo }: { api: ConsoleApi; demo: DemoApi }) {
           control={detail ? { paused: detail.agent_paused, by: detail.taken_over_by, state: detail.state } : null}
           remind={remind}
           onRemind={onRemind}
+          remindSpeaks={speechOutputExists()}
           turnCooldown={turnCooldown}
         />
         <div className="demo__phone">
@@ -300,6 +307,8 @@ function Demo({ api, demo }: { api: ConsoleApi; demo: DemoApi }) {
             note={note}
             onSend={send}
             empty={empty}
+            voiceOn={id != null && voiceFor === id}
+            onVoice={(on) => setVoiceFor(on ? id : null)}
           />
         </div>
         <section className="demo__trace" aria-labelledby="demo-trace-title">

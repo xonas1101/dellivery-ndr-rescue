@@ -10,6 +10,7 @@ import { AppHeader } from "./AppHeader";
 import { Button } from "./Button";
 import { Icon } from "./Icon";
 import { ErrorState, LoadingRows } from "./StateViews";
+import { TmsHealthPanel } from "./TmsHealthPanel";
 
 const REFRESH_MS = 30_000;
 
@@ -34,7 +35,7 @@ export function MetricsView() {
       <AppHeader current="metrics" />
       {api?.mode === "mock" ? (
         <p className="mockbar" role="note">
-          Sample data: the CONTRACTS C6.8 example response.
+          Sample data: the CONTRACTS C6.8 and C6.9 example responses.
         </p>
       ) : null}
       {api ? <Metrics api={api} /> : <LoadingRows label="Loading metrics" />}
@@ -127,6 +128,7 @@ function Metrics({ api }: { api: ConsoleApi }) {
           <Assumptions data={data} />
         </>
       )}
+      <TmsHealthPanel api={api} />
     </main>
   );
 }

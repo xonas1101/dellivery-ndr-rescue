@@ -39,6 +39,7 @@ export function DemoPanel({
   control,
   remind,
   onRemind,
+  remindSpeaks,
   turnCooldown,
 }: {
   mode: "http" | "mock";
@@ -60,6 +61,8 @@ export function DemoPanel({
   control: { paused: boolean; by: string | null; state: string } | null;
   remind: RemindState;
   onRemind: () => void;
+  /** The browser can speak: the follow-up also turns on spoken replies for this chat (F-06). */
+  remindSpeaks: boolean;
   turnCooldown: Cooldown | null;
 }) {
   const [reason, setReason] = useState("CUSTOMER_NOT_REACHABLE");
@@ -194,7 +197,7 @@ export function DemoPanel({
         </h2>
         <p className="demopanel__muted">
           Sends the real reminder for this conversation from the server, as a silent customer would get it. At most one per
-          conversation.
+          conversation.{remindSpeaks ? " Also turns on spoken replies in this chat." : ""}
         </p>
         <Button variant="secondary" disabled={!hasConversation || remindDisabled(remind, now)} onClick={onRemind}>
           {remind.kind === "sending" ? "Sending follow-up…" : "Send follow-up"}

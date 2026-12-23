@@ -2,7 +2,7 @@
 // and how each C6.2 error from C6.5/C6.7 is explained. Pure functions, unit-tested; the
 // components only render what these return.
 
-import { ApiError } from "./api/client";
+import { ApiError, isUncertain } from "./api/client";
 import type { ControlResponse, ConversationDetail, Message } from "./types";
 import type { Bundle } from "./liveApply";
 
@@ -137,7 +137,7 @@ export interface DeskError {
   errorId: string | null;
   /** 422 `promise_blocked` reasons, as labels. */
   reasons: string[];
-  /** The server stored and sent nothing (true for every send error). */
+  /** The server refused the send, so nothing was stored or sent. False when that is unknown. */
   nothingSent: boolean;
   /** Keep the composer draft (true for every send error: the desk rewrites or retries). */
   keepDraft: boolean;
@@ -179,6 +179,14 @@ export function reasonLabel(code: string): string {
 
 const ACTION_NAME: Record<DeskAction, string> = { takeover: "Take over", hand_back: "Hand back", send: "Message" };
 
+/** Why the outcome is unknown, as the start of a sentence. */
+function unknownBecause(e: ApiError | null): string {
+  if (e?.code === "internal_error") return "The server hit an error";
+  if (e?.code === "bad_response") return "The console API sent an answer that cannot be read";
+  if (e?.status != null) return `The console API answered ${e.status}`;
+  return "The console API did not answer";
+}
+
 /** Explains a failed takeover, hand-back or send. Every branch is in desk.test.ts. */
 export function describeDeskError(action: DeskAction, err: unknown): DeskError {
   const e = err instanceof ApiError ? err : null;
@@ -197,6 +205,16 @@ export function describeDeskError(action: DeskAction, err: unknown): DeskError {
     holder: null,
     retryable: false,
   };
+  // Wrapped, so an error that is not ours counts as "no usable answer".
+  if (send && isUncertain(e ?? new ApiError("", null)))
+    return {
+      ...out,
+      title: "Not confirmed.",
+      retryable: true,
+      reload: true,
+      nothingSent: false,
+      body: `${unknownBecause(e)}, so the message may or may not have been stored. The thread is reloaded from the server; check it before sending again.`,
+    };
   switch (code) {
     case "conversation_busy":
       return {
@@ -249,24 +267,19 @@ export function describeDeskError(action: DeskAction, err: unknown): DeskError {
         body:
           action === "hand_back"
             ? "The server rolled the hand-back back: you still hold the conversation and the agent stays paused. Try again."
-            : send
-              ? "The server hit an error and nothing was sent. Try again."
-              : "The server hit an error and nothing changed. Try again.",
+            : "The server hit an error and nothing changed. Try again.",
       };
     case "too_many_auth_failures":
       return { ...out, retryable: false };
-    case "network_error":
-      return {
-        ...out,
-        retryable: true,
-        reload: true,
-        nothingSent: false,
-        body: send
-          ? "The console API did not answer, so the message may or may not have been stored. The thread is reloaded from the server; check it before sending again."
-          : "The console API did not answer. The conversation is reloaded from the server; check who holds it before trying again.",
-      };
     default:
-      if (e?.status != null && e.status >= 500) return { ...out, retryable: true };
+      if (e && isUncertain(e))
+        return {
+          ...out,
+          title: `${ACTION_NAME[action]} not confirmed.`,
+          retryable: true,
+          reload: true,
+          body: `${unknownBecause(e)}. The conversation is reloaded from the server; check who holds it before trying again.`,
+        };
       return out;
   }
 }
@@ -297,6 +310,45 @@ export function reconcileBundle(cur: Bundle, fresh: Bundle): Bundle {
     return [...m.values()].sort((x, y) => x.id - y.id);
   };
   return { detail: fresh.detail, messages: union(cur.messages, fresh.messages), timeline: union(cur.timeline, fresh.timeline) };
+}
+
+/**
+ * Applies a full re-read of the conversation. Rows are a union, so an answer that lands late
+ * never removes newer ones; `outdated` (see `createReadOrder`) also keeps the shown detail.
+ */
+export function mergeRefresh(cur: Bundle | null, fresh: Bundle, outdated: boolean): Bundle {
+  if (!cur || cur.detail.id !== fresh.detail.id) return fresh;
+  return reconcileBundle(cur, outdated ? { ...fresh, detail: cur.detail } : fresh);
+}
+
+/** Applies a read of the detail, with or without its rows, to the same open conversation only. */
+export function applyRead(cur: Bundle | null, read: Pick<Bundle, "detail"> & Partial<Bundle>, outdated: boolean): Bundle | null {
+  if (!cur || cur.detail.id !== read.detail.id) return cur;
+  return mergeRefresh(cur, { messages: [], timeline: [], ...read }, outdated);
+}
+
+/** Which of several overlapping detail reads is the newest. */
+export interface ReadOrder {
+  /** Call when a read starts; pass the number to `land` when it answers. */
+  begin(): number;
+  /** True when something newer is already shown, so this read's detail is outdated. */
+  land(seq: number): boolean;
+  /** Something newer than every read started so far is now shown (an action's own answer). */
+  supersede(): void;
+}
+
+export function createReadOrder(): ReadOrder {
+  let last = 0;
+  let shown = 0;
+  return {
+    begin: () => ++last,
+    land(seq) {
+      if (seq < shown) return true;
+      shown = seq;
+      return false;
+    },
+    supersede: () => void (shown = ++last),
+  };
 }
 
 /** Composer validation before sending (the server re-checks). */
