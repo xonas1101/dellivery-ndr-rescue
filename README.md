@@ -33,7 +33,7 @@ One FastAPI process serves the API, the scheduled jobs and the static Next.js co
 
 ### Conversations
 - **Rules first, LLM for the leftovers.** Rules read language, slots, addresses, pincodes, refusals and STOP. Only a message they can't read goes to Gemini, with personal details masked, and it may only return structured fields. With the LLM off or down, the agent keeps working.
-- **Replies are reviewed templates**, never generated text, and a guard blocks any discount or refund promise, including in messages typed by the ops desk. If the desk claims a booking the TMS has not confirmed, it gets a warning.
+- **Replies are fixed templates**, never generated text, and a guard blocks any discount or refund promise, including in messages typed by the ops desk. If the desk claims a booking the TMS has not confirmed, it gets a warning.
 - **Nothing is written without a yes.** The agent reads back the exact date, address or action, and only a reply to that question counts.
 - **STOP is final.** One acknowledgement, the opt-out is written to the TMS, then silence.
 - **It hands over when it should:** after repeated unclear replies, a rejected or unconfirmed write, or no answer to the reminder.
