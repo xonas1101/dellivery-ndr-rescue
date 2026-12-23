@@ -132,6 +132,57 @@ def test_a_prepaid_request_goes_to_ops_and_a_yes_writes_nothing(fake, no_prepaid
     assert fake.calls == [] and conv_of(cid).state == "HANDOFF"
 
 
+CASH_THEN = {"en": "Ok then cash is fine, deliver tomorrow morning", "hi": "ठीक है, नकद दे दूँगा, कल सुबह डिलीवर कर दीजिए",
+             "hinglish": "Theek hai cash de dunga, kal subah bhej do", "ta": "சரி, பணமாக தருகிறேன், நாளை காலை டெலிவரி செய்யுங்கள்"}
+
+
+@pytest.mark.parametrize("lang", LANGUAGES)
+def test_the_handoff_is_soft_a_delivery_day_goes_on_behind_a_confirm_back(fake, no_prepaid, lang):
+    _, cid, _ = new_conv(lang, "COD_NOT_READY")
+    say(cid, ASK_ONLINE[lang])
+    assert events(cid, "handoff")[0][1]["soft"] is True
+    say(cid, CASH_THEN[lang])
+    assert conv_of(cid).state == "AWAITING_CONFIRMATION" and fake.calls == []
+    assert [d for _, d in events(cid, "handoff_resumed")] == [{"reason": "prepaid_disabled"}]
+    say(cid, "Yes, correct")
+    assert [(c["action"], c["payload"]) for c in fake.calls] == [("reattempt", {"date": "2026-12-23", "slot": "morning"})]
+    assert conv_of(cid).outcome == "reattempt"
+
+
+@pytest.mark.parametrize("lang", LANGUAGES)
+def test_asking_for_online_payment_again_stays_with_ops_and_writes_nothing(fake, no_prepaid, lang):
+    _, cid, _ = new_conv(lang, "COD_NOT_READY")
+    for _ in range(3):
+        assert say(cid, ASK_ONLINE[lang]) == [templates.render("handoff", lang)]
+        say(cid, "Yes, correct")
+        assert conv_of(cid).state == "HANDOFF"
+    assert len(events(cid, "handoff")) == 1 and events(cid, "handoff_resumed") == [] and fake.calls == []
+    say(cid, CASH_THEN[lang])  # still resumable afterwards
+    assert conv_of(cid).state == "AWAITING_CONFIRMATION"
+
+
+def test_the_handoff_is_hard_when_an_op_exists(fake, no_prepaid):
+    _, cid, _ = new_conv("en", "COD_NOT_READY")
+    say(cid, "Tomorrow morning")
+    fake.status, fake.landed = "unconfirmed", "no"
+    say(cid, "Yes, correct")  # nothing reached the TMS: the retry offer is open and an op row exists
+    say(cid, "I want to pay online")
+    assert events(cid, "handoff")[-1][1] == {"reason": "prepaid_disabled", "soft": False}
+    assert say(cid, CASH_THEN["en"]) == [templates.render("handoff", "en")]
+    assert conv_of(cid).state == "HANDOFF" and len(fake.calls) == 1
+
+
+def test_it_does_not_resume_once_an_ops_user_has_taken_over(fake, no_prepaid):
+    _, cid, _ = new_conv("en", "COD_NOT_READY")
+    say(cid, ASK_ONLINE["en"])
+    with session_scope() as s:
+        c = s.get(Conversation, cid)
+        c.taken_over_by = "ops"
+        s.add(c)
+    say(cid, CASH_THEN["en"])
+    assert conv_of(cid).state == "HANDOFF" and fake.calls == []
+
+
 def test_a_prepaid_request_drops_an_open_reattempt_confirm_back(fake, no_prepaid):
     _, cid, _ = new_conv("en", "COD_NOT_READY")
     say(cid, "Tomorrow morning")
