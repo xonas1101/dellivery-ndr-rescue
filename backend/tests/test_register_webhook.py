@@ -129,17 +129,18 @@ def test_bad_base_url_sends_nothing(run, base):
     assert code == 2 and seen == [] and "--base-url" in out and "pw123" not in out
 
 
-@pytest.mark.parametrize("status", [302, 400, 401, 422, 429, 500])
+@pytest.mark.parametrize("status", [302, 400, 401, 408, 422, 429, 500, 503])
 def test_an_error_answer_is_redacted_and_not_retried(run, status):
     body = {"error": {"code": "BAD_URL", "message": f"cannot use {URL} with Bearer {KEY} or {SECRET.upper()}"}}
     code, out, seen = run(httpx.Response(status, json=body))
-    assert code == 1 and len(seen) == 1
+    unknown = status in (408, 500, 503)  # this TMS can store a write and still answer 5xx
+    assert code == (3 if unknown else 1) and len(seen) == 1 and ("outcome unknown" in out) is unknown
     assert str(status) in out and "BAD_URL" in out and "[REDACTED]" in out
 
 
 def test_a_non_json_body_is_redacted_before_it_is_cut(run):
     code, out, _ = run(httpx.Response(502, text="x" * (rw.BODY_MAX - 10) + SECRET))
-    assert code == 1 and SECRET[:8] not in out
+    assert code == 3 and SECRET[:8] not in out
 
 
 def test_a_truncated_echo_of_the_url_is_redacted(run):

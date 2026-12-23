@@ -14,8 +14,8 @@ Usage:
   again after an unknown outcome sends the same key.
 - Output never holds the key or the secret; exceptions are reported by type only.
 
-Exit codes: 0 registered (2xx), 1 the TMS answered with an error, 2 bad usage or configuration
-(nothing sent), 3 no answer (it may have been registered).
+Exit codes: 0 registered (2xx), 1 the TMS refused it, 2 bad usage or configuration (nothing
+sent), 3 outcome unknown (no answer, 408 or 5xx: this TMS can store a write and still answer 500).
 """
 from __future__ import annotations
 
@@ -140,6 +140,9 @@ def main(argv: list[str] | None = None, *, transport: httpx.BaseTransport | None
     if resp.is_success:
         print("registered")
         return 0
+    if resp.status_code == 408 or resp.status_code >= 500:
+        print("outcome unknown, the webhook may or may not be registered; run it again (same Idempotency-Key)", file=sys.stderr)
+        return 3
     print("not registered", file=sys.stderr)
     return 1
 

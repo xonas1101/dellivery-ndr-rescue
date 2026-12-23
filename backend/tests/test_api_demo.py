@@ -325,6 +325,36 @@ def test_chaos_never_reaches_an_eval_conversation_resuming_a_demo_op(monkeypatch
     assert not any("chaos_lost_response" in d for d in details)
 
 
+def test_chaos_is_off_when_the_retry_job_resumes_a_demo_op(monkeypatch, mock_tms):
+    """R-08 L3: a resumed op may have been re-run by an eval conversation, so chaos never touches it."""
+    from app.agent import orchestrator
+    from app.tms.client import TmsError
+    from app.writeback import outbox
+
+    *_, key, api = _setup(monkeypatch, mock_tms, orchestrator=orchestrator)
+    created = _create(api, reason="ADDRESS_ISSUE", language="en").json()
+    play = f"/api/demo/conversations/{created['conversation_id']}/messages"
+    address = "Flat 12, Shanti Apartments, MG Road, near City Mall, 400013"
+    assert api.post(play, json={"text": address}, headers=POST_H).status_code == 200
+
+    def down(self, *a, **k):
+        raise TmsError("server error", status=500, retryable=True, uncertain=True)
+
+    with monkeypatch.context() as m:
+        m.setattr(TmsClient, "write", down)
+        m.setattr(TmsClient, "get_shipment", down)
+        assert api.post(play, json={"text": "yes"}, headers=POST_H).status_code == 200
+
+    drops = []
+    monkeypatch.setattr(chaos, "drop", lambda: drops.append(1) or True)
+    chaos.set_lost_response_rate(1.0)
+    with session_scope() as s:
+        op = s.exec(select(WritebackOp).join(Shipment).where(Shipment.awb == created["awb"])).one()
+        assert op.status not in ("succeeded", "verified")
+        assert outbox.resume(s, client_mod.get_client(key), op).status in ("succeeded", "verified")
+    assert drops == []
+
+
 def test_default_budget_fits_a_full_address_conversation(monkeypatch, mock_tms):
     """R-07 F2: create + 4 customer turns inside one minute, and within the 25/min cap of D1(c)."""
     default = Settings.model_fields["demo_budget_per_min"].default
