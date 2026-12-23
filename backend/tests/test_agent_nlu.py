@@ -737,7 +737,7 @@ RESCHED_PROBE = {
         ("please deliver tomorrow, I'll keep the cash ready. evening", 1, "evening"),
         ("No cash today, come tomorrow evening, I will pay cash", 1, "evening"),
         ("Deliver to the same address tomorrow morning", 1, "morning"), ("Wed eve", 2, "evening"),
-        ("tomorrow anytime after 3pm", 1, "afternoon"),
+        ("tomorrow anytime after 3pm", 1, None),
     ],
     "hinglish": [
         ("kal shaam ko aa jana", 1, "evening"), ("kal sham 6 baje aana", 1, "evening"),
@@ -747,7 +747,7 @@ RESCHED_PROBE = {
         ("abhi bahar hoon, kal subah dena", 1, "morning"), ("Bhai kal morning me de dena", 1, "morning"),
         ("kal sube aa jao", 1, "morning"), ("kl subah bhej do", 1, "morning"),
         ("aaj shaam ko aa sakte ho?", 0, "evening"), ("kal mera phone band tha, parso shaam ko bhejo", 2, "evening"),
-        ("Kal main ghar pe nahi tha. Parso subah aana", 2, "morning"), ("kal 4 baje ke baad aana", 1, "afternoon"),
+        ("Kal main ghar pe nahi tha. Parso subah aana", 2, "morning"), ("kal 4 baje ke baad aana", 1, None),
         ("bhaiya kal dopahar 2 baje", 1, "afternoon"), ("kal evening mein dena please", 1, "evening"),
         ("parso sham ko pakka ghar pe rahunga", 2, "evening"),
         ("kal subah nahi ho payega, shaam ko aao", 1, "evening"), ("Mangalvar subah", 1, "morning"),

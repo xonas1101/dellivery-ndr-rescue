@@ -16,6 +16,11 @@ Part b (C-05b) adds the other three delivery outcomes, each through the same con
   inside the turn's read deadline) in the turn that produces the confirm-back (C1.3 rule 5). The
   confirm-back repeats the line, landmark and pincode exactly as they will be written; the "yes"
   turn makes the one `address` write and no read.
+  Until the first confirm-back the line may come in pieces ("flat no 9", then "palm court, ..., 400013"):
+  a piece is joined, not dropped or put in the place of the earlier one (`_join_piece`). "Only the
+  pincode is wrong" keeps the line and landmark we have, else the shipment's own line.
+  After a read-back a correction of one part ("flat 13 bro", "35 not 33", "2nd floor", a landmark) changes
+  only that part; one we cannot read is asked about, and the old address is not offered again (B6).
 - Prepaid: the confirm-back names the COD amount read from the TMS (`Shipment.cod_amount`). The
   success reply says the payment link was sent only when the TMS answer shows the link.
 - RTO: a refusal gets the return-to-seller confirm-back (`confirm_rto`); "not ordered" is asked
@@ -26,6 +31,8 @@ Part b (C-05b) adds the other three delivery outcomes, each through the same con
   is asked, R-04b F1/F7); "don't return it" / "I'll take it" declines (never an RTO).
 - Address confirm-backs show the city that is written (R-04b F9): the shipment's when the new
   pincode is in the same postal circle, else the pincode's major city, else the customer is asked.
+- Days and times the customer ruled out (`ctx["excluded"]`) are left out of every day we offer, until the
+  customer asks for one of them.
 - A "no" to any confirm-back writes nothing, cancels never-sent ops and asks for what is
   needed instead (a correct address, or a delivery day after a declined return / prepaid).
 
@@ -111,8 +118,9 @@ from app.agent import brands, slots, templates
 from app.agent.lang import LANGUAGES, UNDETERMINED, detect_language, normalize_language
 from app.agent.nlu import (
     ABUSE, ADDRESS, CONFIRM_NO, CONFIRM_YES, DISCOUNT, NOT_ORDERED, OFF_TOPIC, OPENER, PREPAID, REFUSE,
-    RESCHEDULE, UNCLEAR, AddressInfo, Understanding, ascii_digits, city_for_pincode, city_in_text, drop_city_tail, line1_suspect,
-    llm_eligible, merge_extraction, place_from_line1, replace_unit, understand, unit_correction,
+    RESCHEDULE, UNCLEAR, AddressInfo, Understanding, ascii_digits, city_for_pincode, city_in_text, drop_city_tail, join_line,
+    landmark_has_relation, line1_suspect, line_unclear, llm_eligible, merge_extraction, place_from_line1, replace_number,
+    replace_unit, set_floor, split_unit, understand, unit_correction, unit_piece,
 )
 from app.config import get_settings
 from app.llm import extract as llm_extract
@@ -539,7 +547,11 @@ def handle_customer_message(
     expecting = "confirm" if pending else (ctx.get("expecting") if ctx.get("expecting") in ("address", "city") else None)
     pending_slot = _booking(pending["payload"]) if pending and pending.get("action") == "reattempt" else None
     u = understand(text, now, lang_context=lang_ctx, expecting=expecting, pending=pending_slot,
-                   reason_code=shipment.reason_code, stop_detector=is_stop)
+                   reason_code=shipment.reason_code, stop_detector=is_stop,
+                   pending_action=pending.get("action") if pending else None)
+    if u.intent == UNCLEAR and u.excluded:
+        # "can't do tomorrow or Friday": no request, no refusal, but the parcel is wanted on another day.
+        u = dataclasses.replace(u, intent=RESCHEDULE, intents=(RESCHEDULE,))
     source, llm_detail = "rules", None
     if conv.state in (OPENED, COLLECTING) and llm_eligible(u, text, expecting):
         u, source, llm_detail = _llm_fallback(session, conv, shipment, ctx, text, u, now)
@@ -795,7 +807,7 @@ def _resolved_turn(session: Session, conv: Conversation, ctx: dict, turn: _Turn,
     if u.intent == RESCHEDULE and booked:
         want_date = (u.slot.date if u.slot else None) or booked[0]
         want_slot = (u.slot.slot if u.slot else None) or booked[1]
-        if (want_date, want_slot) == booked:
+        if (want_date, want_slot) == booked and not slots.is_excluded(*booked, u.excluded):
             _repeat_booking(session, conv, turn, lang, booked)
             return
         _handoff(session, conv, "slot_change_after_booking")
@@ -850,13 +862,13 @@ def _active_turn(session: Session, client: TmsClient, conv: Conversation, shipme
     if pending_action == "rto":
         # R-04b F1: a return cannot be undone, so it needs an explicit yes ("yes", "haan", "ஆம்",
         # "return it"): a bare "ok" / "theek hai" / "சரி" is unclear and the question is asked again.
-        weak_rto_yes = confirm_yes and u.weak_yes
+        weak_rto_yes = confirm_yes and (u.weak_yes or u.soft_yes)
         # C-fix6 N3: an explicit leading yes plus a refusal ("yes, cancel it", "Yes. Do not deliver it.",
         # "haan wapas kar do, mujhe nahi chahiye") is the yes the return question asked for, unless the
         # turn also keeps the parcel ("yes, don't cancel") or asks for a delivery day / another action.
         yes_refusal = (u.intent in (REFUSE, NOT_ORDERED) and u.strong_leading_yes and not u.keep_parcel
                        and not ({RESCHEDULE, ADDRESS, PREPAID, DISCOUNT, OFF_TOPIC} & set(u.intents)))
-        confirm_yes = ((confirm_yes and not u.weak_yes) or (u.intent == REFUSE and u.return_ask and not u.keep_parcel)
+        confirm_yes = ((confirm_yes and not weak_rto_yes) or (u.intent == REFUSE and u.return_ask and not u.keep_parcel)
                        or yes_refusal)
 
     # C-08: a confirm-back proposed from the LLM's reading of an unclear turn needs an explicit yes
@@ -876,6 +888,10 @@ def _active_turn(session: Session, client: TmsClient, conv: Conversation, shipme
             # C-fix6 N4: "Yes correct, what time will he come?": booked, then a fixed honest line (no
             # exact time, no call promise). Only after the write succeeded.
             turn.send("visit_time_info", lang, date=booked[0], slot=booked[1])
+    elif pending_action == "prepaid" and u.refuses_prepaid and not u.return_ask and not slot_in_turn \
+            and u.intent in (UNCLEAR, CONFIRM_NO, RESCHEDULE, REFUSE, OPENER):
+        # M3: "not online, cash only": the switch is declined, never offered again.
+        _declined(session, conv, shipment, ctx, turn, lang, pending, now)
     elif pending_action == "rto" and u.keep_parcel and u.intent not in (DISCOUNT, OFF_TOPIC):
         # R-04b F1/F7: "don't return it", "I'll take it", "wapas mat bhejo" while the return question
         # is open: it is declined (never an RTO). A delivery slot in the same turn is proposed directly.
@@ -1019,19 +1035,29 @@ def _reschedule(session: Session, conv: Conversation, ctx: dict, turn: _Turn, la
     base = base or {}
     d = req.date if req and req.date else _iso_date(base.get("date"))
     s = req.slot if req and req.slot else base.get("slot")
+    excluded = _note_excluded(ctx, u)
+    if excluded and d is not None and not (req and req.date) and _day_excluded(d, excluded):
+        d = None  # "can't do tomorrow" to "tomorrow evening. Correct?": the evening stays, the day goes
+    if excluded and s is not None and not (req and req.slot) and (
+            (None, s) in excluded or (d is not None and slots.is_excluded(d, s, excluded))):
+        s = None
+    if d is not None and _day_excluded(d, list(u.excluded)):
+        d = None  # M3: the same turn asks for a day and rules it out: ask, never read it back
+    if s is not None and ((None, s) in u.excluded or (d is not None and slots.is_excluded(d, s, u.excluded))):
+        s = None
     if d is not None and s is not None:
         ctx.pop("partial", None)
         _propose(session, conv, ctx, turn, lang, d, s, now, prev=pending)
         return
     ctx["partial"] = {"date": d.isoformat() if d else None, "slot": s}
     span = _first_last_dates(now)
-    if span is None:
+    if span is None or not slots.valid_options(now, excluded):
         _handoff(session, conv, "other")
         turn.send("handoff", lang)
     elif d is not None:
         result = slots.check(d, None, now)
         if result != "ok":
-            alt = slots.nearest_valid(d, None, now)
+            alt = slots.nearest_valid(d, None, now, excluded)
             _event(session, conv, "slot_checked", {"date": d.isoformat(), "slot": None, "result": result, "alternative": _opt(alt)})
             if alt is None:
                 _handoff(session, conv, "other")
@@ -1039,11 +1065,58 @@ def _reschedule(session: Session, conv: Conversation, ctx: dict, turn: _Turn, la
                 return
             _confirm_back(session, conv, ctx, turn, lang, alt, templates.alt_confirm_key(result), now, prev=pending)
             return
-        turn.send("ask_slot_time", lang, date=d)
-    elif s is not None:
-        turn.send("ask_slot_day", lang, slot=s, first_date=span[0], last_date=span[1])
+        left = [o for o in slots.valid_options(now, excluded) if o[0] == d]
+        if left and left != [o for o in slots.valid_options(now) if o[0] == d]:
+            turn.send("ask_slot_options", lang, options=left)  # "not in the evening": only what is left
+        else:
+            turn.send("ask_slot_time", lang, date=d)
     else:
-        turn.send("ask_slot", lang, first_date=span[0], last_date=span[1])
+        _ask_day(ctx, turn, lang, s, now)
+
+
+def _excluded(ctx: dict) -> list[tuple[date | None, str | None]]:
+    """What the customer ruled out so far, as `slots.is_excluded` reads it."""
+    raw = ctx.get("excluded")
+    pairs = [(_iso_date(x[0]), x[1]) for x in raw if isinstance(x, (list, tuple)) and len(x) == 2] if isinstance(raw, list) else []
+    return [(d, s) for d, s in pairs if (d is not None or s is not None) and s in (None, *slots.SLOTS)]
+
+
+def _day_excluded(d: date, excluded: list) -> bool:
+    return (d, None) in excluded
+
+
+def _note_excluded(ctx: dict, u: Understanding) -> list[tuple[date | None, str | None]]:
+    """Add this turn's exclusions to the earlier ones; an option the customer now asks for is open again."""
+    d, s = (u.slot.date, u.slot.slot) if u.slot is not None else (None, None)
+    kept = [(xd, xs) for xd, xs in _excluded(ctx)
+            if not ((d is not None and xd == d and (xs is None or s in (None, xs))) or (s is not None and xs == s and xd in (None, d)))]
+    merged = list(dict.fromkeys(kept + list(u.excluded)))
+    if merged:
+        ctx["excluded"] = [[xd.isoformat() if xd else None, xs] for xd, xs in merged]
+    else:
+        ctx.pop("excluded", None)
+    return merged
+
+
+def _ask_day(ctx: dict, turn: _Turn, lang: str | None, s: str | None, now: datetime) -> None:
+    """Ask for a day (and a time, when `s` is None). The range is named when it holds only days that are
+    open to this customer; otherwise the open options are listed one by one."""
+    everything = [o for o in slots.valid_options(now) if s in (None, o[1])]
+    left = [o for o in slots.valid_options(now, _excluded(ctx)) if s in (None, o[1])]
+    if left:
+        in_range = [o for o in everything if left[0][0] <= o[0] <= left[-1][0]]
+        if left != in_range or (left != everything and left[0][0] == left[-1][0]):
+            turn.send("ask_slot_options", lang, options=left)
+            return
+    window = slots.valid_options(now)
+    if left and left != everything:
+        first, last = left[0][0], left[-1][0]
+    else:
+        first, last = window[0][0], window[-1][0]
+    if s is not None and left:
+        turn.send("ask_slot_day", lang, slot=s, first_date=first, last_date=last)
+    else:
+        turn.send("ask_slot", lang, first_date=first, last_date=last)
 
 
 def _ask_missing(conv: Conversation, ctx: dict, turn: _Turn, lang: str | None, now: datetime,
@@ -1058,6 +1131,10 @@ def _ask_missing(conv: Conversation, ctx: dict, turn: _Turn, lang: str | None, n
     if expecting_address:
         ctx["expecting"] = "address"
         stored = ctx.get("address") or {}
+        if isinstance(stored.get("unserved"), str):
+            # "Yes, correct" to "we cannot deliver to pincode X": the same answer, not "send the pincode".
+            turn.send("pincode_unserviceable", lang, pincode=stored["unserved"])
+            return
         turn.send("ask_pincode" if stored.get("line1") and not stored.get("pincode") else "ask_address", lang)
         return
     span = _first_last_dates(now)
@@ -1066,7 +1143,7 @@ def _ask_missing(conv: Conversation, ctx: dict, turn: _Turn, lang: str | None, n
     if span is None:
         turn.send("clarify", lang)
         return
-    options = slots.valid_options(now)
+    options = slots.valid_options(now, _excluded(ctx))
     if d is not None and s is None:
         choices = [o for o in options if o[0] == d]
     elif s is not None and d is None:
@@ -1076,7 +1153,7 @@ def _ask_missing(conv: Conversation, ctx: dict, turn: _Turn, lang: str | None, n
     if choices:
         turn.send("ask_slot_options", lang, options=choices)
     else:
-        turn.send("ask_slot", lang, first_date=span[0], last_date=span[1])
+        _ask_day(ctx, turn, lang, None, now)
 
 
 def _iso_date(value) -> date | None:
@@ -1100,7 +1177,7 @@ def _propose(session: Session, conv: Conversation, ctx: dict, turn: _Turn, lang:
         _event(session, conv, "slot_checked", {"date": d.isoformat(), "slot": s, "result": result, "alternative": None})
         _confirm_back(session, conv, ctx, turn, lang, (d, s), "confirm_reattempt", now, prev=prev)
         return
-    alt = slots.nearest_valid(d, s, now) if result != "bad_slot" else None
+    alt = slots.nearest_valid(d, s, now, _excluded(ctx)) if result != "bad_slot" else None
     _event(session, conv, "slot_checked", {"date": d.isoformat(), "slot": s, "result": result, "alternative": _opt(alt)})
     if alt is None:
         _handoff(session, conv, "other")
@@ -1213,6 +1290,17 @@ def _address_fields(stored: dict) -> AddressInfo:
                        invalid_pincodes=tuple(str(p) for p in invalid) if isinstance(invalid, list) else ())
 
 
+def _address_shown(payload: dict) -> dict:
+    """The fields of the address read-back. A landmark that already says where it is ("opp City Bank") is
+    shown as given, after the line: the template would write "near opp City Bank". The payload is not
+    changed. Kept as it is when the joined text would be cut."""
+    landmark = payload.get("landmark")
+    joined = f"{payload.get('line1')}, {landmark}"
+    if not landmark_has_relation(landmark) or len(joined) > templates.MAX_FIELD_LEN:
+        return dict(payload)
+    return {**{k: v for k, v in payload.items() if k != "landmark"}, "line1": joined}
+
+
 def _one_line(value: str | None) -> str | None:
     """The form a field is written and shown in: one line, single spaces (as outbox normalises it)."""
     if not value:
@@ -1234,12 +1322,41 @@ def _address_turn(session: Session, client: TmsClient, conv: Conversation, shipm
     if pending_address:
         stored = {**stored, **pending["payload"]}
     base = _address_fields(stored)
+    in_pieces = not pending_address and not ctx.get("address_read")
+    piece = stored.get("piece") if in_pieces and isinstance(stored.get("piece"), str) else None
+    if in_pieces:
+        if piece and info.line1 and not base.line1:
+            base = dataclasses.replace(base, line1=piece)
+        info, base = _join_piece(info, base, u, refused=bool(ctx.get("line_refusals")))
+    if u.pincode_only and not base.line1:
+        # "Only the pincode is wrong, it should be 400013": the line we have on file stays. The read-back
+        # shows it in full; without a line on file we ask for it as before.
+        base = dataclasses.replace(base, line1=_line_on_file(shipment))
+    read_back = pending_address or bool(ctx.get("address_read"))
     unit = unit_correction(info.line1) if base.line1 and not info.landmark else None
     fixed = None
-    if unit and not (pending_address and u.leading_yes):
+    if read_back and base.line1 and not u.leading_yes:
+        # B6: one part of the address we read back is corrected; the rest of the line stays. A correction we
+        # cannot apply is asked about: the old address is never offered again after it.
+        named, floor = split_unit(info.line1)
+        if u.swap:
+            fixed = replace_number(base.line1, u.swap)
+        elif floor:
+            fixed = replace_unit(base.line1, named) if named else base.line1
+            fixed = set_floor(fixed, floor) if fixed else None
+        if fixed is not None:
+            info, unit = dataclasses.replace(info, line1=fixed), None
+        elif (u.swap or u.correction or floor or (info.line1 and not unit and line_unclear(info.line1))
+              or (pending_address and u.intent == ADDRESS and info.is_empty and not u.city and not u.pincode_only)):
+            ctx["address"] = {k: v for k, v in stored.items() if k != "invalid"}
+            _refuse_line(session, conv, ctx, turn, lang)
+            return
+        if u.pincode_only and not info.mentions_pincode:
+            base = dataclasses.replace(base, pincode=None)  # "the pincode is wrong": not read back again
+    if unit and fixed is None and not (pending_address and u.leading_yes):
         # R-08 M2: "no, it is flat 8" changes the unit number of the line we have, never the whole line.
         fixed = replace_unit(base.line1, unit)
-        if fixed is None and re.search(r"\d", base.line1) and not info.mentions_pincode:
+        if fixed is None and re.search(r"\d", base.line1) and (read_back or not info.mentions_pincode):
             ctx["address"] = {k: v for k, v in stored.items() if k != "invalid"}
             _refuse_line(session, conv, ctx, turn, lang)
             return
@@ -1252,6 +1369,10 @@ def _address_turn(session: Session, client: TmsClient, conv: Conversation, shipm
     pin = merged.pincode if merged.pincode and PINCODE_RE.fullmatch(merged.pincode) else None
     city = u.city or (stored.get("city") if isinstance(stored.get("city"), str) else None)
     ctx["address"] = {"line1": line1, "landmark": landmark, "pincode": pin, "invalid": list(merged.invalid_pincodes)}
+    if in_pieces and not line1 and (piece or u.line_piece):
+        new_piece = _one_line(u.line_piece)
+        ctx["address"]["piece"] = (join_line(piece, new_piece) or new_piece) if piece and new_piece else piece or new_piece
+        # "palm court, near metro, 400013": kept until the house number comes
     if city:
         ctx["address"]["city"] = city
         ctx["address"]["city_circle"] = stored.get("city_circle") if not u.city else None
@@ -1277,6 +1398,11 @@ def _address_turn(session: Session, client: TmsClient, conv: Conversation, shipm
     if info.invalid_pincodes and not info.pincode:
         ctx["expecting"] = "address"
         turn.send("pincode_invalid", lang, pincode=info.invalid_pincodes[-1])
+        return
+    if stored.get("line_unsure") and info.line1 is None:
+        # B6: the line was corrected in a way we could not read; a pincode or a landmark does not settle it.
+        ctx["address"]["line_unsure"] = True
+        _refuse_line(session, conv, ctx, turn, lang)
         return
     if not line1:
         ctx["expecting"] = "address"
@@ -1309,6 +1435,8 @@ def _address_turn(session: Session, client: TmsClient, conv: Conversation, shipm
         return
     if verdict != "ok":
         ctx["address"]["pincode"] = None
+        if verdict != "invalid":
+            ctx["address"]["unserved"] = pin
         ctx["expecting"] = "address"
         turn.send("pincode_invalid" if verdict == "invalid" else "pincode_unserviceable", lang, pincode=pin)
         return
@@ -1323,8 +1451,39 @@ def _address_turn(session: Session, client: TmsClient, conv: Conversation, shipm
     # C-fix6 N5: a last line part naming the same city is not repeated ("Kolkata, Kolkata").
     payload["line1"] = drop_city_tail(line1, city)
     ctx["address"]["city"], ctx["address"]["city_circle"] = city, pin[:2]
+    ctx["address_read"] = True  # from here on a new line is a correction, not one more piece
     _ask_confirm(session, conv, ctx, turn, lang, "address", payload, "confirm_address",
-                 fields=dict(payload), prev=pending)
+                 fields=_address_shown(payload), prev=pending)
+
+
+def _join_piece(info: AddressInfo, base: AddressInfo, u: Understanding, *, refused: bool) -> tuple[AddressInfo, AddressInfo]:
+    """An address given in pieces keeps every piece: this turn's line (or a building name without a
+    number, `u.line_piece`) joined to the line of the earlier turns, in this turn's fields. Unchanged
+    when the turn corrects or restates the line. `refused`: a line was refused before, so a lone
+    "the flat is 9B" stays a fragment (MAX_LINE_REFUSALS)."""
+    new = _one_line(info.line1)
+    if new and not base.line1:
+        new = (None if refused else unit_piece(new)) or new  # "my flat no is 9"
+        info = dataclasses.replace(info, line1=new)
+    new = new or _one_line(u.line_piece)
+    if not new or not base.line1 or u.corrects or line1_suspect(new):
+        return info, base
+    if info.line1 and u.line_not_place:
+        return dataclasses.replace(info, line1=None), base  # "jaldi karo bhai" is no address line: keep ours
+    joined = join_line(base.line1, new)
+    if joined is None:
+        return info, base
+    # The joined line is not a restatement: the landmark and pincode given earlier stay.
+    return dataclasses.replace(info, line1=None), dataclasses.replace(base, line1=joined)
+
+
+def _line_on_file(shipment: Shipment) -> str | None:
+    """The shipment's own address line, without its city at the end, or None when there is none, it
+    cannot be read back, or it carries a pincode itself."""
+    line = drop_city_tail(_one_line(shipment.address_line1), shipment.address_city)
+    if not line or line1_suspect(line) or re.search(r"(?<!\d)\d{3}\s?\d{3}(?!\d)", ascii_digits(line)):
+        return None
+    return line
 
 
 def _address_city(shipment: Shipment, pin: str, line1: str, stored: dict) -> str | None:
@@ -1352,6 +1511,8 @@ def _address_city(shipment: Shipment, pin: str, line1: str, stored: dict) -> str
 def _refuse_line(session: Session, conv: Conversation, ctx: dict, turn: _Turn, lang: str | None) -> None:
     """Ask for the address line again; after MAX_LINE_REFUSALS refusals, ops take over (C-fix6 N1:
     never a loop)."""
+    if isinstance(ctx.get("address"), dict) and ctx["address"].get("line1"):
+        ctx["address"]["line_unsure"] = True
     ctx["line_refusals"] = int(ctx.get("line_refusals", 0) or 0) + 1
     if ctx["line_refusals"] >= MAX_LINE_REFUSALS:
         ctx.pop("expecting", None)
@@ -1412,7 +1573,7 @@ def _confirm_key(action: str, shipment: Shipment) -> str:
 
 def _confirm_fields(action: str, payload: dict, shipment: Shipment) -> dict:
     if action == "address":
-        return dict(payload)
+        return _address_shown(payload)
     if action == "prepaid":
         amount = _amount(shipment.cod_amount)
         return {"amount": amount} if amount else {}

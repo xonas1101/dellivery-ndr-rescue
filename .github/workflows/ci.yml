@@ -20,7 +20,7 @@ jobs:
         working-directory: backend
         run: python -m pytest -q
 
-  # The agent replayed over the 300 gold and 92 robustness conversations against the mock TMS with
+  # The agent replayed over the 300 gold and 175 robustness conversations against the mock TMS with
   # chaos on (C-12). Fails on any of these: below 90% overall, on the gold set, on the robustness
   # set, or on any gold action or language; below 100% on opt-outs, on closing abusive chats, or on
   # not writing when nothing should be written; any write a case does not expect (type, date, slot,

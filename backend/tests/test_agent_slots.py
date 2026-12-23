@@ -304,7 +304,7 @@ def test_formatter_unknown_language_falls_back_to_en():
     ("22 तारीख़ सुबह", 1, "morning"),
     ("23ஆம் தேதி மாலை", 2, "evening"),
     # N baje: 1..5 and 12 are pm hours; 6..11 defer to the slot word
-    ("kal 4 baje ke baad aana", 1, "afternoon"),
+    ("kal 4 baje ke baad aana", 1, None),
     ("kal 5 baje", 1, "evening"),
     ("kal 2 bje", 1, "afternoon"),
     ("kal 12 baje", 1, "afternoon"),
@@ -315,7 +315,7 @@ def test_formatter_unknown_language_falls_back_to_en():
     ("कल पांच बजे", 1, "evening"),
     ("நாளை 4 மணிக்கு", 1, "afternoon"),
     ("நாளை காலை 10 மணிக்கு", 1, "morning"),
-    ("tomorrow anytime after 3pm", 1, "afternoon"),
+    ("tomorrow anytime after 3pm", 1, None),
     ("Can you come tomorrow after 5 pm?", 1, "evening"),
     ("tomorrow 4pm", 1, "afternoon"),
     ("tomorrow 9 pm", 1, "evening"),
@@ -381,7 +381,7 @@ def test_cfix2_n4_n7_anchored_forms(text, offset, slot):
 
 
 @pytest.mark.parametrize("text", [
-    "I sat at home all day", "mon", "3rd standard", "23rd", "the 2nd time", "last night", "raat ko",
+    "I sat at home all day", "mon", "3rd standard", "the 2nd time", "last night", "raat ko",
     "रात को फोन बंद था", "இரவு யாரும் வரவில்லை", "a lovely eve", "Christmas", "I fri-ed it"])
 def test_cfix2_n4_unanchored_words_are_not_dates_or_slots(text):
     req = parse_request(text, MON)

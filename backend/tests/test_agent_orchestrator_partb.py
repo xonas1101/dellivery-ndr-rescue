@@ -143,7 +143,7 @@ def test_tms_unserviceable_pincode_asks_again_and_never_writes_it(fake):
     reply = say(cid, f"New address: {LINE1}, near SBI ATM, pincode 744101", client)
     assert reply == [templates.render("pincode_unserviceable", "en", pincode="744101", brand="Plum")]
     assert conv_of(cid).state == "COLLECTING" and fake.calls == []
-    assert say(cid, "yes", client) == [templates.render("ask_pincode", "en")]  # a bare yes writes nothing
+    assert say(cid, "yes", client) == reply  # a bare yes writes nothing; the pincode stays unserviceable
     reply = say(cid, "ok, 560038", client)
     assert reply == [templates.render("confirm_address", "en", **PAYLOAD)]
     say(cid, "Yes, correct", client)

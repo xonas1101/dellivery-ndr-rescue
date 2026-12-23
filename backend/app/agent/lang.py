@@ -9,6 +9,7 @@ Pure functions, no I/O. Rules, in order:
    English ("sorry", "phone", "order"), but English speakers never write "hai", "nahi", "kal", so a
    Hinglish word weighs twice an English one. Code-mixed nouns (phone, address, pincode, cancel, pay,
    sorry...) are in neither list. No signal at all (e.g. only an address) -> keep `context`.
+   Romanised Tamil words ("aama", "naalaiku") weigh the same as Hinglish ones and give "ta".
 4. No signal and no usable context -> UNDETERMINED ("undetermined"). The caller then keeps its own
    default (the greeting language); it is never a reply language by itself.
 """
@@ -53,6 +54,15 @@ _ENGLISH_WORDS = frozenset("""
 _ENGLISH_WORDS = _ENGLISH_WORDS - _HINGLISH_WORDS
 
 
+# Romanised Tamil ("naalai maalai vaanga", "aama"): the reply is in Tamil script. Words that are also names or
+# Hindi ("anna", "aana", "pa") are left out.
+_TAMIL_ROMAN_WORDS = frozenset("""
+    aama aamam aamaa aamanga aamaanga seri vendam vendaam venam venaam naalai nalai naalaiku nalaiku naalaikku marunaal innaiku innaikku
+    kaalai kaalaila maalai maalaila madhiyam mathiyam saayangalam sayangalam saayandhiram vaanga anuppunga anupunga kudunga
+    pannunga pannidunga pannitten panniten pannala pannave illa illai irukku irukka irundha irupen iruppen irukkum mattum naan naanga
+    enaku enakku veetla veettla yaarum yaarume mudiyathu mudiyadhu mudiyuma munnadi thaan romba nandri appadiye
+""".split())
+
 # C-fix6 N1: a capitalised word right before a place-name word is part of a name ("Ji Nagar",
 # "Sahi Colony", "Kal Marg"), never a language signal. Matched on the original case.
 _PLACE_NAME = re.compile(
@@ -95,6 +105,9 @@ def detect_language(text: str, context: str | None = None) -> str:
         return fallback
     hinglish = sum(w in _HINGLISH_WORDS for w in words)
     english = sum(w in _ENGLISH_WORDS for w in words)
+    tamil_roman = sum(w in _TAMIL_ROMAN_WORDS for w in words)
+    if tamil_roman > hinglish and 2 * tamil_roman >= english:
+        return "ta"
     if hinglish == 0 and english == 0:
         return fallback
     return "hinglish" if 2 * hinglish >= english else "en"

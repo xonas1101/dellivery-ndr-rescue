@@ -23,7 +23,13 @@ any hour with a subah/shaam word nearby, is left to that word. A clock range ("b
 "from 10am to 1pm", "10 se 2 ke beech") is the slot it overlaps most, ties to the earlier one
 (10-14 -> morning); hours without am/pm read 7..12 as am/noon and 1..6 as pm. Night words
 (raat, रात, ராத்திரி, night) and "eve" are evening only right after a date ("kal raat", "Wed eve");
-"Christmas eve" is 24 Dec. Weekday abbreviations ("sat") and bare ordinals ("3rd") need a date
+"Christmas eve" is 24 Dec. "After <time>" ("after 7", "7 baje ke baad", "7 மணிக்கு மேல்", "after
+office") is the evening slot only when nothing but the evening is left after it: 17:00 or later, where a
+bare 5, 6 or 7 is pm and a bare 8 is pm only next to a home / work word. "After 4 pm" or "after 10 am"
+leaves two or more slots, so it names none and the caller asks. A morning / afternoon word next to it
+decides instead ("subah 7 baje ke baad"). "Before noon" is the morning; "before evening" or "before 5 pm"
+leaves two slots and names none (`before_time_spans`). "naalai marunaal" / "kal ke agle din" / "the day after
+Friday" is the next day; "after tomorrow" and "before Friday" name no day. Weekday abbreviations ("sat") and bare ordinals ("3rd") need a date
 preposition or an adjacent slot word. When several different dates or slots are mentioned, the
 last one wins and `ambiguous` is set so the caller can ask one clarifying question.
 `find_mentions` exposes every mention with its span, for callers that scope negation
@@ -48,9 +54,11 @@ SLOT_HOURS = {"morning": (6, 12), "afternoon": (12, 17), "evening": (17, 24)}
 # ---------------------------------------------------------------- vocabulary
 
 _RELATIVE_DAYS = {
-    0: ["today", "tdy", "tonight", "tonite", "aaj", "आज", "இன்று", "இன்றைக்கு", "இன்னைக்கு"],
+    0: ["today", "tdy", "tonight", "tonite", "aaj", "आज", "இன்று", "இன்றைக்கு", "இன்னைக்கு",
+        "innaiku", "innaikku", "innikku", "inniku", "innaikum", "innaikkum", "indru"],
     1: ["tomorrow", "tomorow", "tommorow", "tommorrow", "tmrw", "tmr", "tmw", "tmrow", "tomm", "kal", "kl", "कल",
-        "நாளை", "நாளைக்கு", "naalai", "nalai", "nalaiku", "naalaiku", "naalaikku"],
+        "நாளை", "நாளைக்கு", "naalai", "nalai", "nalaiku", "naalaiku", "naalaikku", "nalaikku",
+        "naalaikum", "naalaikkum", "nalaikum"],
     # I-01: misspellings of "day after tomorrow" must never fall back to "tomorrow" (+1) on the second word.
     2: ["day after tomorrow", "day after tmrw", "day after", "parso", "parson", "parsoon", "parsu",
         *[f"{a} {t}" for a in ("day after", "day aftr", "day afer", "day afterr", "dayafter")
@@ -79,14 +87,15 @@ for _day, _short in {0: "सोम", 1: "मंगल", 2: "बुध", 4: "श�
     _WEEKDAY_WORDS[_day].append(f"{_short} को")
 _SLOT_WORDS = {
     "morning": ["morning", "mornings", "mrng", "subah", "subha", "subeh", "sube", "savere", "sawere", "सुबह",
-                "सवेरे", "காலை", "kaalai",
+                "सवेरे", "காலை", "kaalai", "kaalaila", "kaalaile", "kaalaiyil", "kalaila",
                 "subh", "mornin", "mornng", "morng", "morming", "moring"],  # I-01 typos
-    "afternoon": ["afternoon", "afternoons", "madhiyam", "mathiyam", "noon", "post lunch", "after lunch", "dopahar", "dopehar", "dupahar", "dophar", "दोपहर",
+    "afternoon": ["afternoon", "afternoons", "madhiyam", "mathiyam", "madhiyanam", "mathiyanam", "madhyanam", "madhiyaanam", "madiyam", "noon", "post lunch", "after lunch", "dopahar", "dopehar", "dupahar", "dophar", "दोपहर",
                   "aftrnoon", "afternon", "afternun", "aftrnun", "afternoun", "dopaher", "dopehr",  # I-01 typos
                   "மதியம்", "மத்தியானம்", "பிற்பகல்"],
     "evening": ["evening", "evenings", "evng", "eve", "shaam", "sham", "शाम", "மாலை", "சாயங்காலம்", "சாயந்திரம்",
                 "evenin", "evning", "evenng", "evning", "eveing", "shaaam",  # I-01 typos
-                "maalai", "tonight", "tonite", "night", "nite", "raat", "रात", "ராத்திரி", "இரவு"],
+                "maalai", "maalaila", "maalaiyil", "saayangalam", "sayangalam", "saayangaalam", "saayandhiram", "sayandhiram",
+                "saayanthiram", "sayanthiram", "saayantharam", "sayantharam", "tonight", "tonite", "night", "nite", "raat", "रात", "ராத்திரி", "இரவு"],
 }
 _MONTH_WORDS = {
     1: ["january", "jan", "जनवरी", "ஜனவரி"],
@@ -150,6 +159,47 @@ _RANGE_RES = (
     re.compile(rf"(?<![\d:/-]){_H}\s*(?:se|to|से)\s*{_H}\s*(?:baje|bje|बजे)?\s*"
                r"(?:ke\s+beech|ke\s+bich|ke\s+darmiyan|tak|के\s+बीच|तक)"),
 )
+# "After <hour>" opens a window, so it names a slot only when one slot is left in it (see _after_slot).
+_AFTER_HOURS = {**_HOUR_WORDS, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
+                "chhe": 6, "chhah": 6, "saat": 7, "aath": 8, "छह": 6, "छः": 6, "छे": 6, "सात": 7, "आठ": 8,
+                "ஐந்து": 5, "அஞ்சு": 5, "ஆறு": 6, "ஏழு": 7, "எட்டு": 8}
+_AFTER_ALT = "|".join(sorted((unicodedata.normalize("NFC", w) for w in _AFTER_HOURS), key=len, reverse=True))
+_AFTER_START = r"(?<![\w:./\u0900-\u097F\u0B80-\u0BFF-])"
+# "after 7 days", "after 5th cross", "after 2 gates", "after 7/8": not a time.
+_NOT_A_TIME = (r"(?![\d:/%-]|\.\d|\s*(?:st|nd|rd|th|days?|weeks?|months?|hours?|hrs?|h|minutes?|mins?|shops?|houses?"
+               r"|buildings?|gates?|lanes?|floors?|cross|main|calls?|times?|attempts?|tries|people|km|m|met(?:er|re)s?"
+               r"|signals?|tareekh|tarikh)(?![a-z]))")
+_AFTER_TIME_RE = re.compile(
+    rf"(?<![a-z])(?:after|post)\s+(?:about\s+|around\s+)?(?P<h1>\d{{1,2}}|{_AFTER_ALT})(?P<m1>:\d{{2}})?"
+    rf"(?:\s*(?P<ap1>am|pm)(?![a-z])|\s*(?:o'?clock|baje)(?![a-z])|(?![a-z]){_NOT_A_TIME})"
+    rf"|{_AFTER_START}(?P<h2>\d{{1,2}}|{_AFTER_ALT})(?P<m2>:\d{{2}})?\s*(?P<ap2>am|pm)?\s*(?:(?:baje|bje|बजे)\s*)?"
+    r"(?:(?:ke|k|के)\s+)?(?:baad|bad|बाद)(?![a-z\u0900-\u097F])"
+    rf"|{_AFTER_START}(?P<h3>\d{{1,2}}|{_AFTER_ALT})(?P<m3>:\d{{2}})?\s*மணி(?:க்கும்|க்குப்|க்கு)?\s*"
+    r"(?:மேல|பிறகு|அப்புற|அப்பற|பின்)[\u0B80-\u0BFF]*")
+_NOT_A_PLACE = (r"(?!\s*(?:building|bldg|gate|road|lane|street|premises|complex|block|colony|area|signal|canteen|wali|wala"
+                r"|gali|turn|take|left|right|go)(?![a-z])|\s*(?:वाली|वाला|गली))")
+_AFTER_WORK_RE = re.compile(
+    rf"(?<![a-z])after\s+(?:my\s+|the\s+)?(?:office|work|duty)(?:\s+(?:hours|time))?(?![a-z]){_NOT_A_PLACE}"
+    r"|(?<![a-z])(?:office|duty|kaam)\s+(?:(?:se\s+(?:aane|ane|lautne)|khatam(?:\s+hone)?|chh?utne)\s+)?(?:ke|k)\s+(?:baad|bad)"
+    rf"(?![a-z]){_NOT_A_PLACE}"
+    r"|(?<![ऀ-ॿ])(?:ऑफिस|ऑफ़िस|आफिस|दफ्तर|दफ़्तर|ड्यूटी|काम)\s+(?:(?:से\s+(?:आने|लौटने)|(?:खत्म|ख़त्म)\s+होने|छूटने)\s+)?के\s+बाद"
+    rf"(?![ऀ-ॿ]){_NOT_A_PLACE}"
+    r"|(?<![஀-௿])(?:ஆபீஸ்|ஆபிஸ்|ஆஃபீஸ்|ஆஃபிஸ்|அலுவலக|வேலை)[஀-௿]*\s*(?:முடிந்த|முடிஞ்ச|முடிச்ச|பிறகு|அப்புறம்|அப்பறம்)[஀-௿]*")
+_HOME_LATE_RE = re.compile(r"(?<![a-z])(?:home|office|work|duty|ghar)(?![a-z])|घर|ऑफिस|ऑफ़िस|दफ्तर|ड्यूटी|வீட்|ஆபீஸ்|ஆபிஸ்|வேலை")
+_CLAUSE_RE = re.compile(r"[,.;!?।\n]")
+# "naalai marunaal", "kal ke agle din", "the day after Friday": one day after the day that is named. Without
+# this the first word alone would be read ("naalai" = tomorrow) and the wrong day booked.
+_NEXT_DAY_AFTER = re.compile(
+    r"\s*(?:(?:ke|se|k)\s+(?:agle|agla|dusre|doosre|(?:baad|bad)\s+(?:wale|wala|ke|vale))\s+(?:din|day|roz)(?![a-z])"
+    r"|(?:के|से)\s+(?:अगले|दूसरे|बाद\s+(?:वाले|के))\s+(?:दिन|रोज़|रोज)(?![ऀ-ॿ])"
+    r"|(?:க்கு)?\s*(?:மறு\s*(?:நாள்|நாளை|தினம்)|அடுத்த\s*(?:நாள்|தினம்))[஀-௿]*"
+    r"|[\s-]*(?:maru|mara|adutha|aduttha)[\s-]*na+l(?:u|ai|aiku|aikku|aikki)?(?![a-z]))")
+_DAY_AFTER_LEAD = re.compile(r"(?<![a-z])(?:the\s+)?day\s+after\s+$")
+# "After tomorrow", "kal ke baad", "before Friday": the day named is the one the customer does not want.
+_NOT_THAT_DAY_BEFORE = re.compile(r"(?<![a-z])(?:after|before|b4)\s+(?:the\s+)?$")
+_NOT_THAT_DAY_AFTER = re.compile(
+    r"\s*(?:ko\s+)?(?:(?:ke|se)\s+)(?:baad|bad|pehle|pahle|phle)(?![a-z])|\s*(?:के|से)\s+(?:बाद|पहले)(?![ऀ-ॿ])"
+    r"|(?:க்கு)?ப?்?\s*(?:அப்புறம்|அப்பறம்|பிறகு|முன்)[஀-௿]*|\s+(?:appuram|apram|piragu|munnadi|munnaadi)(?![a-z])")
 _COUNT_WORDS = {"one": 1, "two": 2, "three": 3, "ek": 1, "do": 2, "teen": 3, "एक": 1, "दो": 2, "तीन": 3,
                 "ஒரு": 1, "ஒன்று": 1, "இரண்டு": 2, "ரெண்டு": 2, "மூன்று": 3}
 _COUNT_ALT = "|".join(sorted(_COUNT_WORDS, key=len, reverse=True))
@@ -170,6 +220,24 @@ _XMAS_EVE_RE = re.compile(r"(?<![a-z])(?:christmas|x-?mas)\s+eve(?![a-z])")
 _XMAS_RE = re.compile(r"(?<!after )(?<!before )(?:(?<![a-z])(?:(?<=on )(?:christmas|x-?mas)(?:\s+day)?|(?:christmas|x-?mas)\s+(?:day|ke\s+din|ko))"
                       r"(?![a-z])(?!\s+(?:eve|ke\s+baad|se\s+pehle|party)(?![a-z]))|क्रिसमस\s+(?:के\s+दिन|को)(?![ऀ-ॿ])"
                       r"|கிறிஸ்துமஸ்\s*அன்று)")
+# "b4 noon", "dopahar se pehle", "before 5 pm": the slot that is named is ruled out, not asked for.
+_BEFORE_EN = r"(?<![a-z])(?:before|b4|bfr|befor)\s+(?:the\s+)?"
+_BEFORE_IN = (r"(?:\s*(?:se|ke|से|के)\s+(?:pehle|pahle|phle|पहले)(?![a-z\u0900-\u097F])"
+              r"|(?:[\u0B80-\u0BFF]*|k?ku|iku|ukku|ku)\s*(?:முன்[\u0B80-\u0BFF]*|munnadi|munnaadi|munadi|munnala|munnaala)(?![a-z]))")
+_NOON_WORD = (r"(?:(?<![a-z])(?:noon|lunch|afternoon|dopahar|dopehar|dupahar|madhiyam|mathiyam|madhiyanam)(?:(?![a-z])|(?=k?ku(?![a-z])))"
+              r"|(?<![ऀ-ॿ])(?:दोपहर|लंच)(?![ऀ-ॿ])|(?<![஀-௿])(?:மதிய|மத்தியான)[஀-௿]*?)")
+_EVENING_WORD = (r"(?:(?<![a-z])(?:evening|evng|night|shaam|sham|raat|maalai|saayangalam|sayangalam|saayandhiram)(?:(?![a-z])|(?=k?ku(?![a-z])))"
+                 r"|(?<![ऀ-ॿ])(?:शाम|रात)(?![ऀ-ॿ])|(?<![஀-௿])(?:மாலை|சாயங்கால|சாயந்திர|இரவு)[஀-௿]*?)")
+_MORNING_WORD = r"(?:(?<![a-z])(?:morning|subah|kaalai)(?![a-z])|(?<![ऀ-ॿ])सुबह(?![ऀ-ॿ])|(?<![஀-௿])காலை[஀-௿]*?)"
+_TWELVE = r"12(?::00)?\s*(?:noon|pm|baje|बजे|மணி(?:க்கு)?)?(?!\d|\s*(?:days?|din|hours?|hrs?)(?![a-z]))"
+_BEFORE_NOON_RE = re.compile(rf"{_BEFORE_EN}(?:{_TWELVE}|{_NOON_WORD}(?:\s+12\b)?)"
+                             rf"|(?:{_NOON_WORD}\s*(?:ko\s+)?)?(?<![\d:]){_TWELVE}{_BEFORE_IN}|{_NOON_WORD}{_BEFORE_IN}")
+_BEFORE_EVENING_RE = re.compile(rf"{_BEFORE_EN}{_EVENING_WORD}|{_EVENING_WORD}{_BEFORE_IN}")
+_BEFORE_HOUR_RE = re.compile(
+    rf"{_BEFORE_EN}(?P<h1>\d{{1,2}})(?::\d{{2}})?\s*(?:(?P<ap1>am|pm)(?![a-z])|o'?clock|baje|{_NOT_A_TIME})"
+    rf"|(?<![\d:/-])(?P<h2>\d{{1,2}})(?::\d{{2}})?\s*(?P<ap2>am|pm)?\s*(?:baje|bje|बजे|மணி(?:க்கு)?)?{_BEFORE_IN}")
+_AFTER_MORNING_RE = re.compile(rf"(?<![a-z])after\s+(?:the\s+)?{_MORNING_WORD}|{_MORNING_WORD}\s*(?:ke\s+baad|के\s+बाद)"
+                               r"|காலைக்கு\s*(?:அப்புறம்|பிறகு)[஀-௿]*")
 # Weekday abbreviations ("sat", "mon") and bare ordinals ("3rd") are ordinary words too ("I sat at
 # home", "3rd standard"): they count only next to a slot word or after a date preposition.
 _WEEKDAY_ABBREV = {"mon", "tue", "tues", "wed", "thu", "thur", "thurs", "fri", "sat"}
@@ -247,6 +315,83 @@ def _baje_slot(hour: int, slot_word_near: bool = False) -> str | None:
     return None
 
 
+def after_time_spans(text: str) -> list[tuple[int, int, str | None]]:
+    """(start, end, slot) of every "after <time>" / "after office" in a normalised text. The slot is
+    "evening" when nothing else is left after that time, else None: the time could be more than one
+    slot ("after 4 pm", "after 10 am", "after 8") and must be asked for, never guessed."""
+    out: list[tuple[int, int, str | None]] = [(m.start(), m.end(), "evening") for m in _AFTER_WORK_RE.finditer(text)]
+    for m in _AFTER_TIME_RE.finditer(text):
+        i = next(n for n in "123" if m.group(f"h{n}"))
+        hour = _number(m.group(f"h{i}"), _AFTER_HOURS)
+        ampm = m.group(f"ap{i}") if i != "3" else None
+        late = (hour in (5, 6, 7) or (hour == 8 and bool(_HOME_LATE_RE.search(text)))
+                or (hour > 12 and m.group(f"m{i}") is not None and 17 <= hour <= 23))
+        if ampm:
+            late = _ampm_slot(hour, ampm) == "evening"
+        out.append((m.start(), m.end(), "evening" if late else None))
+    kept = []
+    for s, e, slot in sorted(out):
+        # "subah 7 baje ke baad", "after 7 in the morning": the slot word in the same clause decides.
+        cuts = [c.start() for c in _CLAUSE_RE.finditer(text)]
+        lo, hi = max((c for c in cuts if c < s), default=0), min((c for c in cuts if c >= e), default=len(text))
+        near = [m for m in _SLOT_RE.finditer(text, max(lo, s - 25), min(hi, e + 25)) if m.start() >= e or m.end() <= s]
+        kept.append((s, e, None if any(_SLOT_KEY[m.lastgroup] != "evening" for m in near) else slot))
+    return kept
+
+
+_NEG_LEAD = re.compile(r"(?<![a-z'])(?:not|never|don'?t|dont|do\s+not|please\s+don'?t)\s+(?:(?:come|deliver|send|bring|it|call|be|to|at|home)\s+){0,3}$")
+_NEG_TAIL = re.compile(r"\s*(?:(?:ko|to|tak)\s+)?(?:(?:nahi|nahin|nhi|mat|na|vara\s+vendam|vendam|venam|vendaam)(?![a-z])|(?:नहीं|नही|मत|ना)(?![ऀ-ॿ])|(?:வர\s*)?(?:வேண்டாம்|வேணாம்))")
+
+
+def _with_negator(text: str, start: int, end: int) -> tuple[int, int, bool]:
+    """The span of a "before ..." with the negator that belongs to it ("don't come before noon", "dopahar
+    se pehle mat aana")."""
+    if m := _NEG_LEAD.search(text[:start]):
+        return m.start(), end, True
+    if m := _NEG_TAIL.match(text, end):
+        return start, m.end(), True
+    return start, end, False
+
+
+def before_time_spans(text: str) -> list[tuple[int, int, str | None, tuple[str, ...]]]:
+    """(start, end, slot, slots ruled out) of every "before <time>" in a normalised text. Before noon is the
+    morning; before the evening leaves two slots, so no slot is named and the caller asks. With a slot
+    word next to an hour ("evening before 8") that word decides."""
+    out: list[tuple[int, int, str | None, tuple[str, ...]]] = []
+
+    def add(m, slot, ruled_out) -> None:
+        s, e, negated = _with_negator(text, m.start(), m.end())
+        if negated and m.re is not _AFTER_MORNING_RE:  # "don't come before noon": what comes before it is out
+            if m.re is _BEFORE_NOON_RE:
+                slot, ruled_out = None, ("morning",)
+            elif m.re is _BEFORE_EVENING_RE or slot is None and ruled_out:
+                slot, ruled_out = "evening", ("morning", "afternoon")
+            else:
+                slot, ruled_out = None, ()
+        if not any(s < e2 and s2 < e for s2, e2, _, _ in out):
+            out.append((s, e, slot, ruled_out))
+
+    for m in _BEFORE_NOON_RE.finditer(text):
+        add(m, "morning", ("afternoon", "evening"))
+    for m in _BEFORE_EVENING_RE.finditer(text):
+        add(m, None, ("evening",))
+    for m in _AFTER_MORNING_RE.finditer(text):
+        add(m, None, ("morning",))
+    for m in _BEFORE_HOUR_RE.finditer(text):
+        hour, ampm = int(m.group("h1") or m.group("h2")), m.group("ap1") or m.group("ap2")
+        near = [w for w in _SLOT_RE.finditer(text, max(0, m.start() - 25), min(len(text), m.end() + 25))
+                if (w.end() <= m.start() or w.start() >= m.end()) and not _CLAUSE_RE.search(text[min(w.end(), m.end()):max(w.start(), m.start())])]
+        if near:
+            add(m, None, ())
+        elif ampm == "am" or (ampm is None and 9 <= hour <= 11):
+            add(m, "morning", ("afternoon", "evening"))
+        elif 1 <= hour <= 5 and ampm != "am":
+            add(m, None, ("evening",))
+        else:
+            add(m, None, ())
+    return sorted(out)
+
+
 def _range_hour(hour: int, ampm: str | None) -> int | None:
     """24h hour of one end of a stated range. Without am/pm: 7..11 am, 12 noon, 1..6 pm."""
     if not 1 <= hour <= 12:
@@ -298,6 +443,14 @@ def _day_of_month(day: int, today: date) -> date | None:
 _SLOT_BEFORE_RE = re.compile(rf"(?:{_SLOT_RE.pattern})[\s,]*$")
 
 
+# M6: the whole message is the day ("26th", "26th is fine pls"), or a remark about the day follows it ("25th is a
+# holiday"). The second form counts only inside the booking window.
+_ORDINAL_ALONE = re.compile(
+    r"\W*(?:(?:on|the|for|by|ok|okay|yes|yeah|hmm|maybe|then|please|pls|plz|make|it)\W+)*\d{1,2}(?:st|nd|rd|th)"
+    r"(?:\W+(?:is|its|fine|ok|okay|good|works|will|do|please|pls|plz|then|sir|madam|bro|bhai|thanks|only|dec|date))*\W*")
+_ORDINAL_REMARK = re.compile(r"\s+(?:is|i\s+am|i'?m|i\s+will|works|will\s+(?:do|work)|only|please|pls)(?![a-z])")
+
+
 def _anchored(text: str, start: int, end: int) -> bool:
     """A weekday abbreviation or bare ordinal is a date: after a date preposition, or next to a
     slot word ("on sat", "sat morning", "24th ko dopahar", "evening, 24th")."""
@@ -307,7 +460,7 @@ def _anchored(text: str, start: int, end: int) -> bool:
     return bool(gap and _SLOT_RE.match(text, gap.end()))
 
 
-def _date_mentions(text: str, today: date) -> list[tuple[int, int, date]]:
+def _date_mentions(text: str, today: date, not_days: list[date] | None = None) -> list[tuple[int, int, date]]:
     found = []
     for m in _RELATIVE_RE.finditer(text):
         found.append((m.start(), m.end(), today + timedelta(days=_RELATIVE_KEY[m.lastgroup])))
@@ -336,7 +489,10 @@ def _date_mentions(text: str, today: date) -> list[tuple[int, int, date]]:
     for rx in (_ORDINAL_RE, _TAREEKH_RE):  # "23rd", "23 tareekh": not when part of "23rd Dec"
         for m in rx.finditer(text):
             if rx is _ORDINAL_RE and not _anchored(text, m.start(), m.end()):
-                continue  # "3rd standard"
+                day = _day_of_month(int(m.group(1)), today)
+                near = day is not None and (day - today).days <= MAX_DAYS_AHEAD
+                if not (_ORDINAL_ALONE.fullmatch(text) or (near and _ORDINAL_REMARK.match(text, m.end()))):
+                    continue  # "3rd standard"
             if not any(s <= m.start() < e for s, e in spans):
                 spans.append((m.start(), m.end()))
                 found.append((m.start(), m.end(), _day_of_month(int(m.group(1)), today)))
@@ -349,7 +505,36 @@ def _date_mentions(text: str, today: date) -> list[tuple[int, int, date]]:
         in_window = d is not None and 0 <= (d - today).days <= MAX_DAYS_AHEAD
         if d is not None and (in_window or m.group(3) or keyword):  # "flat 12/4" is not a date
             found.append((m.start(), m.end(), d))
-    return [(s, e, d) for s, e, d in found if d is not None]
+    return _shift_days(text, [(s, e, d) for s, e, d in found if d is not None], today, not_days)
+
+
+def _shift_days(text: str, found: list[tuple[int, int, date]], today: date, not_days: list[date] | None) -> list[tuple[int, int, date]]:
+    """"kal ke agle din" / "the day after Friday" is the day after the one named; "kal ke baad" / "before
+    Friday" names no day at all, only days that do not suit (added to `not_days`)."""
+    out: list[tuple[int, int, date]] = []
+    for s, e, d in sorted(found, key=lambda x: (x[0], -x[1])):
+        if any(a <= s < b for a, b, _ in out):
+            continue  # "naalai maru naalaiku": the second word is part of the same day
+        if m := _NEXT_DAY_AFTER.match(text, e):
+            out.append((s, m.end(), d + timedelta(days=1)))
+        elif m := _DAY_AFTER_LEAD.search(text[:s]):
+            out.append((m.start(), e, d + timedelta(days=1)))
+        else:
+            lead, tail = _NOT_THAT_DAY_BEFORE.search(text[:s]), _NOT_THAT_DAY_AFTER.match(text, e)
+            if not (lead or tail):
+                out.append((s, e, d))
+            elif not_days is not None:
+                a, b = lead.start() if lead else s, tail.end() if tail else e
+                before = bool(re.search(r"before|b4|pehle|pahle|phle|पहले|முன்|munn", text[a:b]))
+                negated = _with_negator(text, a, b)[2]
+                for day in (today + timedelta(days=i) for i in range(MAX_DAYS_AHEAD + 1)):
+                    if before and negated:
+                        ruled_out = day < d
+                    else:
+                        ruled_out = day >= d if before else day <= d
+                    if ruled_out:
+                        not_days.append(day)
+    return out
 
 
 def _slot_mentions(text: str, dates: list[tuple[int, int, date]]) -> list[tuple[int, int, str]]:
@@ -364,6 +549,15 @@ def _slot_mentions(text: str, dates: list[tuple[int, int, date]]) -> list[tuple[
             if slot := _range_slot(int(m.group(1)), m.group(2), int(m.group(3)), m.group(4)):
                 ranges.append((m.start(), m.end()))
                 found.append((m.start(), m.end(), slot))
+    for s, e, slot in after_time_spans(text):
+        ranges.append((s, e))  # the hour inside is never a slot by itself ("after 4 pm" is not "4 pm")
+        if slot:
+            found.append((s, e, slot))
+    for s, e, slot, _ in before_time_spans(text):
+        found = [f for f in found if f[1] <= s or f[0] >= e]
+        ranges.append((s, e))
+        if slot:
+            found.append((s, e, slot))
     in_range = lambda m: any(s <= m.start() < e for s, e in ranges)  # noqa: E731
     for m in _CLOCK_RE.finditer(text):
         if not in_range(m) and (slot := _ampm_slot(int(m.group(1)), m.group(2))):
@@ -382,6 +576,7 @@ class Mentions:
     text: str  # the normalised (NFC, lowercase) text the spans refer to
     dates: tuple[tuple[int, int, date], ...]
     slots: tuple[tuple[int, int, str], ...]
+    not_days: tuple[date, ...] = ()  # bookable days ruled out by "after tomorrow" / "before Friday"
 
 
 def normalise(text: str) -> str:
@@ -393,8 +588,9 @@ def find_mentions(text: str, now: datetime) -> Mentions:
     """All date and slot mentions with their spans in `normalise(text)`."""
     today = ist_today(now)
     norm = normalise(text)
-    dates = sorted(_date_mentions(norm, today), key=lambda x: x[0])
-    return Mentions(norm, tuple(dates), tuple(sorted(_slot_mentions(norm, dates), key=lambda x: x[0])))
+    not_days: list[date] = []
+    dates = sorted(_date_mentions(norm, today, not_days), key=lambda x: x[0])
+    return Mentions(norm, tuple(dates), tuple(sorted(_slot_mentions(norm, dates), key=lambda x: x[0])), tuple(not_days))
 
 
 def request_from(dates: list[date], slots: list[str], now: datetime) -> SlotRequest:
@@ -445,24 +641,31 @@ def is_valid(d: date, slot: str | None, now: datetime) -> bool:
     return check(d, slot, now) == "ok"
 
 
-def valid_options(now: datetime) -> list[tuple[date, str]]:
-    """Every bookable (date, slot) at `now`, in chronological order."""
+def is_excluded(d: date, slot: str, excluded) -> bool:
+    """(d, slot) matches one of the customer's exclusions: (date, None) a whole day, (None, slot) a
+    time on any day, (date, slot) only that one."""
+    return any(x_date in (None, d) and x_slot in (None, slot) for x_date, x_slot in excluded)
+
+
+def valid_options(now: datetime, excluded=()) -> list[tuple[date, str]]:
+    """Every bookable (date, slot) at `now`, in chronological order, without the `excluded` ones."""
     today = ist_today(now)
     days = [today + timedelta(days=i) for i in range(MAX_DAYS_AHEAD + 1)]
-    return [(d, s) for d in days for s in SLOTS if is_valid(d, s, now)]
+    return [(d, s) for d in days for s in SLOTS if is_valid(d, s, now) and not is_excluded(d, s, excluded)]
 
 
-def nearest_valid(d: date, slot: str | None, now: datetime) -> tuple[date, str] | None:
+def nearest_valid(d: date, slot: str | None, now: datetime, excluded=()) -> tuple[date, str] | None:
     """The bookable option closest to the request (the request itself when it is valid).
 
     Preference: keep the requested slot, then the fewest days away, then later over earlier
     (Sunday -> Monday when Monday is in the window), then the earlier slot. None if nothing is open.
+    `excluded` options (see `is_excluded`) are never offered.
     """
     def distance(option):
         o_date, o_slot = option
         return (slot is not None and o_slot != slot, abs((o_date - d).days), o_date < d, SLOTS.index(o_slot))
 
-    return min(valid_options(now), key=distance, default=None)
+    return min(valid_options(now, excluded), key=distance, default=None)
 
 
 # ---------------------------------------------------------------- formatter
