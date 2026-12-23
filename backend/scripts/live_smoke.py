@@ -111,6 +111,23 @@ SCENARIOS = [
      ["मैसेज भेजना बंद करो"], {"kind": "opt_out"}, {"repeat_start": True}),
     ("S26", "opt-out + repeat start", "ta", "CUSTOMER_NOT_REACHABLE",
      ["செய்தி அனுப்புவதை நிறுத்துங்கள்"], {"kind": "opt_out"}, {"repeat_start": True}),
+    # R-08 final: the fixes of 23 Dec
+    ("S27", "STOP inside a sentence, confirm-back open", "en", "CUSTOMER_NOT_REACHABLE",
+     ["tomorrow evening", "STOP! I said STOP"], {"kind": "opt_out"}, {"repeat_start": True}),
+    ("S28", "STOP inside a sentence, confirm-back open", "hi", "CUSTOMER_NOT_REACHABLE",
+     ["कल शाम को भेज दो", "बंद करो भाई"], {"kind": "opt_out"}, {"repeat_start": True}),
+    ("S29", "address and day in one message", "en", "CUSTOMER_NOT_REACHABLE",
+     ["deliver tomorrow evening at Flat 9, Palm Court, near metro, 500032", "Yes, correct"],
+     {"kind": "address", "pincode": "500032", "line1": "Flat 9, Palm Court", "line1_exact": True}, {}),
+    ("S30", "only the flat number corrected", "en", "ADDRESS_ISSUE",
+     ["The address is wrong. It is Flat 3, Rose Apts, near metro, pincode 500032", "no, it is flat 8", "Yes, correct"],
+     {"kind": "address", "pincode": "500032", "line1": "Flat 8, Rose Apts", "line1_exact": True}, {}),
+    ("S31", "no discount, pay online", "hinglish", "COD_NOT_READY",
+     ["discount nahi chahiye, online pay kar dunga", "Haan sahi hai"], {"kind": "prepaid"}, {}),
+    ("S32", "yes with a remark", "hi", "CUSTOMER_NOT_REACHABLE",
+     ["परसों शाम को", "हाँ मैं घर पर रहूँगा"], {"kind": "reattempt", "offset": 2, "slot": "evening"}, {}),
+    ("S33", "yes with a remark", "ta", "CUSTOMER_NOT_REACHABLE",
+     ["நாளை மாலை வாருங்கள்", "ஆம் வீட்டில் இருப்பேன்"], {"kind": "reattempt", "offset": 1, "slot": "evening"}, {}),
 ]
 
 
@@ -273,6 +290,8 @@ def check(sc, created: dict, sh: dict, transcript: list[dict], extra: dict) -> t
             fails.append(f"pincode {a.get('pincode')} != {exp['pincode']}")
         if exp["line1"].casefold() not in (a.get("line1") or "").casefold():
             fails.append("line1 mismatch")
+        elif exp.get("line1_exact") and exp["line1"].casefold() != (a.get("line1") or "").casefold():
+            fails.append("line1 has extra text")
         if exp.get("never_pincode") and any(exp["never_pincode"] == (x.get("detail") or "").split(", ")[-1] for x in ev):
             fails.append("rejected pincode written")
     elif kind == "prepaid":
