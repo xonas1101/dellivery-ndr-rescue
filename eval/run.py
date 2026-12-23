@@ -4,8 +4,11 @@
 
     python eval/run.py --ci        # the CI gate (C-12): orchestrator mode, chaos, gold + extra cases
 
-Exit 0 only when overall >= 90%, no-write 100%, must-reject violations 0 and double bookings 0;
-1 when a threshold fails; 2 on a usage error. See eval/README.md.
+Exit 0 only when all of these hold, in every run (`replay.Report.gate_failures`): overall >= 90%;
+no-write 100%; 0 wrong writes, must-reject violations and double bookings; 100% on opt_out and
+close_politely; >= 90% on every gold action and every language with at least 10 cases. `--ci` also
+needs >= 90% on the gold set and on the extra set separately. Exit 1 when a rule fails; 2 on a usage
+error. See eval/README.md.
 """
 from __future__ import annotations
 
@@ -116,7 +119,7 @@ def main(argv: list[str] | None = None) -> int:
                  and (llm_stats is None or llm_stats.requests < args.min_llm_requests))
     if llm_short:
         print(f"LLM requests below --min-llm-requests {args.min_llm_requests}: FAIL")
-    passed, sets = report.passed(), None
+    failed, sets = report.gate_failures(), None
     if ci_sets:
         # Each set on its own too: the 64 extra cases must not hide behind the 300 gold ones.
         extra_ids = {c.id for c in extra}
@@ -127,17 +130,18 @@ def main(argv: list[str] | None = None) -> int:
         for name, acc in sets.items():
             print(f"CI set {name}: {sum(by_set[name])}/{len(by_set[name])} = {acc:.1%}   "
                   f"[{'PASS' if acc >= need else 'FAIL'} >= {need:.0%}]")
-        passed = passed and all(acc >= need for acc in sets.values())
-        print(f"CI RESULT: {'PASS' if passed else 'FAIL'}")
+        failed += [f"set {name} {acc:.1%} < {need:.0%}" for name, acc in sets.items() if acc < need]
+        print(f"CI RESULT: {'FAIL (' + '; '.join(failed) + ')' if failed else 'PASS'}")
     if not args.no_save:
         print(f"Results: {replay.save(report, args.out)}")
     if args.ci:
         s = report.summary()
-        print(json.dumps({"passed": passed and not llm_short, "overall": round(s["overall"], 4), "no_write": s["no_write"]["score"],
+        print(json.dumps({"passed": not failed and not llm_short, "overall": round(s["overall"], 4), "no_write": s["no_write"]["score"],
                           "must_reject_violations": s["must_reject_violations"], "double_bookings": s["double_bookings"],
+                          "wrong_writes": s["wrong_writes"], "failed": failed,
                           "cases": s["cases"], "wall_s": round(s["wall_s"], 1),
                           **({"sets": {k: round(v, 4) for k, v in sets.items()}} if sets else {})}))
-    return 0 if passed and not llm_short else 1
+    return 0 if not failed and not llm_short else 1
 
 
 if __name__ == "__main__":

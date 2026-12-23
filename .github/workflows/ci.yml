@@ -21,7 +21,10 @@ jobs:
         run: python -m pytest -q
 
   # The agent replayed over the 300 gold and 64 robustness conversations against the mock TMS with
-  # chaos on (C-12). Fails below 90% accuracy, or on any wrong write or double booking.
+  # chaos on (C-12). Fails on any of these: below 90% overall, on the gold set, on the robustness
+  # set, or on any gold action or language; below 100% on opt-outs, on closing abusive chats, or on
+  # not writing when nothing should be written; any write a case does not expect (type, date, slot,
+  # address, or a second write); any double booking; any malformed pincode written; a script error.
   eval-accuracy:
     runs-on: ubuntu-latest
     steps:

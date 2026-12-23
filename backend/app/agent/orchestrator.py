@@ -39,13 +39,15 @@ Rules this module relies on:
   confirm something older than the last question.
 - A brand with `prepaid_enabled: false` (brands.yaml, C-11) is never offered online payment: `send`
   swaps the templates that mention it (`templates.NO_PREPAID`), and a request for it, or a prepaid
-  confirm-back still open, is handed to ops (`prepaid_disabled`) with no write.
+  confirm-back still open, is handed to ops (`prepaid_disabled`) with no write. That handoff is soft
+  under the same conditions as the unclear one below, except that another prepaid request does not
+  resume it (holding reply).
 - The session is committed before every TMS call (C1.3 rule 8).
 - Customer text, `line1`, `landmark` and pincodes are never logged (R-03 F12): logs carry ids,
   intents and states only.
 - Handoffs are hard (holding reply only, never a write), except a handoff after MAX_UNCLEAR unclear
   turns made while no op exists for the NDR and no human has taken over (R-04 F1, lead decision):
-  that one is soft, and a later actionable turn (a slot, address, prepaid, refuse, not-ordered)
+  that one (and `prepaid_disabled`, C-11) is soft, and a later actionable turn (a slot, address, prepaid, refuse, not-ordered)
   resumes COLLECTING and is handled normally. STOP and abuse win in every state anyway.
 - A write that never reached the TMS (`unconfirmed`, `landed="no"`) is not terminal the first
   time: the same confirm-back is offered again (`confirm_retry_<action>`) and a "yes" re-runs
@@ -145,6 +147,8 @@ MAX_UNCLEAR = 3
 RESUME_INTENTS = frozenset({RESCHEDULE, ADDRESS, PREPAID, REFUSE, NOT_ORDERED})
 # `ctx["soft_handoff"]` value for a handoff an ops user handed back (R-06 F1).
 HAND_BACK = "hand_back"
+# The same for a request for online payment that the brand does not take (C-11).
+PREPAID_DISABLED = "prepaid_disabled"
 # A write that never reached the TMS is offered again this many times before the handoff.
 MAX_NOT_SENT_RETRIES = 1
 # C-fix6 N1: an address line refused (suspect, or a "yes but ..." fragment) this many times goes to ops
@@ -616,9 +620,12 @@ def _llm_fallback(session: Session, conv: Conversation, shipment: Shipment, ctx:
 def _resumable(session: Session, conv: Conversation, shipment: Shipment, ctx: dict, u: Understanding) -> bool:
     """R-04 F1: a soft (unclear) handoff resumes on an actionable turn, while no op exists for the
     NDR, no human has taken over, and no action outcome was recorded since. A handoff an ops user
-    handed back (R-06 F1, `on_hand_back`) resumes the same way while no op is unresolved."""
+    handed back (R-06 F1, `on_hand_back`) resumes the same way while no op is unresolved. After a
+    `prepaid_disabled` handoff, asking for online payment again does not resume it."""
     soft = ctx.get("soft_handoff")
     if not soft or conv.outcome not in SOFT_OUTCOMES or _taken_over(conv) or not RESUME_INTENTS.intersection(u.intents):
+        return False
+    if soft == PREPAID_DISABLED and u.intent == PREPAID:
         return False
     if soft == HAND_BACK:
         return not _has_unresolved_ops(session, shipment)
@@ -634,7 +641,8 @@ def _has_unresolved_ops(session: Session, shipment: Shipment) -> bool:
 
 
 def _resume(session: Session, conv: Conversation, ctx: dict) -> None:
-    reason = HAND_BACK if ctx.pop("soft_handoff", None) == HAND_BACK else "unclear"
+    kind = ctx.pop("soft_handoff", None)
+    reason = kind if kind in (HAND_BACK, PREPAID_DISABLED) else "unclear"
     ctx["unclear"] = 0
     conv.state = COLLECTING
     if conv.outcome == "handoff":
@@ -1159,13 +1167,17 @@ def _ask_confirm(session: Session, conv: Conversation, ctx: dict, turn: _Turn, l
 def _prepaid_disabled(session: Session, conv: Conversation, ctx: dict, turn: _Turn, lang: str | None,
                       prev: dict | None) -> bool:
     """C-11: the brand does not take online payment. True when the conversation went to ops instead
-    (never-sent ops of an open or earlier confirm-back are cancelled first, N1)."""
+    (never-sent ops of an open or earlier confirm-back are cancelled first, N1). Soft while no op
+    exists and nobody has taken over: "then cash is fine, deliver tomorrow morning" goes on."""
     if brands.for_brand(turn.shipment.brand).prepaid_enabled:
         return False
     if prev or ctx.get("unsent"):
         _cancel_unsent(session, conv, turn.shipment, "superseded")
         ctx.pop("unsent", None)
-    _handoff(session, conv, "prepaid_disabled")
+    soft = not _has_ops(session, turn.shipment) and not _taken_over(conv)
+    _handoff(session, conv, PREPAID_DISABLED, soft=soft)
+    if soft:
+        ctx["soft_handoff"] = PREPAID_DISABLED
     turn.send("handoff", lang)
     return True
 

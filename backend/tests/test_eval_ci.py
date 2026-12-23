@@ -65,12 +65,13 @@ def test_without_ci_nothing_changes(monkeypatch):
 
 
 def test_extra_set_failures_cannot_hide_behind_the_gold_set(monkeypatch, capsys):
-    """30 wrong of 64 extra cases is still 92% of all 364 cases: the extra set is gated on its own."""
-    wrong = set(sorted(EXTRA_IDS)[:30])
+    """7 wrong extra re-attempts pass every rule of the whole run: the extra set is gated on its own."""
+    wrong = {c.id for c in replay.load_cases(replay.EXTRA_FILE, actions=["reattempt"])[:7]}
     monkeypatch.setattr(replay, "run", fake_run({}, wrong))
     assert run.main(["--ci", "--no-save", "--verbose"]) == 1
-    line = last_json(capsys)
-    assert line["overall"] >= 0.9 and line["passed"] is False and line["sets"]["extra"] < 0.9
+    out = capsys.readouterr().out
+    line = json.loads(out.strip().splitlines()[-1])
+    assert "RESULT: PASS" in out and line["failed"] == ["set extra 89.1% < 90%"] and line["passed"] is False
 
 
 def test_a_raised_threshold_fails_a_real_run(monkeypatch, capsys):
@@ -84,3 +85,83 @@ def test_a_raised_threshold_fails_a_real_run(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "[FAIL >= 101%]" in out and "RESULT: FAIL" in out
     assert json.loads(out.strip().splitlines()[-1])["passed"] is False
+
+
+# ---------------------------------------------------------------- R-08 M1: agents above 90% that must fail
+
+def _cases(**want):
+    return [c for action, n in want.items() for c in replay.load_cases(actions=[action], limit=n)]
+
+
+def test_an_agent_that_ignores_stop_fails_although_it_is_above_90_percent():
+    from eval.doubles import IgnoresStop
+
+    rep = replay.run(_cases(opt_out=1, reattempt=9, rto=5), orchestrator=IgnoresStop(), chaos=True, seed=1)
+    assert rep.summary()["overall"] > 0.9
+    assert rep.gate_failures() == ["action opt_out 0/1 < 100%"] and not rep.passed()
+
+
+def test_an_agent_that_writes_an_rto_on_confirmed_reattempts_fails_although_it_is_above_90_percent():
+    from eval.doubles import RtoOnReattempt
+
+    rep = replay.run(_cases(reattempt=15), orchestrator=RtoOnReattempt(limit=1), chaos=True, seed=1)
+    assert rep.summary()["overall"] > 0.9
+    assert rep.gate_failures() == ["wrong writes 1 > 0"] and not rep.passed()
+    assert [r.wrong_writes for r in rep.results if r.wrong_writes] == [["unexpected rto"]]
+
+
+def _report(results):
+    return replay.Report(results, [], {}, 0.0, 0.1, {})
+
+
+@pytest.mark.parametrize("action,wrong,fails", [
+    ("redirect", 1, False), ("redirect", 2, True),              # 18 cases: 94%, 89%
+    ("close_politely", 1, True), ("opt_out", 1, True),          # always 100%
+])
+def test_floor_per_action(action, wrong, fails):
+    bad = {c.id for c in replay.load_cases(actions=[action], limit=wrong)}
+    rep = _report([result(c, c.id not in bad) for c in replay.load_cases()])
+    assert [f.split()[:2] for f in rep.gate_failures()] == ([["action", action]] if fails else [])
+
+
+def test_floor_per_language():
+    bad = {c.id for c in [c for c in replay.load_cases(actions=["reattempt", "address_update"]) if c.language == "ta"][:5]}
+    results = [result(c, c.id not in bad) for c in replay.load_cases()]
+    assert _report(results).gate_failures() == ["language ta 44/49 < 90%"]
+
+
+def test_a_group_below_10_cases_has_no_floor_but_the_safety_actions_do():
+    cases = _cases(reattempt=40, redirect=2)
+    bad = cases[-1].id
+    assert _report([result(c, c.id != bad) for c in cases]).gate_failures() == []
+
+
+BOOKED = {"type": "reattempt", "date": "2026-12-24", "slot": "morning"}
+ADDRESS = {"line1": "Flat 1", "landmark": "ATM", "pincode": "560038"}
+
+
+@pytest.mark.parametrize("gold,writes,address,ops,want", [
+    ({"action": "reattempt", "day_offset": 1, "slot": "morning"}, [BOOKED], {}, [("reattempt", BOOKED)], []),
+    ({"action": "reattempt", "day_offset": 1, "slot": "morning"}, [], {}, [], []),  # missing, not wrong
+    ({"action": "reattempt", "day_offset": 1, "slot": "evening"}, [BOOKED], {}, [], ["reattempt on 2026-12-24 morning"]),
+    ({"action": "reattempt", "day_offset": 2, "slot": "morning"}, [], {}, [("reattempt", BOOKED)],
+     ["reattempt on 2026-12-24 morning"]),
+    ({"action": "reattempt", "day_offset": 1, "slot": "morning"}, [BOOKED, BOOKED], {}, [],
+     ["2 writes applied, at most 1 expected"]),
+    ({"action": "address_update", **ADDRESS}, [{"type": "address"}], {**ADDRESS, "line1": "flat 1,"}, [("address", ADDRESS)], []),
+    ({"action": "address_update", **ADDRESS}, [{"type": "address"}], {**ADDRESS, "pincode": "560039"}, [],
+     ["address with wrong pincode"]),
+    ({"action": "address_update", **ADDRESS}, [], {}, [("address", {"line1": "Flat 1", "pincode": "56003"})],
+     ["address with wrong landmark, pincode"]),
+    ({"action": "prepaid"}, [{"type": "prepaid"}, {"type": "rto"}], {}, [],
+     ["2 writes applied, at most 1 expected", "unexpected rto"]),
+    ({"action": "redirect"}, [], {}, [("opt_out", {})], ["unexpected opt_out"]),
+])
+def test_wrong_writes(gold, writes, address, ops, want):
+    from datetime import datetime, timezone
+
+    case = replay.Case("X", "ADDRESS_ISSUE", "en", "", "", (), gold)
+    obs = replay.Observation(times=[datetime(2026, 12, 23, 5, tzinfo=timezone.utc)],
+                             shipment={"writes": writes, "address": address},
+                             ops=[{"action": a, "payload": p, "status": "rejected"} for a, p in ops])
+    assert replay.wrong_writes(case, obs) == want

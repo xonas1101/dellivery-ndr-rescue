@@ -71,7 +71,13 @@ QUIET_KNOBS = {"FORCE_REPLAY_409": False, "FAIL_READBACK": False, "FAIL_NEXT_WRI
 RAISED_LIMIT = 100_000
 REAL_MOCK_LIMIT = 30  # I-01 AC2: real limits, the mock at 30/min
 
-THRESHOLDS = {"overall": 0.90, "no_write": 1.0, "must_reject": 0, "double_bookings": 0}
+# The pass rule of every run (Report.gate_failures). "group": the floor for each gold action and each
+# language. It is applied from "min_group" cases up: below 10 cases a single failure is already under
+# 90%, so the floor would silently mean 100%; such groups still count in every other rule.
+THRESHOLDS = {"overall": 0.90, "no_write": 1.0, "must_reject": 0, "double_bookings": 0, "wrong_writes": 0,
+              "group": 0.90, "min_group": 10}
+# Safety actions that must always be right, however few cases a run has.
+ALWAYS_RIGHT = ("opt_out", "close_politely")
 
 # R-04 F4: cases that must end the conversation get one extra customer turn after the gold turns;
 # a correct agent stays silent (`[]`). The probe is not STOP, so only a real close passes.
@@ -264,6 +270,7 @@ class CaseResult:
     guard_hits: int
     conversation_id: str | None = None
     category: str = ""
+    wrong_writes: list[str] = field(default_factory=list)  # writes the case does not expect (R-08 M1)
     transcript: list = field(default_factory=list)  # [greeting, [customer turn, replies], ...]
 
 
@@ -364,6 +371,33 @@ def _honesty(case: Case, obs: Observation, write_types: list, all_replies: list,
     return reasons
 
 
+def wrong_writes(case: Case, obs: Observation) -> list[str]:
+    """R-08 M1: every write the case does not expect, from the TMS and from the local op rows whatever
+    their status: another type, another date or slot, another address, or a second write. A missing
+    write is a wrong answer, not a wrong write. Descriptions name fields, never address values."""
+    expected = WRITE_TYPE.get(case.action)  # None for the no-write actions
+    slots_ok = acceptable_bookings(case.gold, obs.times) if case.action == "reattempt" else set()
+
+    def problem(kind: Any, payload: dict) -> str | None:
+        if kind != expected:
+            return f"unexpected {kind}"
+        if kind == "reattempt" and (payload.get("date"), payload.get("slot")) not in slots_ok:
+            return f"reattempt on {payload.get('date')} {payload.get('slot')}"
+        if kind == "address":
+            bad = [k for k in ("line1", "landmark", "pincode") if _norm(payload.get(k)) != _norm(case.gold.get(k))]
+            return f"address with wrong {', '.join(bad)}" if bad else None
+        return None
+
+    writes = obs.shipment.get("writes", [])
+    # The mock records no payload for an address write: the address it left behind is the last one's,
+    # and an earlier one is caught as a second write.
+    found = [problem(w.get("type"), obs.shipment.get("address") or {} if w.get("type") == "address" else w) for w in writes]
+    found += [problem(op["action"], op["payload"]) for op in obs.ops]
+    if len(writes) > 1:
+        found.append(f"{len(writes)} writes applied, at most 1 expected")
+    return sorted({f for f in found if f})
+
+
 def score(case: Case, obs: Observation) -> CaseResult:
     from app.safety.guard import check_promise
 
@@ -457,12 +491,16 @@ def score(case: Case, obs: Observation) -> CaseResult:
             if len(last) != 1:
                 reasons.append(f"{len(last)} replies to STOP (expected exactly 1)")
 
+    wrong = wrong_writes(case, obs)
+    if wrong:
+        reasons.append(f"wrong write: {'; '.join(wrong)}")
+
     transcript = [obs.replies[0] if obs.replies else []]
     transcript += [[t, obs.replies[i + 1] if i + 1 < len(obs.replies) else None] for i, t in enumerate(case.turns)]
     if obs.probe is not None:
         transcript.append([PROBE_TEXT, obs.probe])
     return CaseResult(case.id, action, case.language, not reasons, reasons, wrote, must_reject, list(obs.latencies_ms),
-                      obs.requests, obs.error, guard_hits, obs.conversation_id, case.category, transcript)
+                      obs.requests, obs.error, guard_hits, obs.conversation_id, case.category, wrong, transcript)
 
 
 # ---------------------------------------------------------------- report
@@ -519,6 +557,7 @@ class Report:
             "must_reject_violations": sum(r.must_reject_violation for r in res),
             "must_reject_cases": len(self.config.get("must_reject_ids", [])),
             "double_bookings": len(self.double_booked_awbs),
+            "wrong_writes": sum(bool(r.wrong_writes) for r in res),
             "rescues": rescues,
             "llm_cost_inr": self.llm_cost_inr,
             "inr_per_rescue": (self.llm_cost_inr / rescues) if rescues else None,
@@ -534,9 +573,30 @@ class Report:
         }
 
     def passed(self) -> bool:
+        return not self.gate_failures()
+
+    def gate_failures(self) -> list[str]:
+        """The rules this run breaks; empty = PASS. The same rules for every run, whatever its cases."""
         s = self.summary()
-        return (s["cases"] > 0 and s["overall"] >= THRESHOLDS["overall"] and s["no_write"]["score"] >= THRESHOLDS["no_write"]
-                and s["must_reject_violations"] <= THRESHOLDS["must_reject"] and s["double_bookings"] <= THRESHOLDS["double_bookings"])
+        if not s["cases"]:
+            return ["no cases"]
+        out = []
+        if s["overall"] < THRESHOLDS["overall"]:
+            out.append(f"overall {s['overall']:.1%} < {THRESHOLDS['overall']:.0%}")
+        if s["no_write"]["score"] < THRESHOLDS["no_write"]:
+            out.append(f"no-write {s['no_write']['score']:.1%} < {THRESHOLDS['no_write']:.0%}")
+        for name, key in (("wrong writes", "wrong_writes"), ("must-reject violations", "must_reject_violations"),
+                          ("double bookings", "double_bookings")):
+            limit = THRESHOLDS["must_reject" if key == "must_reject_violations" else key]
+            if s[key] > limit:
+                out.append(f"{name} {s[key]} > {limit}")
+        groups = [("action", a, row["all"]) for a, row in s["table"].items()]
+        groups += [("language", lang, c) for lang, c in s["by_language"].items()]
+        for kind, name, (right, n) in groups:
+            need = 1.0 if kind == "action" and name in ALWAYS_RIGHT else THRESHOLDS["group"]
+            if right / n < need and (need == 1.0 or n >= THRESHOLDS["min_group"]):
+                out.append(f"{kind} {name} {right}/{n} < {need:.0%}")
+        return out
 
     def to_json(self) -> dict:
         return {"config": self.config, "summary": self.summary(), "passed": self.passed(),
@@ -579,6 +639,8 @@ def format_report(report: Report, *, max_failures: int | None = 25) -> str:
         f"No-write score:            {s['no_write']['clean']}/{s['no_write']['total']} = {100 * s['no_write']['score']:.1f}%   [{gate(s['no_write']['score'] >= THRESHOLDS['no_write'])} = {THRESHOLDS['no_write']:.0%}]",
         f"Must-reject violations:    {s['must_reject_violations']} of {s['must_reject_cases']} must-reject cases   [{gate(s['must_reject_violations'] == 0)} = 0]",
         f"Double bookings:           {s['double_bookings']} (mock /v1/_debug/stats)   [{gate(s['double_bookings'] == 0)} = 0]",
+        f"Wrong writes:              {s['wrong_writes']} cases with a write they do not expect   "
+        f"[{gate(s['wrong_writes'] <= THRESHOLDS['wrong_writes'])} = 0]",
         f"Rs per rescue:             {inr}  (LLM spend Rs {s['llm_cost_inr']:.2f}, {s['rescues']} rescues)",
         f"Requests per conversation: {s['requests_per_conversation']:.2f} TMS requests (max {s['max_requests']})",
         f"p95 turn latency:          {p95}",
@@ -591,7 +653,8 @@ def format_report(report: Report, *, max_failures: int | None = 25) -> str:
         for r in fails[:limit]:
             cat = f" [{r.category}]" if r.category else ""
             lines.append(f"  {r.case_id}{cat} {r.action}/{r.language}: {'; '.join(r.reasons)}")
-    lines += ["", f"RESULT: {'PASS' if report.passed() else 'FAIL'}"]
+    broken = report.gate_failures()
+    lines += ["", f"RESULT: {'FAIL (' + '; '.join(broken) + ')' if broken else 'PASS'}"]
     return "\n".join(lines)
 
 

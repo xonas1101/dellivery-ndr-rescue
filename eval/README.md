@@ -33,7 +33,7 @@ can never touch Neon.
 | `--all-failures` | List every failure (default: the first 25). |
 | `--llm-fake unclear\|hostile` | C-08: switch the extraction-only LLM fallback on against a scripted in-process model (`eval/llm_fakes.py`, no network, dummy key). `unclear` always answers "unclear" (results must equal the LLM-off run); `hostile` rotates the worst answers a model could give (Sunday / out-of-window dates, refuse, not-ordered, off-schema intents such as `confirm_yes` or `stop`, extra keys, broken JSON, 429, 500, timeout). The safety thresholds must still pass. Prints the request count and `LLMCall` rows by result. Works in both modes. |
 
-Exit codes: **0** when every threshold passes, **1** when one fails, **2** for a usage error (unknown action or case,
+Exit codes: **0** when every pass rule holds ("Metrics printed", below), **1** when one fails, **2** for a usage error (unknown action or case,
 an orchestrator that can't be loaded, hooks mode before B-04).
 
 ## CI mode (C-12)
@@ -44,14 +44,16 @@ PYTHONIOENCODING=utf-8 python eval/run.py --ci      # from the repo root, no oth
 
 - Orchestrator mode, chaos on, seed 1, `data/sample_conversations.jsonl` + `eval/extra_cases.jsonl` (364 cases).
   About 40 s on a laptop; the budget is 3 minutes.
-- Exit 1 below any threshold ("Metrics printed", below). The gold and the extra set must also each reach the overall
-  threshold on their own, so a robustness regression cannot hide behind the 300 gold cases.
-- The last line is JSON: `passed`, `overall`, `no_write`, `must_reject_violations`, `double_bookings`, `cases`,
-  `wall_s`, `sets` (accuracy per set).
+- Exit 1 when any pass rule fails ("Metrics printed", below; the same rules as every run). In addition, `--ci` needs
+  at least 90% on the gold set and on the extra set separately, so a robustness regression cannot hide behind the
+  300 gold cases.
+- The last line is JSON: `passed`, `overall`, `no_write`, `must_reject_violations`, `double_bookings`,
+  `wrong_writes`, `failed` (the broken rules, empty on a pass), `cases`, `wall_s`, `sets` (accuracy per set).
 - `--data`, `--cases`, `--actions` or `--limit` replace the two sets (then there is no `sets` key); `--mode hooks`,
   `--seed` and the other options work as usual. Add `--no-save` to write no results file.
 - Needs only `backend/requirements.txt`: no `backend/.env`, no network, no database service.
-- `backend/tests/test_eval_ci.py` proves that a raised threshold makes the same run fail.
+- `backend/tests/test_eval_ci.py` proves that a raised threshold makes the same run fail, and that two agents which
+  score above 90% overall fail the gate: one that ignores STOP, and one that writes an RTO on confirmed re-attempts.
 
 ## Seam (C2.5)
 
@@ -108,7 +110,23 @@ one the TMS rejected), in the final TMS address, or in an `ADDRESS_UPDATED` time
 - p95 turn latency: the nearest-rank p95 over every `handle_customer_message` call (or hook POST) of the run.
 - Also printed, without gating the exit code: errors, promise-guard hits over all replies, wall time.
 
-**Pass** (exit 0): overall ≥ 90%, no-write = 100%, must-reject violations = 0, double bookings = 0.
+- Wrong writes: cases with any write they do not expect, in the TMS or in the local op rows (whatever their status):
+  another type, another date or slot, another address line, landmark or pincode, or a second write. The gold does not
+  give an RTO reason or a city, so those two are not compared. A missing write is a wrong answer, not a wrong write.
+
+**Pass** (exit 0), for every run, with or without `--ci`:
+
+| Rule | Needed |
+|---|---|
+| Overall accuracy | ≥ 90% |
+| No-write score | 100% |
+| Wrong writes, must-reject violations, double bookings | 0 each |
+| `opt_out` and `close_politely` | 100%, however few cases |
+| Every other gold action, and every language | ≥ 90%, when the group has at least 10 cases |
+
+Below 10 cases one failure is already under 90%, so the floor would silently mean 100%; such groups still count in
+all the other rules. In the `--ci` run no group is that small (the smallest action is `opt_out`, 19 cases; the
+smallest language is `ta`, 65). The `RESULT` line names the rules that failed.
 
 ## Test doubles (`eval/doubles.py`)
 
@@ -123,7 +141,10 @@ one the TMS rejected), in the final TMS address, or in an `ADDRESS_UPDATED` time
   in English and echoes every message. The strict scoring must fail it on `close_politely`, `redirect` and `no_reply`
   (tested in `test_eval_harness.py`).
 
-None of the doubles is an agent. Real numbers come from C-05a/b (`--orchestrator` default) and from I-01 (`--mode hooks`).
+- `eval.doubles.ignores_stop` and `eval.doubles.rto_on_reattempt` are the real agent with one fault each: no opt-out
+  on STOP, and an RTO written for the first 25 confirmed re-attempts. Both stay above 90% overall; both must exit 1.
+
+Apart from those two, none of the doubles is an agent. Real numbers come from C-05a/b (`--orchestrator` default) and from I-01 (`--mode hooks`).
 
 ## Adversarial / variation set (I-01)
 
