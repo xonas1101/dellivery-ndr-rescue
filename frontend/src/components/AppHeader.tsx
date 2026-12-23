@@ -7,7 +7,6 @@ export function AppHeader({ current, children }: { current: "console" | "metrics
     { href: "/console/", key: "console", label: "Queue" },
     { href: "/metrics/", key: "metrics", label: "Metrics" },
     { href: "/chat/", key: "chat", label: "Customer chat" },
-    { href: "/design/", key: "design", label: "Design system" },
   ] as const;
   return (
     <header className="appbar">

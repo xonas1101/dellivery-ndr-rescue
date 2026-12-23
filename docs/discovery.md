@@ -39,7 +39,7 @@ Languages: 34% of events have Hindi as `preferred_language`, 23% English, 13% Ta
   - an address: house number, landmark, and a **pincode checked against the TMS before writing**
   - prepaid: the TMS sends the link
   - an RTO confirmation
-- **Confirm back** with an explicit date before any write ("Mon 22 Dec, morning. Correct?").
+- **Confirm back** with an explicit date before any write ("Tue 22 Dec, morning. Correct?").
 - English, Hindi (Devanagari), Hinglish (Roman) and Tamil (Tamil script). Replies follow the customer's language.
 - **One** reminder, then hand to the desk. STOP opts the customer out via the TMS and is never messaged again.
 - Abuse and off-topic: close politely, or steer back. No write-back on abuse.
@@ -57,7 +57,7 @@ Languages: 34% of events have Hindi as `preferred_language`, 23% English, 13% Ta
 |---|---|---|---|
 | RTO rate, pilot brands | 31% | **< 24%** | TMS final status per AWB vs. a holdout of brands |
 | Re-attempt success | n/a | **> 70%** | Delivered on the scheduled re-attempt ÷ re-attempts we booked |
-| Median time to resolve | days | **< 2 h** | First outbound → confirmed write-back |
+| Median time to resolve | not measured (outcomes are typed in by hand) | **< 2 h** | First outbound → confirmed write-back |
 | Contact within 30 min | ~35% reached | **> 95% contacted** | NDR `attempted_at` → first message |
 | Reply rate | n/a | track | Customers who replied ÷ contacted |
 | Cost per rescued shipment | n/a | **≤ ₹10** (Ritu's finance line) | LLM + messaging cost ÷ rescued AWBs |
