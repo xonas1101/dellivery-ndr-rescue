@@ -6,7 +6,8 @@
 - The demo tenant is `key_fingerprint(TMS_API_KEY)`; with the key empty every route is 503
   `demo_not_configured`. The key never leaves the server.
 - Only conversations the demo created can be driven (`is_demo_conversation`, the C8 marker): the
-  demo never touches a seeded, polled or organiser shipment, and refuses to mark an existing one.
+  demo never touches a seeded, polled or organiser shipment, and refuses to mark an existing one
+  (except the row our own webhook stored for the NDR this request created: `claim_for_demo`).
 - Own TMS budget (`DEMO_BUDGET_PER_MIN` per rolling 60 s, per process), reserved before
   `get_client`, on top of the key's shared limiter; creates are paced by `DEMO_MIN_INTERVAL_S`.
 - Every TMS write still goes through `outbox.execute` inside the orchestrator.
@@ -35,7 +36,7 @@ from app.config import Settings
 from app.db import session_scope
 from app.errlog import describe, new_error_id
 from app.ingest.service import is_demo_conversation as _is_demo_conversation
-from app.ingest.service import upsert_ndr
+from app.ingest.service import claim_for_demo, upsert_ndr
 from app.locks import LockBusy, conversation_lock
 from app.models import Conversation, Message, Shipment, utcnow
 from app.tms.client import Deadline, TmsError, client_for_conversation, get_client, key_fingerprint
@@ -240,25 +241,33 @@ def _create(cfg: Settings, reason: str, language: str, name: str) -> tuple[int, 
     except TmsError as e:
         log.warning("demo create: tms error status=%s code=%s", e.status, e.code)
         return _unavailable()
-    orch = _orchestrator()
     try:
-        with session_scope() as s:
-            if s.exec(select(Shipment.id).where(Shipment.tenant == tenant, Shipment.awb == awb)).first() is not None:
-                # The sandbox AWB should be fresh; never mark someone else's shipment as a demo one.
-                log.error("demo create: shipment already exists for a fresh sandbox awb; refused")
-                return _unavailable()
-            shipment, new = upsert_ndr(s, tenant, ndr, source="demo")
-            if not new:  # pragma: no cover - guarded above
-                s.rollback()
-                return _unavailable()
-            cid, _texts = orch.start_conversation(s, shipment, channel="web", tms_shipment=None)
-            s.flush()
-            conv = s.get(Conversation, cid)
-            messages = _agent_views(s, conv, 0)
-            out = {"conversation_id": cid, "awb": awb, "language": conv.language, "messages": messages}
+        return _store(tenant, awb, ndr)
+    except IntegrityError:
+        log.info("demo create: another insert for the same awb came first; trying once more")
+    try:
+        return _store(tenant, awb, ndr)
     except IntegrityError:
         log.error("demo create: concurrent insert for the same awb; refused")
         return _unavailable()
+
+
+def _store(tenant: str, awb: str, ndr: dict) -> tuple[int, dict, dict | None]:
+    """Shipment, demo marker, conversation and greeting in one transaction."""
+    orch = _orchestrator()
+    with session_scope() as s:
+        shipment = s.exec(select(Shipment).where(Shipment.tenant == tenant, Shipment.awb == awb)).first()
+        if shipment is None:
+            shipment, _new = upsert_ndr(s, tenant, ndr, source="demo")
+        elif not claim_for_demo(s, shipment, ndr):
+            # Not only our webhook's row: never mark someone else's shipment as a demo one.
+            log.error("demo create: shipment already exists for a fresh sandbox awb; refused")
+            return _unavailable()
+        cid, _texts = orch.start_conversation(s, shipment, channel="web", tms_shipment=None)
+        s.flush()
+        conv = s.get(Conversation, cid)
+        messages = _agent_views(s, conv, 0)
+        out = {"conversation_id": cid, "awb": awb, "language": conv.language, "messages": messages}
     return 201, out, None
 
 

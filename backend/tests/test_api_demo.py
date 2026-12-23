@@ -198,6 +198,92 @@ def test_create_refuses_an_existing_shipment(monkeypatch, mock_tms):
         assert sources == ["poll"]
 
 
+HOOK = "demo-webhook-secret-0001"
+
+
+def _hook_on_create(monkeypatch, api, change=lambda ndr: ndr, after=lambda awb: None):
+    """The TMS delivers its webhook for a new sandbox NDR before the create call has stored it."""
+    real = TmsClient.create_sandbox_ndr
+
+    def create(self, *a):
+        out = real(self, *a)
+        ndr = change(json.loads(json.dumps(self.get_ndr(out["awb"]))))
+        r = api.post(f"/api/webhooks/tms/{HOOK}/ndr", json=ndr)
+        assert r.status_code == 200 and r.json()["new"] is True
+        after(out["awb"])
+        return out
+
+    monkeypatch.setattr(TmsClient, "create_sandbox_ndr", create)
+
+
+def _received(s, shipment_id):
+    return [json.loads(e.detail_json) for e in
+            s.exec(select(TimelineEvent).where(TimelineEvent.shipment_id == shipment_id, TimelineEvent.type == "ndr_received")).all()]
+
+
+def test_create_takes_over_the_row_its_own_webhook_stored_first(monkeypatch, mock_tms):
+    *_, api = _setup(monkeypatch, mock_tms, webhook_secret=HOOK)
+
+    def thin(ndr):  # a webhook body may carry less than the feed item
+        ndr["customer"].pop("preferred_language", None)
+        return ndr
+
+    _hook_on_create(monkeypatch, api, change=thin)
+    r = _create(api, reason="ADDRESS_ISSUE", language="hinglish")
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body["messages"] and all(m["delivered"] is True for m in body["messages"])
+    with session_scope() as s:
+        sh = s.exec(select(Shipment).where(Shipment.awb == body["awb"])).one()
+        assert sh.preferred_language == "hinglish"  # refreshed from the feed item
+        received = _received(s, sh.id)
+        assert len(received) == 1 and received[0]["source"] == "demo" and received[0]["via"] == "webhook"
+        assert demo_mod.is_demo_conversation(s, s.get(Conversation, body["conversation_id"]))
+    r = api.post(f"/api/demo/conversations/{body['conversation_id']}/messages", json={"text": "kal"}, headers=POST_H)
+    assert r.status_code == 200, r.text
+
+
+def test_create_survives_a_webhook_that_wins_the_insert(monkeypatch, mock_tms):
+    """The webhook commits between the route's lookup and its insert: one retry, one shipment."""
+    from sqlalchemy.exc import IntegrityError
+
+    *_, key, api = _setup(monkeypatch, mock_tms, webhook_secret=HOOK)
+    real, calls = demo_mod.upsert_ndr, []
+
+    def racing(s, tenant, ndr, source):
+        calls.append(source)
+        if len(calls) == 1:
+            s.rollback()
+            assert api.post(f"/api/webhooks/tms/{HOOK}/ndr", json=ndr).json()["new"] is True
+            raise IntegrityError("insert", {}, Exception("unique"))
+        return real(s, tenant, ndr, source=source)
+
+    monkeypatch.setattr(demo_mod, "upsert_ndr", racing)
+    r = _create(api)
+    assert r.status_code == 201, r.text
+    with session_scope() as s:
+        sh = s.exec(select(Shipment).where(Shipment.awb == r.json()["awb"])).one()
+        assert len(s.exec(select(Conversation).where(Conversation.shipment_id == sh.id)).all()) == 1
+
+
+def test_create_refuses_a_webhook_row_that_already_has_a_conversation(monkeypatch, mock_tms):
+    *_, api = _setup(monkeypatch, mock_tms, webhook_secret=HOOK)
+    seen = []
+
+    def talk(awb):
+        seen.append(awb)
+        with session_scope() as s:
+            sh = s.exec(select(Shipment).where(Shipment.awb == awb)).one()
+            ECHO_ORCHESTRATOR.start_conversation(s, sh, channel="eval", tms_shipment=None)
+
+    _hook_on_create(monkeypatch, api, after=talk)
+    r = _create(api)
+    assert r.status_code == 503 and r.json() == {"detail": "tms_unavailable"}
+    with session_scope() as s:
+        sh = s.exec(select(Shipment).where(Shipment.awb == seen[0])).one()
+        assert [d["source"] for d in _received(s, sh.id)] == ["webhook"]
+
+
 def test_create_tms_failure_is_503_and_stores_nothing(monkeypatch, mock_tms):
     from app.tms.client import TmsError
 

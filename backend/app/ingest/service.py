@@ -39,6 +39,37 @@ def upsert_ndr(session: Session, tenant: str, raw: dict, source: str = "poll") -
     return shipment, True
 
 
+def claim_for_demo(session: Session, shipment: Shipment, raw: dict) -> bool:
+    """C8.2: the TMS webhook can store a demo NDR before the create request that made it does.
+
+    Only for the AWB the caller's own `POST /v1/sandbox/ndr` just returned. Takes the row over when
+    the webhook is all that has touched it: one timeline event, the webhook's `ndr_received` for the
+    same NDR, and no conversation. The row is refreshed from `raw` and that event becomes the demo
+    marker (`via: "webhook"` keeps how it arrived). Otherwise False, and nothing is changed.
+    """
+    events = session.exec(select(TimelineEvent).where(TimelineEvent.shipment_id == shipment.id).limit(2)).all()
+    if len(events) != 1 or events[0].type != "ndr_received":
+        return False
+    try:
+        detail = json.loads(events[0].detail_json or "{}")
+    except ValueError:
+        return False
+    data = adapter.normalize_ndr(raw)
+    if not isinstance(detail, dict) or detail.get("source") != "webhook" or shipment.ndr_id != data["ndr_id"]:
+        return False
+    if session.exec(select(Conversation.id).where(Conversation.shipment_id == shipment.id)).first() is not None:
+        return False
+    items = data.pop("items")
+    for k, v in data.items():
+        setattr(shipment, k, v)
+    shipment.items_json = json.dumps(items, ensure_ascii=False)
+    events[0].detail_json = json.dumps({**detail, "source": "demo", "via": "webhook"}, ensure_ascii=False)
+    session.add(shipment)
+    session.add(events[0])
+    session.flush()
+    return True
+
+
 def is_demo_shipment_id(session: Session, shipment_id: int) -> bool:
     """C8 marker: the shipment's earliest `ndr_received` event (lowest id) has `source: "demo"`."""
     ev = session.exec(select(TimelineEvent).where(TimelineEvent.shipment_id == shipment_id,
