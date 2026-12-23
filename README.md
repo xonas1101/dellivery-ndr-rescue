@@ -16,7 +16,7 @@ An AI agent that rescues failed cash-on-delivery shipments. It reaches the custo
 | 215 generated variations of the gold cases | 215/215 | `python eval/run.py --chaos --data eval/adversarial.jsonl` |
 | Wrong writes (any write the conversation does not call for) | 0 | part of each run |
 | Double bookings with injected 500s and lost responses | 0 | part of each run |
-| Live sandbox, 23 Dec: address, prepaid, return and opt-out flows | 6/6 end in the expected TMS state, p95 reply 0.36 s | `backend/scripts/live_smoke.py` (writes to the sandbox) |
+| Live sandbox, 23 Dec: address, prepaid, return and opt-out flows | 6/6 end in the expected TMS state, p95 reply 0.36 s | [run record](docs/reviews/B-07-live-topup.md) |
 
 The first five run against the local mock TMS, and we developed the agent on these conversations, so read them as regression checks rather than a forecast for unseen customers. RTO reduction and re-attempt success can only be measured in a pilot; the metrics page says so instead of estimating them. Targets are in the [discovery note](docs/discovery.md).
 
@@ -37,7 +37,7 @@ One FastAPI process serves the API, the scheduled jobs and the static Next.js co
 - **Nothing is written without a yes.** The agent reads back the exact date, address or action, and only a reply to that question counts.
 - **STOP is final.** One acknowledgement, the opt-out is written to the TMS, then silence.
 - **It hands over when it should:** after repeated unclear replies, a rejected or unconfirmed write, or no answer to the reminder.
-- **Browser voice** in the customer chat (Chrome and Edge): speech fills the message box, and only a tap on Send sends it. Replies are spoken only with an on-device voice.
+- **Browser voice** in the customer chat (Chrome and Edge): speech fills the message box, and only Send sends it. Speech input goes to the browser vendor's speech service, so the page asks people to type addresses and phone numbers. Replies are spoken only with an on-device voice.
 - **Per-brand rules** in [brands.yaml](backend/app/agent/brands.yaml): prepaid can be switched off for a brand.
 
 ### Write-backs
@@ -49,10 +49,10 @@ The TMS returns random 500s, allows 30 requests a minute per key, and sometimes 
 4. **Read-back.** If every response was lost, the shipment is read to see whether the write landed. If that is still unknown, the customer is told it isn't confirmed yet and ops see it.
 5. **Local guard.** A second, different re-attempt for the same NDR is refused before it reaches the TMS.
 
-`test_no_double_booking_under_chaos` proves it with 30 re-attempts under 30% random 500s and 50% lost responses. Its control test shows that a client without the key does double-book on the same mock.
+`test_no_double_booking_under_chaos` tests this with 30 re-attempts under 30% random 500s and 50% lost responses. Its control test shows that a client without the key does double-book on the same mock.
 
 ## Run it locally (Windows PowerShell)
-Needs Python 3.12+ and Node 20.9+. Run everything from the repo root.
+Needs Python 3.12+ and Node 22.12+ (CI uses 26). Run everything from the repo root.
 
 Set up once:
 ```powershell
