@@ -1,5 +1,7 @@
 # Dellivery NDR Rescue: interface contracts
 
+**v2.6 (B-13, TMS health, Wed 23 Dec 2026; additive)**: C6.9 `GET /api/console/tms-health` is built. Against the shape published in v2.1 it only adds two fields: top-level `since` and per-tenant `network_errors`; C6.9 now also says exactly what each counter counts, what sets `last_error_*`, the order, the empty case and what happens to a rejected key. C6.3.1: worked examples for the existing `cod_and_rto_cost_at_risk_inr` value and sort; **no new sort key, field or formula**. Consumer: F-05. See the change log.
+
 **v2.5.1 (R-05 backend fixes, Tue 22 Dec 2026; flagged, no field changed)**: C6.0: a **correct** credential is accepted even while its IP is over the auth-failure limit (wrong, malformed or missing credentials still get 429, and are not counted again while blocked), and a one-time `auth xff_shape` INFO log helps check `AUTH_TRUSTED_PROXY_HOPS` on the host; `HEAD /health` is served (200, was 405). C6.5: an ops send sets `last_agent_at` to its send time; `booking_claim_without_confirmed_op` also fires on "ho jayega", "pakka", "guarantee(d)". C6.10 masking: the conversation's partial or pending address (context) joins the known addresses, and a **customer** message is masked from the clause holding its first address cue to the end (`[ADDR]`). See the change log.
 
 **v2.5 (B-11, demo endpoints and static serving, Wed 23 Dec 2026; additive)**: C8 is built (`app/api/demo.py`, `app/writeback/chaos.py`), with the details the text left open in the new **C8.0** (route order, `demo_not_configured` on every demo route, budget headers). New **C8.6** `POST /api/demo/conversations/{id}/remind` (the "Non-responder follow-up" server path, R-00c N3), which calls the new orchestrator hook **`remind_now`** (C1.1; provided by C-09, 501 `not_available` until it lands). The retry job and `tick` also run with `ENABLE_DEMO` and `TMS_API_KEY` (C3.11). FastAPI serves the static export from `FRONTEND_DIR` behind the C6.0 auth (C3.11 "Static frontend"). `/health` gains `"demo"` and `"frontend"`, and `"llm"` now reports the effective provider (C3.11). C3.5: `intent` gains the optional `llm` object (C-08), the `no_reply` `handoff` gains `message_id` (C-07). C3.9: `ENABLE_DEMO`, `DEMO_BUDGET_PER_MIN`, `DEMO_MIN_INTERVAL_S`, `FRONTEND_DIR`, `LLM_TIMEOUT_S`; `LLM_MODEL` default `gemini-3.5-flash-lite`. See the change log.
@@ -973,7 +975,7 @@ Every per-attempt HTTP timeout is capped at the time left. **No TMS request star
 | `outbox.RETRY_HOOK_FAILED`, `RETRY_HOOK_MAX_FAILURES`, `_hook_failures`; event `retry_hook_failed` (C1.2, v2.1) | outbox | R-06 F8 (built) |
 | settings `CONSOLE_USER`, `CONSOLE_PASSWORD`, `ENABLE_API_DOCS`, `AUTH_FAIL_MAX`, `AUTH_FAIL_WINDOW_S`, `AUTH_TRUSTED_PROXY_HOPS` (B-08, built v2.4); `/health` `"webhook"` (B-08); `CONSOLE_LOCK_WAIT_S`, `SLA_FIRST_CONTACT_MIN`, `SLA_RESOLVE_MIN`, `RTO_COST_INR`, `MESSAGE_COST_INR`, `SSE_POLL_S`, `SSE_LOOKBACK_S` (60), `SSE_HEARTBEAT_S` (B-10); `ENABLE_DEMO`, `DEMO_MIN_INTERVAL_S`, `DEMO_BUDGET_PER_MIN` (B-11); `/health` `"console_auth"` (B-08) | config | as listed |
 | `app.ingest.autostart` (`AutoStarter`, `on_new`, `sweep`, `already_started`, `marker`, `is_demo_shipment`, `CLOCK_SKEW_S`); `app.main.autostart_active`, `make_autostarter`, the `autostart` job; event `auto_start`; settings `AUTOSTART_ENABLED`, `AUTOSTART_MAX_AGE_MIN`, `AUTOSTART_INTERVAL_S`, `AUTOSTART_BATCH`; `/health` `"autostart"`; `poll_once` `stats["on_new"]` | ingest, app | B-16 (built, v2.2) |
-| `TmsClient.stats` `server_errors`, `last_error_at`, `last_error_status`; a read-only accessor over the client cache | client | B-13 |
+| `TmsClient.stats` `server_errors`, `network_errors`, `last_error_at`, `last_error_status`; `RateLimiter.snapshot()`, `app.tms.client.health_snapshot()` (read-only, over the client cache), `STATS_SINCE`; C6.9 route | client, API | B-13 (built, v2.6) |
 
 Names B-03 added (merged `16096bc`), relied on here (see also C2.6):
 - **Client:** `TmsResponse` (`.replayed`); `TmsError.code`, `tms_message`, `attempts`, `uncertain`; `get_ndr_page`; `iter_ndr_pages(..., status=)`; `get_pincode`; `create_sandbox_ndr`.
@@ -1170,6 +1172,17 @@ From `docs/discovery.md` §4 and the brief:
   - Meaning: if this shipment goes RTO, the brand does not collect `cod_amount` (0 for prepaid orders) and pays roughly `RTO_COST_INR` in reverse logistics. It is an upper bound on what this one shipment can cost, used to sort the inbox. It is **not** a forecast, not revenue saved and not a loss that has happened.
   - `RTO_COST_INR` (new setting, default **175**, the midpoint of the brief's ₹150–200 per RTO).
   - **The sort `sort=cod_and_rto_cost_at_risk_inr` is built (B-10, v2.3; not deferred to B-13)**, with `order` and the `id` tie-break as for every sort. B-13 adds nothing to it. The UI labels it "COD + RTO cost at risk", never "₹ saved".
+  - **Worked examples (v2.6, tested by B-13), `RTO_COST_INR` = 175:**
+
+    | `cod_amount` | `outcome` | `cod_and_rto_cost_at_risk_inr` |
+    |---|---|---|
+    | 2499 | `null` | 2674 |
+    | 1499 | `"handoff"` | 1674 |
+    | 899 | `"no_reply"` | 1074 |
+    | 0 (nothing to collect) | `null` | 175 |
+    | 1499 | `"reattempt"`, `"address_update"`, `"prepaid"`, `"rto"`, `"opt_out"` or `"closed"` | 0 |
+  - Inputs: `cod_amount` comes from the TMS NDR feed; 175 is the midpoint of the ₹150–200 two-way freight per RTO in `docs/discovery.md` §2. `outcome` is the only thing that decides "unresolved"; `state` is not looked at.
+  - **Paging:** `GET /api/console/conversations?sort=cod_and_rto_cost_at_risk_inr&order=desc&page=1&per_page=50`. Rows with equal rupees are ordered by `id` ascending in both orders, on SQLite and Postgres alike (sorted in Python), so walking `next_page` returns every conversation once while the data does not change.
 
 ### C6.4 Conversation detail: `GET /api/console/conversations/{id}`
 **Auth:** Basic. **Errors:** 404 `conversation_not_found`.
@@ -1427,19 +1440,80 @@ Ratios are floats from 0 to 1 (3 decimals); money is rupees (2 decimals, integer
 
 **Removed in v2.1 (R-06 F7, breaking for F-03):** `rto_rate` (now `rto_requested_rate`), `rto_cost_avoided_inr` (dropped: it assumed every rescue avoids one RTO, which the sandbox cannot show), and the `targets` keys `rto_rate`/`rto_rate_baseline` (the RTO baseline is not compared with a requested-RTO share). `inr_at_risk` is now `cod_and_rto_cost_at_risk_inr` (C6.3.1). The metrics page shows no RTO-reduction or money-saved claim.
 
-### C6.9 TMS health: `GET /api/console/tms-health` (B-13, P2; contract fixed now)
-**Auth:** Basic. One entry per tenant client in the process cache (C2.2). **Never a key.**
+### C6.9 TMS health: `GET /api/console/tms-health` (B-13, built v2.6)
+**Auth:** Basic (C6.0). No query parameters, no body, no CSRF check (GET, changes nothing). It reads process memory only: no TMS call and no database query. One entry per TMS key this process has used since it started. **Never a key**, a customer field, an AWB, a path or an error text.
+
+**Response 200:**
 ```json
 {
   "tenants": [
-    {"tenant": "a1b2c3d4e5f6", "role": "ours", "requests": 212, "retries": 9, "rate_limited": 1, "server_errors": 7, "replays": 3, "budget_skips": 4, "pincode_cache_hits": 11, "last_error_at": "2026-12-23T05:58:10Z", "last_error_status": 500, "limiter": {"capacity": 28, "free": 19, "paused_until": null, "write_waiters": 0}}
+    {
+      "tenant": "a1b2c3d4e5f6",
+      "role": "ours",
+      "requests": 212,
+      "retries": 9,
+      "rate_limited": 1,
+      "server_errors": 7,
+      "network_errors": 1,
+      "replays": 3,
+      "budget_skips": 4,
+      "pincode_cache_hits": 11,
+      "last_error_at": "2026-12-23T05:58:10Z",
+      "last_error_status": 500,
+      "limiter": {"capacity": 28, "free": 19, "paused_until": null, "write_waiters": 0}
+    },
+    {
+      "tenant": "0f9e8d7c6b5a",
+      "role": "eval",
+      "requests": 3,
+      "retries": 0,
+      "rate_limited": 0,
+      "server_errors": 0,
+      "network_errors": 0,
+      "replays": 0,
+      "budget_skips": 0,
+      "pincode_cache_hits": 0,
+      "last_error_at": null,
+      "last_error_status": null,
+      "limiter": {"capacity": 28, "free": 25, "paused_until": null, "write_waiters": 0}
+    }
   ],
+  "since": "2026-12-23T04:00:00Z",
   "generated_at": "2026-12-23T06:00:00Z"
 }
 ```
-- `role`: `ours` for `TMS_API_KEY` (poller, webhook, demo), `eval` for organiser keys.
-- Counters are since process start (`TmsClient.stats`). `server_errors`, `last_error_at` and `last_error_status` are new stats (B-13, `client.py` stats only). `paused_until` is a UTC datetime or `null`.
-- Until B-13 lands, the route returns 404 and F-05 hides the panel.
+Before the first TMS call of the process (e.g. right after a deploy):
+```json
+{"tenants": [], "since": "2026-12-23T04:00:00Z", "generated_at": "2026-12-23T04:00:05Z"}
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `tenant` | string | key fingerprint, 12 hex (C2.1): a one-way hash, it cannot be used as a key |
+| `role` | `"ours"`, `"eval"` | `ours`: the fingerprint of `TMS_API_KEY` (poller, webhook, demo). `eval`: any other key (organiser keys) |
+| `requests` | int | HTTP requests sent, every retry included |
+| `retries` | int | requests repeated after a lost, 408, 429 or 5xx answer |
+| `rate_limited` | int | **429** answers |
+| `server_errors` | int | **5xx** answers |
+| `network_errors` | int | requests with no usable answer: timeouts, dropped connections (**new in v2.6**) |
+| `replays` | int | writes answered from the TMS's idempotency store |
+| `budget_skips` | int | optional reads not sent, to keep slots for writes (C2.3) |
+| `pincode_cache_hits` | int | pincode checks answered from our cache |
+| `last_error_at` | UTC datetime or `null` | when the last failed request failed; `null` if none has |
+| `last_error_status` | int or `null` | its HTTP status; `null` with a non-null `last_error_at` means a network error |
+| `limiter.capacity` | int | requests we allow ourselves per rolling 60 s (`TMS_RATE_LIMIT_PER_MIN` − 2) |
+| `limiter.free` | int | of those, unused in the current window (0 to `capacity`) |
+| `limiter.paused_until` | UTC datetime or `null` | set while a 429's `Retry-After` pauses this key |
+| `limiter.write_waiters` | int | writes waiting for a slot right now |
+| `since` | UTC datetime | when counting started (process start). A restart or deploy resets every counter (**new in v2.6**) |
+| `generated_at` | UTC datetime | when this answer was built |
+
+- **What sets `last_error_*`:** a network error, 408, 429, 5xx, a redirect, 401 or 403. Other 4xx (404, 409, 422) are the TMS's real answers to a request, not health problems, and set nothing.
+- An error in `last_error_*` may have been recovered by a retry: it is the last failed *request*, not a failed action. The UI must not read it as "the TMS is down".
+- **Order:** `ours` first, then by `tenant` ascending.
+- **Rejected keys:** a 401/403 drops the client from the cache (C2.2), but its counters stay listed (`last_error_status` 401 or 403) and continue if the key is used again. At most the 20 most recently rejected keys are kept.
+- **Errors:** 401 `unauthorized`, 429 `too_many_auth_failures`, 500 `internal_error` + `error_id`, 503 `console_auth_not_configured` (C6.2).
+- There is no stream event for it; F-05 polls (every 15 s or slower is plenty).
 
 ### C6.10 As built (B-10, v2.3): details the text left open
 Additive clarifications; no published field, status code or event changed.
@@ -1728,3 +1802,7 @@ The demo panel's "Non-responder follow-up" action (R-00c F8/N3). It runs the **r
   - **C6.0 (M2, flagged):** credentials are checked before the auth-failure limiter; the right password is never refused for its IP's failures; while blocked, failures are refused with 429 and not counted again. One-time `auth xff_shape` INFO diagnostic (entry count and a boolean, never an address). `HEAD /health` is 200 (L1; was 405 although C6.0 listed it as open).
   - **C6.5 (M1):** an ops send sets `last_agent_at` to the send time. **(L3)** `booking_claim_without_confirmed_op` also fires on "ho jayega", "pakka", "guarantee(d)" and the Hindi forms (warn-only).
   - **C6.10 masking (L2, flagged for F-0x):** the context's partial/pending address is a known address; customer messages are masked from the clause holding the first address cue to the end, as `[ADDR]`.
+- v2.6 (Wed 23 Dec 2026, B-13: TMS health; additive, no published field renamed or removed).
+  - **C6.9 built.** Added to the v2.1 shape: `since`, `tenants[].network_errors`. Clarified: the exact meaning of each counter, which errors set `last_error_*`, the order, the empty answer, and that a rejected key's counters stay listed (20 at most). The route no longer returns 404.
+  - **C6.3.1:** worked examples, the input sources and the paging rule for `cod_and_rto_cost_at_risk_inr`. The sort, value and formula are B-10's, unchanged.
+  - **C5 index:** the names B-13 added to `app.tms.client`.

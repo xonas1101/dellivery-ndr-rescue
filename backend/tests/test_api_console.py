@@ -191,7 +191,8 @@ def test_every_route_needs_the_console_user(api):
     cid, _ = seed()
     gets = ["/api/console/conversations", f"/api/console/conversations/{cid}",
             f"/api/console/conversations/{cid}/messages", f"/api/console/conversations/{cid}/timeline",
-            "/api/console/metrics", "/api/console/stream", "/api/console/changes?after=m0-e0"]
+            "/api/console/metrics", "/api/console/stream", "/api/console/changes?after=m0-e0",
+            "/api/console/tms-health"]
     for path in gets:
         r = api.get(path, headers={"X-Test-User": "-"})
         assert r.status_code == 401, path
@@ -219,11 +220,186 @@ def test_every_console_route_depends_on_console_user():
                 calls.add(d.call)
                 stack.extend(d.dependencies)
             assert console_user in calls, route.path
-    assert found == 11
+    assert found == 12
 
 
-def test_tms_health_is_not_built_yet(api):
-    assert api.get("/api/console/tms-health").status_code == 404
+# ------------------------------------------------------------------ C6.9 TMS health (B-13)
+
+HEALTH_KEYS = {"tenant", "role", "requests", "retries", "rate_limited", "server_errors", "network_errors", "replays",
+               "budget_skips", "pincode_cache_hits", "last_error_at", "last_error_status", "limiter"}
+OUR_KEY = "sk_ours_SECRET_" + "y" * 20
+AWB = "DLVHEALTH01"
+SHIP = {"awb": AWB, "status": "NDR", "timeline": [], "next_attempt": None}
+
+
+@pytest.fixture
+def tms(monkeypatch):
+    """Cached clients answered by a script: tms(key, *steps) queues responses or exceptions."""
+    from app.tms import client as client_mod
+
+    steps: dict[str, list] = {}
+
+    def build(key):
+        def handler(request):
+            step = steps[key].pop(0)
+            if isinstance(step, Exception):
+                raise step
+            return step
+
+        return client_mod.TmsClient(key, http=httpx.Client(base_url="http://t", transport=httpx.MockTransport(handler)),
+                                    limiter=client_mod.RateLimiter(28), sleep=lambda s: None)
+
+    monkeypatch.setattr(client_mod, "RATE_LIMIT_PAUSE_MAX_S", 0.0)
+    scale_settings(monkeypatch, tms_api_key=OUR_KEY)
+    client_mod.set_client_builder(build)
+
+    def queue_steps(key, *new):
+        steps.setdefault(key, []).extend(new)
+        return client_mod.get_client(key)
+
+    yield queue_steps
+    client_mod.set_client_builder(None)
+
+
+def health(api) -> dict:
+    r = api.get("/api/console/tms-health")
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def ok():
+    return httpx.Response(200, json=SHIP)
+
+
+def test_tms_health_is_empty_before_any_call(api, tms):
+    body = health(api)
+    assert set(body) == {"tenants", "since", "generated_at"} and body["tenants"] == []
+    assert ISO_Z.match(body["since"]) and ISO_Z.match(body["generated_at"]) and body["since"] <= body["generated_at"]
+
+
+def test_tms_health_counts_per_tenant(api, tms):
+    ours = tms(OUR_KEY, httpx.Response(500), httpx.Response(503), httpx.Response(429, headers={"Retry-After": "1"}),
+               httpx.ConnectTimeout("no"), ok(), ok())
+    ours.get_shipment(AWB)
+    ours.get_shipment(AWB)
+    tms(EVAL_KEY, ok()).get_shipment(AWB)
+    a, b = health(api)["tenants"]
+    assert set(a) == set(b) == HEALTH_KEYS
+    assert (a["role"], a["tenant"]) == ("ours", ours.tenant) and b["role"] == "eval"
+    assert {k: a[k] for k in ("requests", "retries", "rate_limited", "server_errors", "network_errors")} == {
+        "requests": 6, "retries": 4, "rate_limited": 1, "server_errors": 2, "network_errors": 1}
+    assert ISO_Z.match(a["last_error_at"]) and a["last_error_status"] is None  # the last one was a network error
+    assert a["limiter"] == {"capacity": 28, "free": 22, "paused_until": None, "write_waiters": 0}
+    assert b["requests"] == 1 and b["retries"] == b["server_errors"] == 0
+    assert b["last_error_at"] is None and b["last_error_status"] is None
+
+
+@pytest.mark.parametrize("status,recorded", [(404, None), (409, None), (422, None), (500, 500), (429, 429), (408, 408),
+                                             (302, 302), (401, 401), (403, 403)])
+def test_tms_health_last_error_status(api, tms, status, recorded):
+    from app.tms.client import TmsError
+
+    c = tms(OUR_KEY, httpx.Response(status))
+    with pytest.raises(TmsError):
+        c.get_shipment(AWB, max_retries=0)
+    [t] = health(api)["tenants"]
+    assert t["last_error_status"] == recorded and (t["last_error_at"] is None) == (recorded is None)
+
+
+def test_tms_health_keeps_a_rejected_key_and_continues_its_counters(api, tms):
+    from app.tms.client import TmsError, get_client
+
+    first = tms(OUR_KEY, httpx.Response(401), ok())
+    with pytest.raises(TmsError):
+        first.get_shipment(AWB)
+    [t] = health(api)["tenants"]
+    assert t["requests"] == 1 and t["last_error_status"] == 401 and t["role"] == "ours"
+    again = get_client(OUR_KEY)
+    assert again is not first  # C2.2: the client was evicted
+    again.get_shipment(AWB)
+    [t] = health(api)["tenants"]
+    assert t["requests"] == 2 and t["last_error_status"] == 401
+
+
+def test_tms_health_keeps_at_most_20_rejected_keys(api, tms):
+    from app.tms.client import TmsError
+
+    for i in range(25):
+        with pytest.raises(TmsError):
+            tms(f"bad-key-{i}", httpx.Response(401)).get_shipment(AWB)
+    assert len(health(api)["tenants"]) == 20
+
+
+def test_tms_health_paused_limiter(api, tms):
+    c = tms(OUR_KEY, ok())
+    c.limiter.paused_until = c.limiter.clock() + 30
+    [t] = health(api)["tenants"]
+    left = datetime.fromisoformat(t["limiter"]["paused_until"]) - utcnow()
+    assert timedelta(seconds=25) < left <= timedelta(seconds=30)
+    assert t["limiter"]["free"] == 28
+
+
+def test_tms_health_returns_no_key_awb_or_error_text(api, tms):
+    from app.tms.client import TmsError
+
+    c = tms(OUR_KEY, httpx.Response(500, json={"error": {"code": "BOOM", "message": f"{NAME} {PHONE} {OUR_KEY}"}}))
+    with pytest.raises(TmsError):
+        c.get_shipment(AWB, max_retries=0)
+    text = api.get("/api/console/tms-health").text
+    for secret in (OUR_KEY, OUR_KEY[:12], AWB, NAME, PHONE, "BOOM", "shipments"):
+        assert secret not in text, secret
+
+
+def test_tms_health_counts_survive_concurrent_calls(api, tms):
+    n, per = 8, 40
+    c = tms(OUR_KEY, *[ok() for _ in range(n * per)])
+    from app.tms.client import RateLimiter
+
+    c.limiter = RateLimiter(10**6)
+    threads = [threading.Thread(target=lambda: [c.get_shipment(AWB) for _ in range(per)]) for _ in range(n)]
+    [t.start() for t in threads]
+    [t.join(30) for t in threads]
+    assert health(api)["tenants"][0]["requests"] == n * per
+
+
+def test_tms_health_contract_example_has_the_built_key_set():
+    from pathlib import Path
+
+    doc = (Path(__file__).resolve().parents[2] / "docs" / "CONTRACTS.md").read_text(encoding="utf-8")
+    section = doc.split("### C6.9 TMS health", 1)[1].split("### C6.10", 1)[0]
+    example, empty = (json.loads(m) for m in re.findall(r"```json\n(.*?)```", section, re.S))
+    assert set(example) == set(empty) == {"tenants", "since", "generated_at"}
+    for t in example["tenants"]:
+        assert set(t) == HEALTH_KEYS and set(t["limiter"]) == {"capacity", "free", "paused_until", "write_waiters"}
+
+
+# ------------------------------------------------------------------ C6.3.1 rupees at risk (B-13)
+
+def test_inbox_risk_matches_the_documented_examples_and_sorts_by_it(api):
+    ten = tenant()
+    expected = {}
+    for cod, outcome, risk in [(2499, None, 2674), (1499, "handoff", 1674), (899, "no_reply", 1074), (0, None, 175),
+                               *[(1499, o, 0) for o in ("reattempt", "address_update", "prepaid", "rto", "opt_out", "closed")]]:
+        expected[seed(ten=ten, cod=cod, outcome=outcome)[0]] = risk
+    for order, sign in (("desc", -1), ("asc", 1)):
+        items = inbox(api, tenant=ten, sort="cod_and_rto_cost_at_risk_inr", order=order).json()["items"]
+        got = [(i["id"], i["cod_and_rto_cost_at_risk_inr"]) for i in items]
+        assert dict(got) == expected
+        assert got == sorted(expected.items(), key=lambda kv: (sign * kv[1], kv[0]))  # ties by id ascending
+
+
+@pytest.mark.parametrize("order", ["asc", "desc"])
+def test_inbox_risk_paging_is_stable_with_ties(api, order):
+    ten = tenant()
+    seeded = {seed(ten=ten, cod=cod)[0] for cod in (500, 500, 500, 500, 500, 900, 900)}
+    params = dict(tenant=ten, sort="cod_and_rto_cost_at_risk_inr", order=order)
+    whole = [i["id"] for i in inbox(api, **params).json()["items"]]
+    paged, page = [], 1
+    while page:
+        body = inbox(api, **params, per_page=2, page=page).json()
+        paged += [i["id"] for i in body["items"]]
+        page = body["next_page"]
+    assert paged == whole and len(paged) == 7 and set(paged) == seeded
 
 
 # ------------------------------------------------------------------ inbox (C6.3)

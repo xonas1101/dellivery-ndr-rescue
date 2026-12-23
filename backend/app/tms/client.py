@@ -26,6 +26,8 @@
 - Shared 429 pause (R-04 N2a): a 429 pauses the key's limiter until its Retry-After (capped at
   RATE_LIMIT_PAUSE_MAX_S), so every thread using the key stops sending, not only the one that got it.
 - Pincode serviceability answers are cached per client (per key) for PINCODE_CACHE_TTL_S.
+- Health counters (B-13, CONTRACTS C6.9): `TmsClient.stats`, read through `health_snapshot()`.
+  Numbers, a time and an HTTP status only; nothing in the client reads them back.
 """
 from __future__ import annotations
 
@@ -35,8 +37,9 @@ import random
 import threading
 import time
 import uuid
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterator
 
 import httpx
@@ -52,6 +55,8 @@ for _name in ("httpx", "httpcore"):
 RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
 # Longest pause a single 429 imposes on the key's shared limiter (R-04 N2a).
 RATE_LIMIT_PAUSE_MAX_S = 60.0
+STATS_SINCE = datetime.now(timezone.utc)  # counters start with the process (C6.9 `since`)
+RETIRED_STATS_MAX = 20  # rejected keys whose counters stay listed
 
 
 class TmsError(Exception):
@@ -206,6 +211,17 @@ class RateLimiter:
                 self.calls.popleft()
             return self.max_calls - len(self.calls)
 
+    def snapshot(self) -> dict[str, Any]:
+        """C6.9 `limiter`, read-only: takes no slot and changes nothing."""
+        with self.lock:
+            now = self.clock()
+            used = sum(1 for t in self.calls if now - t < self.per_s)
+            pause = self.paused_until - now
+            waiters = self.write_waiters
+        return {"capacity": self.max_calls, "free": max(0, self.max_calls - used),
+                "paused_until": datetime.now(timezone.utc) + timedelta(seconds=pause) if pause > 0 else None,
+                "write_waiters": waiters}
+
 
 _LIMITERS: dict[str, RateLimiter] = {}
 _LIMITERS_LOCK = threading.Lock()
@@ -246,10 +262,27 @@ class TmsClient:
         self.sleep = sleep
         self.base_backoff_s = base_backoff_s
         self.max_backoff_s = max_backoff_s
-        self.stats = {"requests": 0, "retries": 0, "rate_limited": 0, "replays": 0, "budget_skips": 0, "pincode_cache_hits": 0}
+        self.stats: dict[str, Any] = {
+            "requests": 0, "retries": 0, "rate_limited": 0, "server_errors": 0, "network_errors": 0, "replays": 0,
+            "budget_skips": 0, "pincode_cache_hits": 0, "last_error_at": None, "last_error_status": None}
+        self._stats_lock = threading.Lock()  # a leaf lock: nothing else is taken or waited for under it
         self.clock = clock
         self._pincodes: dict[str, tuple[float, dict]] = {}  # pincode -> (expires at, parsed answer)
         self._pincodes_lock = threading.Lock()
+
+    # ------------------------------------------------------------ stats (C6.9)
+
+    def _count(self, name: str) -> None:
+        with self._stats_lock:
+            self.stats[name] += 1
+
+    def _note_error(self, status: int | None, counter: str | None = None) -> None:
+        """A failed HTTP request: `status` None means no answer (network error)."""
+        with self._stats_lock:
+            if counter:
+                self.stats[counter] += 1
+            self.stats["last_error_at"] = datetime.now(timezone.utc)
+            self.stats["last_error_status"] = status
 
     # ------------------------------------------------------------ core
 
@@ -313,7 +346,7 @@ class TmsClient:
             # Never sleep past the time left: a wait that would reach it ends the call now.
             if seconds >= deadline.remaining() - reserve_s:
                 raise out_of_time()
-            self.stats["retries"] += 1
+            self._count("retries")
             self.sleep(seconds)
 
         for attempt in range(retries + 1):
@@ -322,7 +355,7 @@ class TmsClient:
                 raise out_of_time()
             if not wait:
                 if not self.limiter.try_acquire(headroom):
-                    self.stats["budget_skips"] += 1
+                    self._count("budget_skips")
                     log.info("tms %s %s skipped: rate budget kept for agent traffic", method, route)
                     raise TmsError("rate budget kept for agent traffic", retryable=True, attempts=attempts,
                                    uncertain=uncertain, budget_skipped=True)
@@ -337,7 +370,7 @@ class TmsClient:
             if r <= 0:
                 raise out_of_time()
             timeout = httpx.Timeout(connect=min(2.0, r), read=r, write=r, pool=r)
-            self.stats["requests"] += 1
+            self._count("requests")
             attempts += 1
             try:
                 # build_request + send: the per-attempt timeout travels on the request itself.
@@ -345,9 +378,14 @@ class TmsClient:
                 resp = self.http.send(req)
             except httpx.RequestError as e:  # timeouts, transport, decoding, redirects: outcome unknown
                 last_err = TmsError(f"network error: {type(e).__name__}", retryable=True, attempts=attempts, uncertain=True)
+                self._note_error(None, "network_errors")
                 log.warning("tms %s %s network error %s attempt=%d", method, route, type(e).__name__, attempt)
                 uncertain = True
             else:
+                if resp.status_code >= 500:
+                    self._note_error(resp.status_code, "server_errors")
+                elif resp.status_code in (401, 403, 408, 429) or 300 <= resp.status_code < 400:
+                    self._note_error(resp.status_code)  # other 4xx are real answers, not health problems
                 if resp.status_code in (401, 403):
                     _evict(self)  # a key the TMS rejects is not kept in the client cache (C2.2)
                 if 300 <= resp.status_code < 400:
@@ -357,7 +395,7 @@ class TmsClient:
                 if resp.status_code < 300:
                     out = TmsResponse(resp.status_code, _safe_json(resp) if resp.content else {}, dict(resp.headers), attempts, uncertain)
                     if out.replayed:
-                        self.stats["replays"] += 1
+                        self._count("replays")
                     return out
                 body = _safe_json(resp)
                 code = adapter.parse_error(body)["code"]
@@ -367,7 +405,7 @@ class TmsClient:
                 if resp.status_code == 429:
                     # Rejected before processing: this attempt did not act, so it adds no uncertainty.
                     last_err.uncertain = uncertain
-                    self.stats["rate_limited"] += 1
+                    self._count("rate_limited")
                     retry_after = _retry_after(resp)
                     log.warning("tms %s %s 429 retry_after=%.1fs", method, route, retry_after)
                     # N2a: the whole key waits, not only this thread. The next attempt waits for
@@ -376,7 +414,7 @@ class TmsClient:
                     if attempt < retries:
                         if retry_after >= deadline.remaining() - reserve_s:
                             raise out_of_time()
-                        self.stats["retries"] += 1
+                        self._count("retries")
                     continue
                 uncertain = True
                 log.warning("tms %s %s -> %d attempt=%d", method, route, resp.status_code, attempt)
@@ -443,7 +481,7 @@ class TmsClient:
         with self._pincodes_lock:
             hit = self._pincodes.get(k)
             if hit and hit[0] > self.clock():
-                self.stats["pincode_cache_hits"] += 1
+                self._count("pincode_cache_hits")
                 return dict(hit[1])
         info = _parsed(adapter.parse_pincode, self.request("GET", adapter.pincode_path(pincode), deadline=deadline))
         if ttl > 0:
@@ -510,6 +548,8 @@ def _retry_after(resp: httpx.Response) -> float:
 
 _CLIENTS: dict[str, TmsClient] = {}
 _CLIENTS_LOCK = threading.Lock()
+# Counters of evicted clients (no key and no client object is kept): tenant -> (stats, lock, limiter).
+_RETIRED: OrderedDict[str, tuple[dict, threading.Lock, RateLimiter]] = OrderedDict()
 
 
 def _default_builder(api_key: str) -> TmsClient:
@@ -527,6 +567,9 @@ def get_client(api_key: str) -> TmsClient:
         c = _CLIENTS.get(fp)
         if c is None:
             c = _CLIENTS[fp] = _builder(api_key)
+            old = _RETIRED.pop(fp, None)
+            if old is not None:
+                c.stats, c._stats_lock = old[0], old[1]  # the tenant's counters go on (C6.9)
         return c
 
 
@@ -535,6 +578,23 @@ def _evict(client: TmsClient) -> None:
     with _CLIENTS_LOCK:
         if _CLIENTS.get(client.tenant) is client:
             del _CLIENTS[client.tenant]
+            _RETIRED[client.tenant] = (client.stats, client._stats_lock, client.limiter)
+            while len(_RETIRED) > RETIRED_STATS_MAX:
+                _RETIRED.popitem(last=False)
+
+
+def health_snapshot() -> dict[str, dict[str, Any]]:
+    """C6.9: tenant fingerprint -> counters and limiter state, for every cached client and the most
+    recently rejected keys. Read-only; never a key."""
+    with _CLIENTS_LOCK:
+        rows = {fp: (stats, lock, limiter) for fp, (stats, lock, limiter) in _RETIRED.items()}
+        rows.update({fp: (c.stats, c._stats_lock, c.limiter) for fp, c in _CLIENTS.items()})
+    out: dict[str, dict[str, Any]] = {}
+    for fp, (stats, lock, limiter) in rows.items():
+        with lock:
+            copy = dict(stats)
+        out[fp] = {**copy, "limiter": limiter.snapshot()}
+    return out
 
 
 def client_for_conversation(conversation: Any) -> TmsClient:
@@ -551,3 +611,4 @@ def set_client_builder(builder: Callable[[str], TmsClient] | None) -> None:
     with _CLIENTS_LOCK:
         _builder = builder or _default_builder
         _CLIENTS.clear()
+        _RETIRED.clear()

@@ -48,6 +48,7 @@ from app.locks import LockBusy, conversation_lock
 from app.models import Conversation, Message, OptOut, Shipment, TimelineEvent, WritebackOp, ensure_utc, utcnow
 from app.safety.guard import check_promise
 from app.timeline import add_event
+from app.tms.client import STATS_SINCE, health_snapshot, key_fingerprint
 from app.writeback.outbox import NOT_SENT, is_unsent
 
 log = logging.getLogger("app.console")
@@ -650,6 +651,28 @@ def _inbox(cfg: Settings, f: dict, awb: str | None, sort: str, order: str, page:
     return {"items": items, "page": page, "per_page": per_page, "total": total,
             "next_page": page + 1 if start + per_page < total else None, "counts": counts,
             "cursor": fmt_cursor(*cursor)}
+
+
+# ---------------------------------------------------------------- C6.9 TMS health (B-13)
+
+HEALTH_COUNTERS = ("requests", "retries", "rate_limited", "server_errors", "network_errors", "replays", "budget_skips",
+                   "pincode_cache_hits")
+
+
+@router.get("/tms-health")
+def tms_health(request: Request, user: str = Depends(console_user)):
+    """Process memory only: no TMS call, no DB. Fields are picked one by one, never a key."""
+    try:
+        our_key = _cfg(request).tms_api_key
+        ours = key_fingerprint(our_key) if our_key else None
+        tenants = [{"tenant": fp, "role": "ours" if fp == ours else "eval", **{k: h[k] for k in HEALTH_COUNTERS},
+                    "last_error_at": iso(h["last_error_at"]), "last_error_status": h["last_error_status"],
+                    "limiter": {**h["limiter"], "paused_until": iso(h["limiter"]["paused_until"])}}
+                   for fp, h in health_snapshot().items()]
+        tenants.sort(key=lambda t: (t["role"] != "ours", t["tenant"]))
+        return JSONResponse({"tenants": tenants, "since": iso(STATS_SINCE), "generated_at": iso(utcnow())})
+    except Exception as e:  # noqa: BLE001
+        return _internal("tms-health", e)
 
 
 # ---------------------------------------------------------------- C6.4 detail
