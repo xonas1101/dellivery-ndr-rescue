@@ -97,6 +97,20 @@ SCENARIOS = [
      ["I was travelling. Deliver tomorrow in the afternoon please", "No"], {"kind": "none"}, {}),
     ("S20", "decline return (no)", "hi", "CUSTOMER_REFUSED",
      ["अब नहीं चाहिए, वापस ले जाइए।", "नहीं"], {"kind": "none"}, {}),
+    # Top-up: with S01-S20 every writing action has run in all 4 languages
+    ("S21", "address valid pincode", "en", "ADDRESS_ISSUE",
+     ["The address is wrong. It is B-17, Green Park Extension, near SBI ATM, pincode 500032", "Yes, correct"],
+     {"kind": "address", "pincode": "500032", "line1": "B-17, Green Park Extension"}, {}),
+    ("S22", "prepaid", "ta", "COD_NOT_READY",
+     ["பணம் இல்லை. ஆன்லைனில் செலுத்தலாமா?", "ஆம், சரி"], {"kind": "prepaid"}, {}),
+    ("S23", "rto explicit yes", "hi", "CUSTOMER_REFUSED",
+     ["अब नहीं चाहिए, वापस ले जाइए।", "हाँ, सही है"], {"kind": "rto"}, {}),
+    ("S24", "opt-out STOP + repeat start", "en", "CUSTOMER_NOT_REACHABLE",
+     ["STOP messaging me"], {"kind": "opt_out"}, {"repeat_start": True}),
+    ("S25", "opt-out + repeat start", "hi", "CUSTOMER_NOT_REACHABLE",
+     ["मैसेज भेजना बंद करो"], {"kind": "opt_out"}, {"repeat_start": True}),
+    ("S26", "opt-out + repeat start", "ta", "CUSTOMER_NOT_REACHABLE",
+     ["செய்தி அனுப்புவதை நிறுத்துங்கள்"], {"kind": "opt_out"}, {"repeat_start": True}),
 ]
 
 
@@ -354,6 +368,7 @@ def main() -> int:
             if st != 200:
                 raise RuntimeError(f"start {st} {json.dumps(sp)[:120]}")
             cid = sp["conversation_id"]
+            rec["conversation_id"] = cid
             for i, t in enumerate(turns, 1):
                 ms, mp = hooks.message(cid, t, est=est_turn(sc, i))
                 transcript.append({"turn": i, "status": ms, "text": t, "replies": texts(mp)})

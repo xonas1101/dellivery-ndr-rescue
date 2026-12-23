@@ -200,13 +200,20 @@ def register_jobs(scheduler: BackgroundScheduler, cfg: Settings, started_at: dat
 class FrontendFiles(StaticFiles):
     """The static export (C3.11): `html=True` serves `x/index.html` for `/x/` (trailing-slash
     layout) and `404.html` for a miss. Paths under /api/ and /health are never answered from the
-    export, so an unknown API path stays a JSON 404."""
+    export, so an unknown API path stays a JSON 404.
+
+    Pages are revalidated on every load (`no-cache`, answered 304 by ETag): a page the browser
+    re-used after a redeploy would ask for chunks that no longer exist. Files under _next/static/
+    have a content hash in their name, so they are cached for good (`private`: they sit behind auth)."""
 
     async def get_response(self, path: str, scope):
         p = path.replace("\\", "/").lstrip("/")
         if p == "api" or p.startswith("api/") or p == "health":
             raise StarletteHTTPException(status_code=404)
-        return await super().get_response(path, scope)
+        response = await super().get_response(path, scope)
+        hashed = p.startswith("_next/static/") and response.status_code in (200, 304)
+        response.headers["cache-control"] = "private, max-age=31536000, immutable" if hashed else "no-cache"
+        return response
 
 
 def frontend_dir(cfg: Settings) -> Path | None:

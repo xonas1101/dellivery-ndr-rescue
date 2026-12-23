@@ -293,6 +293,49 @@ def test_chaos_never_affects_eval_tenants(monkeypatch, mock_tms):
     assert r2.status_code == 200
 
 
+def test_chaos_never_reaches_an_eval_conversation_resuming_a_demo_op(monkeypatch, mock_tms):
+    """R-07 F3: an eval conversation on a demo-created AWB re-uses the demo's failed op (same
+    Idempotency-Key). Chaos follows the conversation that executes the write, so it stays off."""
+    from app.agent import orchestrator
+    from app.tms.client import TmsError
+
+    *_, key, api = _setup(monkeypatch, mock_tms, orchestrator=orchestrator)
+    created = _create(api, reason="ADDRESS_ISSUE", language="en").json()
+    demo_cid, address = created["conversation_id"], "Flat 12, Shanti Apartments, MG Road, near City Mall, 400013"
+    play = f"/api/demo/conversations/{demo_cid}/messages"
+    assert api.post(play, json={"text": address}, headers=POST_H).status_code == 200
+
+    def down(self, *a, **k):
+        raise TmsError("server error", status=500, retryable=True, uncertain=True)
+
+    with monkeypatch.context() as m:  # the demo's write and its read-back both fail
+        m.setattr(TmsClient, "write", down)
+        m.setattr(TmsClient, "get_shipment", down)
+        assert api.post(play, json={"text": "yes"}, headers=POST_H).status_code == 200
+
+    chaos.set_lost_response_rate(1.0)
+    eval_cid = api.post("/api/eval/conversations", json={"awb": created["awb"], "tms_api_key": key}).json()["conversation_id"]
+    for text in (address, "yes"):
+        assert api.post(f"/api/eval/conversations/{eval_cid}/messages", json={"text": text}).status_code == 200
+    with session_scope() as s:
+        op = s.exec(select(WritebackOp).join(Shipment).where(Shipment.awb == created["awb"])).one()
+        assert op.conversation_id == demo_cid and op.status in ("succeeded", "verified")  # shared op, landed
+        details = [json.loads(e.detail_json) for e in
+                   s.exec(select(TimelineEvent).where(TimelineEvent.conversation_id == eval_cid)).all()]
+    assert not any("chaos_lost_response" in d for d in details)
+
+
+def test_default_budget_fits_a_full_address_conversation(monkeypatch, mock_tms):
+    """R-07 F2: create + 4 customer turns inside one minute, and within the 25/min cap of D1(c)."""
+    default = Settings.model_fields["demo_budget_per_min"].default
+    assert 2 + 4 * 4 <= default <= 25
+    *_, api = _setup(monkeypatch, mock_tms, demo_budget_per_min=default)
+    cid = _create(api).json()["conversation_id"]
+    for i in range(4):
+        r = api.post(f"/api/demo/conversations/{cid}/messages", json={"text": f"turn {i}"}, headers=POST_H)
+        assert r.status_code == 200, i
+
+
 def test_chaos_resend_under_same_key_is_a_replay_with_one_booking(monkeypatch, mock_tms):
     """When the interim read-back cannot see the write, the outbox re-sends under the same key and
     the TMS replays it: `succeeded`, `replayed`, one booking."""
@@ -506,6 +549,20 @@ def test_static_pages_served_with_credentials_trailing_slash_layout(export_dir):
     assert c.get("/_next/static/chunks/app.js", headers=AUTH).text == "console.log(1)"
     r = c.get("/missing-page/", headers=AUTH)
     assert r.status_code == 404 and "missing" in r.text
+
+
+def test_pages_are_revalidated_and_hashed_assets_are_cached(export_dir):
+    """A page cached without revalidation would outlive a redeploy and ask for chunks that are gone."""
+    c = _static_client(export_dir)
+    for path in ("/", "/console/", "/missing-page/"):
+        assert c.get(path, headers=AUTH).headers["cache-control"] == "no-cache", path
+    asset = c.get("/_next/static/chunks/app.js", headers=AUTH).headers["cache-control"]
+    assert asset == "private, max-age=31536000, immutable"
+    etag = c.get("/console/", headers=AUTH).headers["etag"]
+    r = c.get("/console/", headers={**AUTH, "If-None-Match": etag})
+    assert r.status_code == 304 and r.headers["cache-control"] == "no-cache"
+    r = c.get("/_next/static/chunks/gone.js", headers=AUTH)
+    assert r.status_code == 404 and r.headers["cache-control"] == "no-cache"
 
 
 def test_api_and_health_take_precedence_over_the_export(export_dir):

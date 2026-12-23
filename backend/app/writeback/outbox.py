@@ -426,9 +426,10 @@ def _dispatch(session: Session, client: TmsClient, shipment: Shipment, op: Write
               conversation_id: str | None, deadline: Deadline) -> WritebackResult:
     uncertain_before = op.attempts > 0  # an earlier execute() sent this key without a clean answer
     # C8.5 demo chaos: resolved once per execution, before the commit (no read transaction is held
-    # across the TMS call). Only demo conversations; never eval ones, whatever key they use.
+    # across the TMS call). Only demo conversations; never eval ones, whatever key they use. Both
+    # ids: an eval conversation can re-use an op a demo conversation created (R-07 F3).
     try:
-        chaos_on = chaos.applies(session, op.conversation_id)
+        chaos_on = chaos.applies(session, conversation_id) and chaos.applies(session, op.conversation_id)
     except Exception as e:  # noqa: BLE001  chaos must never break a real write
         log.warning("writeback chaos check failed op=%s %s", op.id, describe(e))
         chaos_on = False
