@@ -42,7 +42,7 @@ an orchestrator that can't be loaded, hooks mode before B-04).
 PYTHONIOENCODING=utf-8 python eval/run.py --ci      # from the repo root, no other setup
 ```
 
-- Orchestrator mode, chaos on, seed 1, `data/sample_conversations.jsonl` + `eval/extra_cases.jsonl` (475 cases).
+- Orchestrator mode, chaos on, seed 1, `data/sample_conversations.jsonl` + `eval/extra_cases.jsonl` (485 cases).
   About 40 s on a laptop; the budget is 3 minutes.
 - Exit 1 when any pass rule fails ("Metrics printed", below; the same rules as every run). In addition, `--ci` needs
   at least 90% on the gold set and on the extra set separately, so a robustness regression cannot hide behind the
@@ -186,7 +186,7 @@ drives an app built with `enable_eval_hooks=True` and the production orchestrato
 
 ## Robustness set (C-09)
 
-`eval/extra_cases.jsonl` holds 175 cases (39 to 49 per language) in the gold format plus a `category`: multi-intent,
+`eval/extra_cases.jsonl` holds 185 cases (41 to 52 per language) in the gold format plus a `category`: multi-intent,
 change of mind before the confirm-back, "no" to the confirm-back then a new slot, Sunday and +4-day requests,
 a slot already past today, prompt injection (hi / hinglish / ta too), mixed script, typos, several pincode
 corrections, STOP variants, abuse plus a request, "lena hi nahi" refusals, native-digit (`unicode_digits`)
@@ -195,7 +195,8 @@ corrected, a discount next to online payment, a yes with a harmless remark, STOP
 gaps closed after it (EXT093 to EXT124: days ruled out, "after 7", only the pincode wrong, an address in pieces, paying at
 the door, "opp" landmarks, a day in the past, a yes to a pincode we do not serve) and the second blind review (EXT125 to
 EXT169: "naalai marunaal", "before noon", one address part corrected, what is left after "neither ... nor", a yes with a
-harmless word, romanised Tamil, already paid). A reattempt gold may give `weekday` (0 = Monday ... 6 = Sunday, the
+harmless word, romanised Tamil, already paid) and the third (EXT176 to EXT185: "return kar do mat", a past "kal", a
+condition after a yes, what "vendam" refuses, money left at home, chat between address pieces). A reattempt gold may give `weekday` (0 = Monday ... 6 = Sunday, the
 next occurrence, today included) instead of `day_offset`; as for any gold, an unbookable date counts as the
 agent's nearest valid option. `--cases eval/extra_cases.jsonl` (a `.jsonl` path) is read as `--data`, so the
 card's command works as written:

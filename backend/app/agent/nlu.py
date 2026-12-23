@@ -117,11 +117,11 @@ import dataclasses
 import re
 import unicodedata
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Callable
 
 from app.agent.lang import detect_language
-from app.agent.slots import SLOTS, Mentions, SlotRequest, after_time_spans, before_time_spans, find_mentions, request_from
+from app.agent.slots import SLOTS, Mentions, SlotRequest, after_time_spans, before_time_spans, find_mentions, ist_today, request_from
 from app.agent.slots import check as check_slot
 
 STOP = "stop"
@@ -340,14 +340,37 @@ _REFUSE = _lexicon(
     "नहीं लेना", "नहीं लूँगा", "नहीं लूंगा",
     "re:(?<![\u0900-\u097F])(?:लेना|लेनी|चाहिए)\\s+(?:ही\\s+|भी\\s+)?(?:नहीं|नही)(?![\u0900-\u097F])",
     # ta
-    "வேண்டாம்", "திருப்பி அனுப்ப", "திருப்பி எடுத்து", "ரத்து", "கேன்சல்", "தேவையில்லை",
+    "திருப்பி அனுப்ப", "திருப்பி எடுத்து", "ரத்து", "கேன்சல்", "தேவையில்லை",
     "வாங்க மாட்டேன்",
-    # M7 / M4: "return kar do", "return pannidunga", "vendam" (not "phone panna vendam")
+    # M7 / M4: "return kar do", "return pannidunga". A bare "vendam" is read by _vendam_refusal.
     "re:(?<![a-z])return\\s+(?:kar|kr)\\s*(?:do|dijiye|dijiyega|dena|o|wa\\s*do|d)(?![a-z])", "re:(?<![a-z])return\\s+(?:karo|kariye|kijiye)(?![a-z])",
     "re:रिटर्न\\s*(?:कर\\s*(?:दो|दीजिए|दीजिये|देना|दें)|करो|करिए|कीजिए)",
     "re:(?<![a-z])return\\s+(?:pannu|panni)[a-z]*", "re:ரிட்டர்ன்\\s*(?:பண்ணு|பண்ணி|செய்யு|செய்து)[஀-௿]*",
-    "re:(?<![a-z])(?<!panna )(?<!pannave )(?<!call )(?<!phone )(?<!message )(?:vendam|vendaam|venam|venaam)(?![a-z])",
 )
+# R3 M3: "vendam" / "வேண்டாம்" refuses the parcel only alone ("enakku vendam") or right after the parcel
+# ("indha order vendam"). "Cash vendam", "bag vendam", "ippo vendam" refuse something else.
+_VENDAM = re.compile(r"(?<![a-z])(?:vendam|vendaam|venam|venaam)(?![a-z])|வேண்டாம்")
+_VENDAM_OBJECT = re.compile(r"(?:order|parcel|package|product|item|delivery|porul)(?:ae|e|um)?|i(?:dhu|du|thu|dha|tha)|(?:இது|இதை|ஆர்டர்|பார்சல்|பொருள்|டெலிவரி)|(?:ஆர்டரே|பார்சலே|பொருளே|ஆர்டரை|பார்சலை|பொருளை)")
+_VENDAM_FILLER = frozenset(map(lambda w: unicodedata.normalize("NFC", w), """
+enakku enaku enakkum engalukku naan naanga adhu athu adha indha intha andha antha illa illai aama aamaa ama seri sari ok okay no yes
+please pls sir madam anna akka bro ini inime inimel ellam ellaame onnum ayyo hello hi anuppa deliver seiya panna
+எனக்கு எங்களுக்கு நான் நாங்கள் நாங்க அது அதை இந்த அந்த இல்லை இல்ல ஆம் ஆமா ஆமாம் சரி ப்ளீஸ் சார் மேடம் அண்ணா அக்கா இனி இனிமேல்
+எல்லாம் எதுவும் ஒன்றும் ஒண்ணும் தயவு செய்து ஹலோ அனுப்ப செய்ய வணக்கம்
+""".split()))
+_VENDAM_LATER = re.compile(r"(?<![a-z])(?:ippo|ippa|ippothu|ippodhu|innaikku|innikku)(?![a-z])|இப்போ|இப்ப|இன்னைக்கு|இன்னிக்கு")
+
+
+def _vendam_refusal(text: str) -> bool:
+    for clause in re.split(r"[.,;!?।\n]+", text):
+        start = 0
+        for m in _VENDAM.finditer(clause):
+            before, start = clause[start:m.start()], m.end()
+            words = re.findall(r"[a-z0-9']+|[\u0900-\u097F]+|[\u0B80-\u0BFF]+", before)
+            while words and words[-1] in _VENDAM_FILLER:
+                words.pop()
+            if _VENDAM_OBJECT.fullmatch(words[-1]) if words else not _VENDAM_LATER.search(before):
+                return True
+    return False
 
 _WANT_DELIVERY = _lexicon(
     # en
@@ -417,6 +440,14 @@ _NEGATED_RETURN = _lexicon(
     "re:(?:ரத்து|கேன்சல்)\\s*(?:செய்ய|பண்ண)\\s*(?:வேண்டாம்|வேணாம்|கூடாது)", "re:திருப்பி\\s*அனுப்பாத[஀-௿]*",
     "re:(?<![a-z])(?:return\\s+panna|thiruppi\\s+anuppa)\\s*(?:vendam|vendaam|venam|venaam)(?![a-z])", "re:ரிட்டர்ன்\\s*(?:பண்ண|செய்ய)\\s*(?:வேண்டாம்|வேணாம்)",
     "re:(?<![a-z])return\\s+pann?ad(?:h)?[ei]+ng[a-z]*", "re:ரிட்டர்ன்\\s*(?:பண்ணாத|செய்யாத)[஀-௿]*",
+    # R3 B3: the negator comes last ("return karo mat", "रिटर्न कर दो मत"), and "return vendam". Not when it starts
+    # a new statement: "return kar do, nahi chahiye", "return kar do nahi to ...".
+    "re:(?<![a-z])(?:return|wapas|vapas|waapas|cancel|reject)\\s+(?:(?:kar|kr|bhej|le)\\s*(?:do|dijiye|dijiyega|dena|o|wa\\s*do|d|jao|jaiye)"
+    "|karo|kariye|kijiye|bhejo|bhejiye)\\s+(?:mat|mt|na|naa|nahi|nahin|nhi)(?![a-z])"
+    "(?!\\s+(?:chahiye|chaiye|chahie|lena|leni|lunga|lungi|to|toh|bhej[a-z]*|la[ao][a-z]*|aana|aao)(?![a-z]))",
+    "re:(?:रिटर्न|वापस|कैंसल|कैंसिल|रद्द)\\s*(?:(?:कर|भेज|ले)\\s*(?:दो|दीजिए|दीजिये|देना|दें|जाओ|जाइए)|करो|करिए|कीजिए|भेजो|भेजिए)\\s+(?:मत|ना|न|नहीं|नही)"
+    "(?![ऀ-ॣ०-ॿ])(?!\\s+(?:चाहिए|लेना|लेनी|लूँगा|लूंगा|तो|भेज|ला|आना)[ऀ-ॣ०-ॿ]*)",
+    "re:(?<![a-z])return\\s+(?:vendam|vendaam|venam|venaam)(?![a-z])", "re:ரிட்டர்ன்\\s*(?:வேண்டாம்|வேணாம்)",
     "re:வாங்கி\\s*க்?\\s*கொள்(?:கிறேன்|வேன்|றேன்)", "re:எனக்கு\\s*(?:இது\\s*)?வேண்டும்",
 )
 # A positive return request ("return it", "wapas bhej do", "திருப்பி அனுப்புங்கள்"): with a return
@@ -1276,6 +1307,11 @@ _CORRECTION_SIGN = re.compile(r"(?<![a-z])(?:building|name|naam|area|spelling|wr
                               r"|नाम|बिल्डिंग|लिखो|बदल|பெயர்|மாற்ற|எழுது")
 
 
+# "nahi return karo" is "no, return it" or "don't return it": a return cannot be undone, so it is asked again.
+_NAHI_RETURN = re.compile(r"\s*(?:(?:nahi|nahin|nhi)\s+(?:return|wapas|vapas)|(?:नहीं|नही)\s+(?:रिटर्न|वापस))\s*(?:kar|bhej|कर|भेज)\S*(?:\s+(?:do|dijiye|दो|दीजिए))?\W*$")
+_MY_NAME = re.compile(r"(?<![a-z])(?:my\s+name\s+is|mera\s+na+m)(?![a-z])|मेरा\s+नाम|என்\s+பெயர்")
+
+
 def replace_unit(line1: str, correction: tuple[str, str, str | None]) -> str | None:
     """`line1` with only the corrected unit number replaced ("Flat 3, Rose Apts" -> "Flat 8, Rose
     Apts"), or None when it is not clear which number is meant (the full line is asked for again)."""
@@ -1397,6 +1433,11 @@ def _pincode_only(text: str) -> bool:
 _CORRECTS = re.compile(
     r"(?<![a-z])(?:no|not|nope|sorry|actually|wrong|incorrect|galat|nahi|nahin|instead|(?:new|correct|full|right)\s+address"
     r"|(?:my|mera|naya)\s+(?:address|pata))(?![a-z])(?!\.?\s*\d)|नहीं|गलत|ग़लत|मेरा\s+पता|இல்லை|தவறு|என்\s+முகவரி")
+
+
+_DONT_KNOW = re.compile(r"(?<![a-z])(?:(?:yaad|pata|malum|maloom)\s+(?:nahi|nahin|nhi)|(?:nahi|nahin|nhi)\s+(?:yaad|pata|malum|maloom))(?![a-z])"
+                        r"|(?:याद|पता|मालूम)\s+(?:नहीं|नही)|(?:नहीं|नही)\s+(?:याद|पता|मालूम)")
+_DURATION = re.compile(r"\d+\s*(?:minutes?|mins?|hours?|hrs?|seconds?|sec|ghant[ae]|din|days?|मिनट|घंटे|நிமிஷம்|நிமிடம்)")
 
 
 def _drop_abuse(part: str) -> str:
@@ -1708,6 +1749,7 @@ class Understanding:
     line_piece: str | None = None
     # The line read leniently has no number, no unit word and does not read as a place ("jaldi karo bhai").
     line_not_place: bool = False
+    line_unknown: bool = False  # ... though it could be a name ("kothrud", "Ramesh Kumar"): ask, never join
     # The turn corrects or restates ("no, ...", "my address is ..."): never joined to an earlier piece.
     corrects: bool = False
     # Card or UPI at the door: still payment on delivery (the LLM fallback is not asked about it).
@@ -1749,6 +1791,7 @@ _UM_END = re.compile(r"(?:ும்|k?kum)$")
 _NO_THEN_ASK = frozenset("make i want come send deliver change do it's its give keep let book prefer better rather bring".split())
 _NEG_REASSURE = re.compile(r"(?<![a-z])no\s+(?:problem|issue|worries|worry|tension)(?![a-z])"
                            r"|(?<![a-z])(?:koi\s+)?(?:baat|problem|dikkat|tension)\s+(?:nahi|nahin|nhi)(?![a-z])"
+                           r"|(?<![a-z])(?:mat|na|nahi)\s+bhu+l[a-z]*|(?<![a-z'])(?:don'?t|do\s+not|dont|never)\s+forget(?![a-z])|(?:मत|ना)\s+भूल[ऀ-ॣ०-ॿ]*"
                            r"|कोई\s+बात\s+नहीं|பரவாயில்லை")
 _SCOPE_BARRIER = re.compile(r"[,.;!?।\n]|(?<![a-z])(?:but|however|lekin|magar|instead)(?![a-z])"
                             r"|लेकिन|मगर|ஆனால்")
@@ -1760,7 +1803,17 @@ _ABSENT_EN = re.compile(r"(?<![a-z'])(?:(?:i'?m|i\s+am|we'?re|we\s+are|i'?ll\s+b
 _ABSENT_IN = re.compile(r"(?<![a-z])(?:bahar|busy)\s+(?:hoon|hun|hu|rahunga|rahungi|tha|thi)(?![a-z])"
                         r"|(?<![a-z])ghar\s+(?:pe|par|mein|me)\s+(?:koi\s+)?(?:nahi|nahin|nhi|nai)(?![a-z])"
                         r"|बाहर\s+(?:हूँ|हूं|रहूँगा|रहूंगा|था|थी)|व्यस्त|घर\s+(?:पर|पे|में)\s+(?:कोई\s+)?(?:नहीं|नही)"
+                        r"|(?:ஊரில்|ஊர்ல|ஊருல)\s*(?:இல்ல|இருக்க\s*மாட்ட)[஀-௿]*|(?<![a-z])o+rla\s+(?:illa|illai)(?![a-z])"
                         r"|வீட்டில்\s*(?:இல்ல|இருக்க\s*மாட்ட)[஀-௿]*|வெளியூர[஀-௿]*|பிஸி")
+# "Friday tak bahar hoon": away up to and including that day.
+_UP_TO = re.compile(r"\s*(?:(?:tak|varai|varaikkum|varaikum)(?![a-z])|तक(?![ऀ-ॣ०-ॿ])|வரை(?:க்கும்|யிலும்|யில்)?)")
+# R3 M5: a day or time that only says where the customer is, dropped when the turn asks for another one:
+# "I will be back tomorrow night. Friday morning works", "kal subah office mein rahunga, shaam ko bhejo",
+# "25th is Christmas so come on 24th". Matched before a phrase, after one, and right after one.
+_BACK_ON = re.compile(r"(?<![a-z])(?:(?:will|'ll)\s+(?:only\s+)?(?:be\s+(?:back|home|returning)|return)|(?:am|'m)\s+(?:back|returning))\s+(?:home\s+)?(?:only\s+)?(?:by\s+|on\s+)?$")
+_AT_OFFICE = re.compile(r"\s*(?:ko\s+|को\s+)?(?:(?:main|mai|hum|मैं|हम)\s+)?(?:office\s+(?:mein|me|main|pe|par)\s+(?:rahunga|rahungi|rahenge|hoon|hun|hu|hunga|hungi)(?![a-z])"
+                        r"|(?:ऑफिस|ऑफ़िस|दफ्तर|दफ़्तर)\s+(?:में|पर)\s+(?:रहूँगा|रहूंगा|रहूँगी|रहूंगी|रहेंगे|हूँ|हूं))")
+_HOLIDAY_IS = re.compile(r"\s*(?:is|it'?s)\s+(?:a\s+)?(?:christmas|xmas|holiday)(?![a-z])")
 # Backward, a negator reaches the date only directly or across these words (a copula, pronoun or
 # delivery verb): "tomorrow is not possible", "kal mat bhejna", "நாளை அனுப்ப வேண்டாம்". In "kal shaam
 # aana phone mat karna" the negator has its own object and negates the call, not the date.
@@ -1939,6 +1992,16 @@ def _other_negations(text: str, phrases: list[_Phrase]) -> list[tuple[int, int, 
     return out
 
 
+def _asides(text: str, phrases: list[_Phrase]) -> list[_Phrase]:
+    """The phrases that only tell where the customer is or what day it is (_BACK_ON, _AT_OFFICE, _HOLIDAY_IS)."""
+    out = []
+    for p in phrases:
+        holiday = _HOLIDAY_IS.match(text, p.end)
+        if holiday or (_BACK_ON.search(text[:p.start]) and p.dates) or (_AT_OFFICE.match(text, p.end) and p.slots):
+            out += [q for q in phrases if q is p or (holiday and p.end <= q.start < holiday.end())]
+    return out
+
+
 def _slot_request(lowered: str, now: datetime) -> tuple[SlotRequest, str]:
     """(request, undated text) of `_scoped_request`."""
     return _scoped_request(lowered, now)[:2]
@@ -1975,6 +2038,8 @@ def _scoped_request(lowered: str, now: datetime) -> tuple[SlotRequest, str, tupl
     befores = before_time_spans(text)
     negators = [n for n in negators if not any(a <= n[0].start() < b for a, b, _, _ in befores)]  # "not before noon"
     for m, fwd, back in negators:
+        if m.re is _EN_NEG and re.match(r"\s+(?:(?:come|deliver|send|bring|it)\s+)*before(?![a-z])", text[m.end():]):
+            continue  # "not before Friday evening": the days before it are out (`not_days`), the evening is not
         forward = next((p for p in phrases if p.start >= m.end()), None)
         backward = next((p for p in reversed(phrases) if p.end <= m.start()), None)
         target = None
@@ -1986,8 +2051,13 @@ def _scoped_request(lowered: str, now: datetime) -> tuple[SlotRequest, str, tupl
             if (m.group() == "no" and set(_phrase_kinds(text[:m.start()])) <= {"filler", "yes"}
                     and _NO_THEN_ASK.intersection(_WORD.findall(text[m.end():forward.start]))):
                 continue  # "hmm no make it Saturday"
-        elif back and backward is not None and _reach(text, backward.end, m.start(), False):
-            target = backward
+        elif back and backward is not None:
+            up_to = _UP_TO.match(text, backward.end) if m.re is _ABSENT_IN else None
+            if _reach(text, up_to.end() if up_to else backward.end, m.start(), False):
+                target = backward
+                if up_to:
+                    today = ist_today(now)
+                    excluded += [(today + timedelta(days=i), None) for _, d in target.dates for i in range(max(0, (d - today).days))]
         if target is not None:
             target.negated = True
             blank.append((min(target.start, m.start()), max(target.end, m.end())))
@@ -2012,12 +2082,19 @@ def _scoped_request(lowered: str, now: datetime) -> tuple[SlotRequest, str, tupl
     if _NOT_EXCLUDING.search(text):
         excluded = []
     kept = [p for p in phrases if not p.negated and not p.past]
+    aside = [p for p in _asides(text, kept)]
+    asked = [p for p in kept if p not in aside]
+    if aside and any(p.dates for p in asked):
+        kept = asked
+    elif aside and any(p.slots for p in asked) and all(p.slots for p in aside):
+        kept = [_Phrase(p.start, p.end, p.dates, []) for p in aside] + asked  # "kal subah office mein, shaam ko"
     dates = [v for p in kept for _, v in p.dates]
     slots = [v for p in kept for _, v in p.slots]
     if not dates and slots:  # "kal subah nahi, shaam ko" -> kal shaam
         inherited = {v for p in phrases if p.negated and not p.past and p.slots for _, v in p.dates}
         if len(inherited) == 1:
             dates = list(inherited)
+    excluded = [(d, x) for d, x in excluded if x is not None or d not in dates]  # a day asked for is not ruled out
     excluded += [(d, None) for d in found.not_days if d not in dates]
     for _, _, _, ruled_out in befores:  # "Friday before evening": not the evening
         excluded += [(dates[-1] if len(set(dates)) == 1 else None, x) for x in ruled_out if x not in slots]
@@ -2033,7 +2110,8 @@ _CASH_NEG = re.compile(
     r"|the\s+)?(?:cash|money|change)(?![a-z])"
     r"|(?<![a-z])(?:cash|paise|paisa|money|change)\s+(?:abhi\s+)?(?:nahi|nahin|nhi|nai)(?![a-z])"
     r"|(?:कैश|नकद|नकदी|पैसे|पैसा)\s*(?:अभी\s*)?(?:नहीं|नही)"
-    r"|(?:பணம்|காசு|கேஷ்)\s*(?:இப்போ\s*)?இல்லை")
+    r"|(?:பணம்|காசு|கேஷ்)\s*(?:இப்போ\s*)?இல்லை"
+    r"|(?<![a-z])cash\s+(?:vendam|vendaam|venam|venaam)(?![a-z])|கேஷ்\s*(?:வேண்டாம்|வேணாம்)")
 
 
 # Paying when the parcel is handed over ("by card at the door", "delivery ke time UPI", "வாசலில் கார்டு") is
@@ -2126,8 +2204,36 @@ _NOT_PAID_YET = re.compile(
     r"|(?:delivery|shipping|courier)\s+(?:charges?|fees?))(?![a-z])|अगर|जब|पिछली|पिछले|டெலிவரி\s*(?:சார்ஜ்|கட்டண)|போன\s*(?:தடவை|முறை)")
 
 
+# R3 M4: "payment is done on delivery right?" asks, "I will get payment done" has yet to happen, and money
+# left with someone at home is cash for the courier.
+_PAID_ASKS = re.compile(r"\?\s*$|(?<![a-z])(?:right|correct|possible|kya)\s*$|क्या\s*$|^\s*(?:kya|is|was|has|can|does|did\s+(?:the|my|you|i|we))(?![a-z])|^\s*क्या(?![ऀ-ॣ०-ॿ])")
+_PAID_SELF = re.compile(r"(?<![a-z'])(?:(?:i|we)(?:\s+have|'ve)?(?:\s+already)?\s+(?:paid|did|done|made|sent|gave)|maine|humne)(?![a-z])|मैंने|हमने|ட்டேன்")
+_PAID_LATER = re.compile(r"(?<![a-z])(?:will|shall|going\s+to|want\s+to|can|could|should|let\s+me|have\s+to|need\s+to|to\s+be|get|getting)\s+"
+                         r"(?:(?:get|have|make|be|the|my|this|online)\s+)*$|'ll\s+(?:(?:get|have|make|be|the|my|this|online)\s+)*$")
+# "Bhai", "bhaiya", "anna", "uncle" also address the courier: family only with "mere" / "apne" / "en".
+_KIN = (r"(?:son|daughter|wife|husband|brother|sister|mother|father|mom|mum|dad|parents?|neighbou?r|guard|watchman|security|maid|friend|aunty"
+        r"|beta|bete|beti|behen|behan|biwi|patni|pati|mummy|papa|maa|padosi|dost|amma|appa|akka|thambi|thangachi|paiyan|payyan|ponnu|magan|manaivi)")
+_LEFT_WITH = re.compile(
+    rf"(?<![a-z])(?:to|with)\s+(?:my\s+|our\s+|the\s+|a\s+)?(?!delivery){_KIN}(?![a-z])"
+    rf"|(?<![a-z])(?<!delivery )(?<!courier )(?:{_KIN}|(?:mere|apne|en|enga)\s+(?:bhai|bhaiya|anna|uncle))\s+(?:ko|ke\s+(?:paas|pass|haath)|kitta|kitte|kitta?ye|ta)(?![a-z])"
+    r"|(?<!डिलीवरी )(?<![ऀ-ॿ])(?:बेटे|बेटी|पत्नी|पति|(?:मेरे|अपने)\s+(?:भाई|भैया)|बहन|मम्मी|पापा|माँ|मां|माता|पिता|पिताजी|गार्ड|पड़ोसी|दोस्त|बच्चे|बीवी)\s+(?:को|के\s+(?:पास|हाथ))"
+    r"|(?:அம்மா|அப்பா|மகன்|பையன்|பொண்ணு|மனைவி|அண்ணன்|அக்கா|தம்பி|தங்கச்சி|கணவர்|பக்கத்து\s*வீட்டு)[஀-௿]*\s*(?:கிட்ட|இடம்)|(?:அம்மாவிடம்|அப்பாவிடம்|மகனிடம்|பையனிடம்|மனைவியிடம்)"
+    r"|(?<![a-z])(?:he|she|they)\s+will\s+(?:pay|give)(?![a-z])")
+
+
 def _paid_already(lowered: str) -> bool:
-    return any(_ALREADY_PAID.search(c) and not _NOT_PAID_YET.search(c) for c in re.split(r"[.?!।;\n]+", lowered))
+    for sentence in re.findall(r"[^.?!।;\n]+[.?!।;\n]*", lowered):
+        m = _ALREADY_PAID.search(sentence)
+        if not m or _NOT_PAID_YET.search(sentence) or _LEFT_WITH.search(sentence) or _PAID_LATER.search(sentence[:m.start()]):
+            continue
+        if re.match(r"\s+(?:on|at|upon|during)\s+(?:the\s+)?(?:delivery|door|arrival|time)", sentence[m.end():]):
+            continue  # "payment is done on delivery"
+        # The part the payment is in: "payment done, why ask for cash?" states it, "payment done?" asks.
+        a, b = sentence.rfind(",", 0, m.start()) + 1, sentence.find(",", m.end())
+        if _PAID_ASKS.search(sentence[a:b if b >= 0 else len(sentence)].strip()) and not _PAID_SELF.search(sentence):
+            continue
+        return True
+    return False
 
 
 # M3: "not online, cash only": the payment mode the customer refuses, or insists on.
@@ -2187,6 +2293,12 @@ _HARMLESS_REMARK = re.compile(
     r"(?:பண்ணுங்க|பண்ணுங்கள்|பண்ணவும்|செய்யுங்க|செய்யுங்கள்|செய்யவும்)(?![஀-௿])")
 
 
+# R3 M2: "mummy ghar pe hogi to de dena" is a condition on the visit, not a remark.
+_REMARK_IF = re.compile(r"\s*,?\s*(?:(?:to|toh|tho|tab|tabhi)(?![a-z])|(?:तो|तब|तभी)(?![ऀ-ॣ०-ॿ]))")
+_CONDITION = re.compile(r"(?<![a-z])(?:if|unless|agar|jab|provided|only\s+when)(?![a-z])|(?<![ऀ-ॿ])(?:अगर|यदि|जब)(?![ऀ-ॣ०-ॿ])"
+                        r"|(?<![a-z])iru+n?dh?a+l?(?![a-z])|இருந்தா|(?<![a-z])iru+pp?(?:en|om|aanga|anga|aaru|aan|aa)\s*n+a+(?![a-z])|இருப்(?:பேன்|போம்|பாங்க|பார்)\s*னா")
+
+
 def _expect_confirm(lowered: str, slot: SlotRequest | None, pending, now: datetime) -> bool:
     """expecting="confirm": a leading yes plus only fillers, delivery verbs, or the pending
     (date, slot) itself is a confirmation ("Yes, please deliver", "haan kal subah")."""
@@ -2197,6 +2309,8 @@ def _expect_confirm(lowered: str, slot: SlotRequest | None, pending, now: dateti
     for s, e, _ in found.dates + found.slots:
         rest = rest[:s] + " " * (e - s) + rest[e:]
     if pending is not None:
+        if _CONDITION.search(rest) or any(_REMARK_IF.match(rest, m.end()) for m in _HARMLESS_REMARK.finditer(rest)):
+            return False
         rest = _HARMLESS_REMARK.sub(" , ", rest)
     if _bare_confirmation(rest, allow_verbs=True) != "yes" or not _leading_yes(_phrase_kinds(rest)):
         return False
@@ -2247,7 +2361,7 @@ def understand(
     # R-04b F3: greetings are neutralised only in the copy used for intents and dates ("Good morning"
     # is not a slot). Addresses are parsed from the customer's own text: "Good Morning Lane" is a street.
     original = _neutral_greetings(raw)
-    lowered = original.lower()
+    lowered = original.lower().replace("।", ".")  # the danda lies inside the \u0900-\u097F word class
     no_phone = _PHONE.sub(" , ", raw)
     no_phone_lower = no_phone.lower()
 
@@ -2262,7 +2376,7 @@ def understand(
     # R-04b F1: "don't return it" / "I'll take it" keeps the parcel; "I ordered it", "ordered it for me
     # as a gift", "my son ordered it, he will collect it" say it was ordered. Neither is "not ordered".
     keep_parcel = bool(_NEGATED_RETURN.search(lowered))
-    return_ask = bool(_RETURN_ASK.search(lowered)) and not keep_parcel
+    return_ask = bool(_RETURN_ASK.search(lowered)) and not keep_parcel and not _NAHI_RETURN.match(lowered)
     self_ordered = bool(_SELF_ORDERED.search(lowered)) or (
         bool(_FAMILY_ORDERED.search(lowered)) and bool(_WILL_COLLECT.search(lowered)))
     if _NOT_ORDERED.search(lowered) and not keep_parcel and not self_ordered:
@@ -2306,7 +2420,8 @@ def understand(
     if _prepaid(wants_text, reason_code):
         found.append(PREPAID)
     already_paid = _paid_already(lowered)
-    refuse_words = bool(_REFUSE.search(_NO_DISCOUNT.sub(" ", _ONLINE_NO_RE.sub(" ", _CHARGE_REFUSAL.sub(" ", undated))))) and not keep_parcel
+    refusal_text = _NO_DISCOUNT.sub(" , ", _ONLINE_NO_RE.sub(" , ", _CHARGE_REFUSAL.sub(" , ", undated)))
+    refuse_words = bool(_REFUSE.search(refusal_text) or _vendam_refusal(refusal_text)) and not keep_parcel
     has_date_or_slot = slot is not None and (slot.date is not None or slot.slot is not None)
     if ADDRESS not in found:
         if has_date_or_slot and not (off_topic_marker and not strong_reschedule):
@@ -2373,15 +2488,19 @@ def understand(
         left = _CLOCK_NUM.sub(" ", no_phone_lower)
         correction = not swap and not landmark and bool(
             re.search(r"\d", left) or _ADDRESS_UNIT.search(left) or _PLACE_WORD.search(left) or _CORRECTS.search(left)
-            or _CORRECTION_SIGN.search(left))
+            or _CORRECTION_SIGN.search(left)) and not _MY_NAME.search(left)
         if swap or landmark or correction:
             found.append(ADDRESS)
             address = AddressInfo(landmark=landmark)
     pincode_only = line_piece = None
-    line_not_place = False
+    line_not_place = line_unknown = False
     if address is not None and address.line1 is not None and expecting == "address":
         given = address.line1.lower()
-        line_not_place = not (re.search(r"\d", given) or _ADDRESS_UNIT.search(given) or _place_piece(address.line1, True))
+        # R3 M7: a number, a place word or a landmark shows it is part of an address. Chat and names are not.
+        shown = _DURATION.sub(" ", given)
+        line_not_place = not (address.landmark or address.mentions_pincode or re.search(r"\d", shown) or _ADDRESS_UNIT.search(shown)
+                              or _PLACE_WORD.search(address.line1) or city_in_text(address.line1))
+        line_unknown = line_not_place and _place_piece(address.line1, True) is not None
     if address is not None and ADDRESS in found and address.line1 is None:
         pincode_only = address.landmark is None and _pincode_only(no_phone)
         if not pincode_only:
@@ -2421,7 +2540,8 @@ def understand(
         pincode_only=bool(pincode_only),
         line_piece=line_piece,
         line_not_place=line_not_place,
-        corrects=bool(_CORRECTS.search(no_phone_lower)),
+        line_unknown=line_unknown,
+        corrects=bool(_CORRECTS.search(_DONT_KNOW.sub(" ", no_phone_lower))),
         pays_at_door=at_door,
         soft_yes=found == [CONFIRM_YES] and _uses_soft_words(confirm_text),
         refuses_prepaid=_refuses_prepaid(lowered) and not injection,

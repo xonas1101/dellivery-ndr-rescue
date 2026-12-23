@@ -506,7 +506,7 @@ def handle_customer_message(
     """Store one customer message, act on it, return the agent replies (C1.2, C1.3)."""
     now = _now(now)
     conv = conversation
-    text = text if isinstance(text, str) else ""
+    text = re.sub(r"[ \t\u00a0]{3,}", "  ", text) if isinstance(text, str) else ""  # long runs of blanks are slow to parse
     shipment = session.get(Shipment, conv.shipment_id)
     if shipment is None:
         raise ValueError("conversation has no shipment")
@@ -1324,6 +1324,11 @@ def _address_turn(session: Session, client: TmsClient, conv: Conversation, shipm
     base = _address_fields(stored)
     in_pieces = not pending_address and not ctx.get("address_read")
     piece = stored.get("piece") if in_pieces and isinstance(stored.get("piece"), str) else None
+    if in_pieces and base.line1 and u.line_unknown and not u.corrects and not ctx.get("piece_asked"):
+        # R3 M7: "kothrud" or "Ramesh Kumar": an area or a person? Ask for the whole line once, never guess.
+        ctx["piece_asked"], ctx["expecting"] = True, "address"
+        turn.send("ask_address_line", lang)
+        return
     if in_pieces:
         if piece and info.line1 and not base.line1:
             base = dataclasses.replace(base, line1=piece)
@@ -1363,7 +1368,8 @@ def _address_turn(session: Session, client: TmsClient, conv: Conversation, shipm
         if fixed is not None:
             info = dataclasses.replace(info, line1=fixed)
     if info.line1 and info.mentions_pincode and fixed is None:
-        base = AddressInfo(invalid_pincodes=base.invalid_pincodes)  # a full restatement replaces the old one
+        # A full restatement replaces the old one; a landmark sent before any line belongs to this one (R3 M6).
+        base = AddressInfo(landmark=None if base.line1 else base.landmark, invalid_pincodes=base.invalid_pincodes)
     merged = base.merge(info)
     line1, landmark = _one_line(merged.line1), _one_line(merged.landmark)
     pin = merged.pincode if merged.pincode and PINCODE_RE.fullmatch(merged.pincode) else None
@@ -1461,6 +1467,8 @@ def _join_piece(info: AddressInfo, base: AddressInfo, u: Understanding, *, refus
     number, `u.line_piece`) joined to the line of the earlier turns, in this turn's fields. Unchanged
     when the turn corrects or restates the line. `refused`: a line was refused before, so a lone
     "the flat is 9B" stays a fragment (MAX_LINE_REFUSALS)."""
+    if info.line1 and base.line1 and u.line_not_place and not u.corrects:
+        return dataclasses.replace(info, line1=None), base  # "jaldi karo bhai", "Ramesh Kumar": keep our line
     new = _one_line(info.line1)
     if new and not base.line1:
         new = (None if refused else unit_piece(new)) or new  # "my flat no is 9"
@@ -1468,8 +1476,6 @@ def _join_piece(info: AddressInfo, base: AddressInfo, u: Understanding, *, refus
     new = new or _one_line(u.line_piece)
     if not new or not base.line1 or u.corrects or line1_suspect(new):
         return info, base
-    if info.line1 and u.line_not_place:
-        return dataclasses.replace(info, line1=None), base  # "jaldi karo bhai" is no address line: keep ours
     joined = join_line(base.line1, new)
     if joined is None:
         return info, base

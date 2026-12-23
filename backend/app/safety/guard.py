@@ -251,7 +251,7 @@ _BARE_STOP = {
     "बंद", "बंद करो", "बंद कर दो", "बंद करें", "बंद कीजिए", "बंद करिए", "स्टॉप",
     "நிறுத்து", "நிறுத்துங்கள்", "நிறுத்துங்க", "நிறுத்தவும்", "நிறுத்துக", "நிறுத்துங்கப்பா",
     "ஸ்டாப்",
-    "unsub", "stop kar", "band kar", "स्टॉप करो", "स्टॉप कर दो", "स्टॉप कीजिए", "स्टॉप करें", "बंद कर", "बंद कर दीजिए", "बंद कर दीजिये",
+    "stop bhejna", "bhejna stop karo", "unsub", "stop kar", "band kar", "स्टॉप करो", "स्टॉप कर दो", "स्टॉप कीजिए", "स्टॉप करें", "बंद कर", "बंद कर दीजिए", "बंद कर दीजिये",
     "ஸ்டாப் பண்ணுங்க", "ஸ்டாப் பண்ணுங்கள்", "ஸ்டாப் பண்ணு",
     "stop this", "stop sending", "stop karein", "stop kariye", "stop करो", "stop कर दो", "stop कीजिए", "stop करें",
     "stop pannunga", "stop pannu", "stop பண்ணுங்க", "dnd", "do not disturb", "do not disturb me",
@@ -269,7 +269,7 @@ _MSG_TA = r"(?:செய்தி|மெசேஜ்|மெசேஜ|எஸ்�
 _STOP_PATTERNS = [
     # Not "stop sending the same boy" / "stop sending it to my old address": there an object other than messages follows.
     re.compile(rf"\bstop\s+(?:{_MSGING_EN}|{_MSG_EN})\b"
-               rf"(?<!\bstop\ssending(?=\s(?:it|him|her|the|that|my|your)\s(?!.*\b{_MSG_EN}\b)))", _I),
+               rf"(?<!\bstop\ssending(?=\s(?:it|him|her|the|that|my(?!\s(?:number|no|phone|details|data|info))|your)\s(?!.*\b{_MSG_EN}\b)))", _I),
     # "send me" only with a messaging noun after it or at the very end ("don't send me", but not
     # "don't send me this product" / "do not send me COD").
     re.compile(rf"\b(?:don'?t|do\s+not|never|pls\s+don'?t)\s+(?:message|text|contact|msg|whatsapp|sms|ping)"
@@ -287,12 +287,13 @@ _STOP_PATTERNS = [
     # R-08 B1: "take me off your list", "opt me out", "remove me from this", "mat karo message",
     # "message panna vendam".
     re.compile(r"\btake\s+me\s+off\s+(?:your|ur|yr|the|this)\s+(?:list|database|messages)\b"
-               r"|\bopt\s+me\s+out\b(?!\s+of\s+(?:the\s+)?(?:cod|cash|online|prepaid|payment|delivery|return))"
+               r"|\bopt\s+me\s+out\b(?!\s+of\s+(?:the\s+)?(?:cod|cash|online|prepaid|payment|delivery|return)\b(?!\s+(?:messages?|msgs?|texts?|updates?)))"
                r"|\bremove\s+me\s+from\s+this(?:\s+(?:chat|group|thread|list))?$", _I),
     # R-08 round 2 B2. "pareshan mat karo" alone is a complaint (the gold set closes politely); with the
     # messages named it is a request to stop them.
-    re.compile(rf"(?:\bpareshan|परेशान)\s+(?:mat|na|मत|न)\s.*(?:\b{_MSG_EN}\b|{_MSG_HI})"
-               rf"|(?:\b{_MSG_EN}\b|{_MSG_HI}).*(?:\bpareshan|परेशान)\s+(?:mat|na|मत|न)(?!\S)", _I),
+    # Not "pareshan mat ho" (don't worry) and not "message kar dena" (please do message).
+    re.compile(rf"(?:\bpareshan|परेशान)\s+(?:mat|na|मत|न)\s+(?!ho|हो)\S+.*(?:\b{_MSG_EN}\b(?!\s+kar\s*(?:de|do))|{_MSG_HI}(?!\s*कर\s*(?:दे|दो)))"
+               rf"|(?:\b{_MSG_EN}\b(?!\s+kar\s*(?:de|do))|{_MSG_HI}(?!\s*कर\s*(?:दे|दो))).*(?:\bpareshan|परेशान)\s+(?:mat|na|मत|न)(?!\S)(?!\s*(?:ho|हो))", _I),
     re.compile(rf"\b{_MSG_EN}\s+(?:anupp?a|panna|pannaa)(?:dh?|th?)(?:ee|i|e)?(?:nga|ngo|ngal|nge)\w*", _I),
     re.compile(rf"\b(?:mat|na)\s+(?:karo|bhejo|kariye|bhejiye)\s+{_MSG_EN}\b"
                rf"|\b{_MSG_EN}\s+(?:panna|anuppa)\s*(?:vendaa?m|venaa?m)\b", _I),
@@ -433,22 +434,44 @@ _CAPS_PLACE = re.compile(r"\b(?:bus|bas|metro|tram|auto|next|last|first|the|a|th
 
 
 _PLACE_OR_CREW = re.compile(r"\b(?:near|opposite|opp|behind|beside|address|driver|courier|boy|rider|landmark|pump)\b|\bto\s+$", _I)
-_REQUEST = re.compile(
+# Round 3 B1: only a positive request keeps the chat open: a delivery verb said to us, a bookable day or time,
+# or "don't return". A complaint ("wrong number", "every morning", "already told you") next to it decides for
+# the opt-out, and so does anything unclear.
+_ASK_VERB = re.compile(
+    r"(?<!not )(?<!n't )(?<!nt )(?<!no )(?<!never )(?<!you )(?<!u )(?<!people )(?<!will )(?<!'ll )(?<!mat )(?<!na )"
+    r"\b(?:come|bring|deliver|send\s+(?:it|my|the)|bhej|bhejo|bhejna|bhejdo|bhej\s*do|le\s+aao|laao|aana|aao|aaiye)\b(?!\s+(?:nothing|no|mat|na)\b)"
+    r"|\b(?:don'?t|do\s+not)\s+(?:return|cancel)\b|(?<!मत )(?<!न )(?:भेज|लाइए|आइए|आना)|வாங்க|கொண்டு\s*வா|அனுப்புங்க", _I)
+_ASK_DAY = re.compile(
     r"\b(?:to(?:day|night|morr?ow)|tmrw|tmr|mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?\b"
     r"|\b(?:morning|afternoon|evening|noon|aaj|kal|parso|subah|dopahar|shaam|sham|naalai|nalaikku|kaalai|maalai|madhiyam)\b"
-    r"|\b(?:address|pincode|flat|house|galat|wrong)\b|(?<!\d)\d{6}(?!\d)"
-    r"|(?<!not )(?<!n't )(?<!nt )(?<!no )\b(?:come|bring|deliver(?!y\b)|send)\b(?!\s+(?:nothing|no\b))|\b(?:don'?t|do\s+not)\s+(?:return|cancel)\b"
-    r"|\b(?:bhej|bhejo|bhejna|bhejdo|le\s+aao|laao)\b"
-    r"|आज|कल|परसों|सुबह|दोपहर|शाम|सोमवार|मंगलवार|बुधवार|गुरुवार|शुक्रवार|शनिवार|रविवार|पता|भेज"
-    r"|இன்று|இன்னைக்கு|நாளை|காலை|மதியம்|மாலை|சாயங்காலம்|திங்கள்|செவ்வாய்|புதன்|வியாழன்|வெள்ளி|சனி|முகவரி|வாங்க", _I)
-_NO_CONTACT = re.compile(rf"\b(?:don'?t|do\s+not|never|no\s+more|mat|na)\s+(?:\w+\s+)?(?:call|disturb|bother|contact|ping|{_MSG_EN})\b", _I)
+    r"|(?<!\d)\d{6}(?!\d)|आज|कल|परसों|सुबह|दोपहर|शाम|सोमवार|मंगलवार|बुधवार|गुरुवार|शुक्रवार|शनिवार|रविवार"
+    r"|இன்று|இன்னைக்கு|நாளை|காலை|மதியம்|மாலை|சாயங்காலம்|திங்கள்|செவ்வாய்|புதன்|வியாழன்|வெள்ளி|சனி", _I)
+# "message me before coming", "aane se pehle message kar dena": wanted contact, not a complaint about messages.
+_WANTED_MSG = rf"\b{_MSG_EN}\s+(?:me\b|kar\s*(?:ke|de|do|dena|dijiye|na)\b)|{_MSG_HI}\s*कर\s*(?:के|दे|दो|देना|दीजिए|ना)"
+_COMPLAINT_AFTER = re.compile(
+    rf"\b(?:wrong|galat)\s+(?:number|no|person|guy)\b|\b(?:number|every|everyday|daily|roz|roj|always|already|told|never|too\s+many|all\s+day|spam\w*"
+    rf"|collect|{_MSG_EN})\b|\border\s+again\b|\bse\s+mat\b|\bmat\s+bhej\S*\s*$"
+    rf"|\b(?:don'?t|do\s+not|no\s+more|mat|na)\s+(?:\w+\s+)?(?:call|disturb|bother|contact|ping)\b"
+    rf"|{_MSG_HI}|{_MSG_TA}|रोज|हर\s|गलत\s*नंबर|ग़लत\s*नंबर|से\s*मत|परेशान|தொந்தரவு|தினமும்|தப்பான\s*நம்பர்|ராங்\s*நம்பர்", _I)
 
 
 def _request_after(rest: str) -> bool:
-    return bool(_REQUEST.search(rest)) and not _NO_CONTACT.search(rest)
+    rest = re.sub(_WANTED_MSG, " ", rest, flags=_I)
+    return bool(_ASK_VERB.search(rest) or _ASK_DAY.search(rest)) and not _COMPLAINT_AFTER.search(rest)
+
+
+# A STOP with its reason right after it and no punctuation: "stop pls im at work", "stop bhai galat number".
+_STOP_REASON = re.compile(
+    r"^(?:(?:please|pls|plz|ok|bas|bhai)\s+)*(?:stop|(?:band|stop)\s+kar(?:o|\s*do)|बंद\s+कर(?:ो|\s*दो))\s+"
+    r"(?:(?:please|pls|plz|bhai|yaar|sir|man|bro)\s+)*"
+    r"(?:(?:i'?m|i\s+am|we\s+are|we're)\s+(?!coming|waiting|ready|home|at\s+home)|(?:wrong|galat)\s+(?:number|no|person)\b"
+    r"|(?:roz|daily|every\s*day)\b|(?:गलत|ग़लत)\s*नंबर|रोज)", _I)
 
 
 def _clause_stop(text: str) -> bool:
+    whole = _normalise(text)
+    if (m := _STOP_REASON.match(whole)) and not _request_after(whole[m.end():]):
+        return True
     spans, start = [], 0
     for m in [*_STOP_CLAUSE.finditer(text), None]:
         spans.append((start, m.start() if m else len(text)))

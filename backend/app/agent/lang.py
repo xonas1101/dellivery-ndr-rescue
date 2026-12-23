@@ -59,7 +59,7 @@ _ENGLISH_WORDS = _ENGLISH_WORDS - _HINGLISH_WORDS
 _TAMIL_ROMAN_WORDS = frozenset("""
     aama aamam aamaa aamanga aamaanga seri vendam vendaam venam venaam naalai nalai naalaiku nalaiku naalaikku marunaal innaiku innaikku
     kaalai kaalaila maalai maalaila madhiyam mathiyam saayangalam sayangalam saayandhiram vaanga anuppunga anupunga kudunga
-    pannunga pannidunga pannitten panniten pannala pannave illa illai irukku irukka irundha irupen iruppen irukkum mattum naan naanga
+    pannunga pannidunga pannitten panniten pannala pannave illa illai irukku irukka irundha irupen iruppen irukkum mattum naanga
     enaku enakku veetla veettla yaarum yaarume mudiyathu mudiyadhu mudiyuma munnadi thaan romba nandri appadiye
 """.split())
 

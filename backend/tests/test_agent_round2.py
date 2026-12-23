@@ -135,10 +135,11 @@ def test_b3_only_the_days_that_suit_are_offered(fake, pin, text, first, last):
 
 @pytest.mark.parametrize("turns,line1", [
     (["house 14 lotus lane", "kothrud pune", "411038"], "house 14 lotus lane, kothrud pune"),
-    (["ghar no 14 lotus lane", "kothrud", "411038"], "ghar no 14 lotus lane, kothrud"),
-    (["मकान नंबर 14 लोटस लेन", "कोथरुड", "411038"], "मकान नंबर 14 लोटस लेन, कोथरुड"),
-    (["வீட்டு எண் 14 காந்தி தெரு", "வேளச்சேரி", "600042"], "வீட்டு எண் 14 காந்தி தெரு, வேளச்சேரி"),
-    (["14 lotus lane", "2nd floor", "kothrud", "411038"], "14 lotus lane, 2nd floor, kothrud"),
+    # Round 3 M7: an area alone reads like a person's name ("Ramesh"), so the line is asked for once more.
+    (["ghar no 14 lotus lane", "kothrud", "ghar no 14 lotus lane, kothrud", "411038"], "ghar no 14 lotus lane, kothrud"),
+    (["मकान नंबर 14 लोटस लेन", "कोथरुड", "मकान नंबर 14 लोटस लेन, कोथरुड", "411038"], "मकान नंबर 14 लोटस लेन, कोथरुड"),
+    (["வீட்டு எண் 14 காந்தி தெரு", "வேளச்சேரி", "வீட்டு எண் 14 காந்தி தெரு, வேளச்சேரி", "600042"], "வீட்டு எண் 14 காந்தி தெரு, வேளச்சேரி"),
+    (["14 lotus lane", "2nd floor", "kothrud pune", "411038"], "14 lotus lane, 2nd floor, kothrud pune"),
     (["411038", "house 14", "lotus lane"], None),
 ])
 def test_b5_no_piece_is_lost(fake, pin, turns, line1):
