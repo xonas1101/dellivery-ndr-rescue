@@ -248,28 +248,33 @@ Writes accept `Idempotency-Key`. 30 requests/min per key, with 429 + Retry-After
 
 ---
 
-## Since the handoff (updated Tue 22 Dec 2026, late evening)
+## Since the handoff (updated Wed 23 Dec 2026, morning)
 This section is newer than everything above it. Where they disagree, trust this section.
 
-### State (late Tue 22)
-- **Milestones:** M0, M1 "hooks live" and **P0 done** all met on Tue 22, about two days ahead of the original plan (`docs/PLAN.md` v2.5). Deadline **Sun 27 Dec 23:59 IST** (organisers' page); our freeze stays Sun 27 20:00.
-- **Repo:** `main` at `fbf40e5`, pushed, CI green (backend-tests, backend-tests-postgres, docker-image with the Node frontend stage, frontend). About 3980 backend tests and 239 frontend tests. Shared venv: `/c/Users/aarus/dellivery-ndr-rescue/.venv/Scripts/python`. No worktrees open.
-- **Live:** https://dellivery-ndr-rescue-r8vn.onrender.com running `fbf40e5`. `/health`: eval hooks on, `llm: gemini`, `console_auth: true`, `frontend: true`, `demo: false`, `tick: true`, poll/autostart/webhook off. The console at `/console/` works behind Basic auth and shows Live (user-checked). Render env: `DATABASE_URL`, `PHONE_HMAC_SECRET`, `ENABLE_EVAL_HOOKS`, `TMS_BASE_URL`, `OPS_CONTACT`, `GEMINI_API_KEY`, `LLM_PROVIDER=gemini`, `CONSOLE_USER`, `CONSOLE_PASSWORD`, `FORWARDED_ALLOW_IPS=*`, `AUTH_TRUSTED_PROXY_HOPS=3` (Render chains three X-Forwarded-For hops, measured with the `xff_shape` log line).
+### State (Wed 23, morning)
+- **Everything in the plan that needs no user action is built and merged**, about two days ahead. Milestones M0, M1 and "P0 done" were met on Tue 22. Deadline **Sun 27 Dec 23:59 IST**; our freeze is Sun 27 20:00.
+- **Done today:** F-03 and F-04 browser checks (local backend, temp SQLite, mock TMS); R-07 and all its fixes; B-07 live top-up S21 to S26, 6/6, 37 requests, message p95 0.36 s (**live run 1 of 4**); B-06b AC7 persistence (a stored conversation answers after a redeploy); B-13 health API; B-15 registration script (**not run live**); C-12 and B-12 eval gate in CI; C-11 per-brand prepaid switch; F-05 health panel; F-06 browser voice (code only); R-08 first pass and fixes; README rewritten.
+- **C-10 closed, not built:** a pincode re-check question drops gold from 300/300 to 263/300, because the gold scripts end after the yes. The read-back already names the city.
+- **Eval gate (R-08 M1):** the first version passed an agent that ignored every STOP. It now also fails on any wrong write, any missed opt-out or polite close, and any action or language under 90%. `eval.doubles.ignores_stop` and `rto_on_reattempt` prove it.
+- **Tests:** 4114 backend, 368 frontend, gold 300/300, adversarial 215/215, extra 64/64. The backend suite is faster as 3 parallel pytest processes over separate files (each gets its own temp database).
+- **Contract:** `docs/CONTRACTS.md` v2.6.3. Demo budget default is 20 a minute.
+
+### Still true from Tue 22
+- **Live:** https://dellivery-ndr-rescue-r8vn.onrender.com (`/health` shows the commit). On `/health`: eval hooks on, `llm: gemini`, `console_auth: true`, `frontend: true`, `demo: false`, `tick: true`, poll/autostart/webhook off. The console at `/console/` works behind Basic auth and shows Live (user-checked). Render env: `DATABASE_URL`, `PHONE_HMAC_SECRET`, `ENABLE_EVAL_HOOKS`, `TMS_BASE_URL`, `OPS_CONTACT`, `GEMINI_API_KEY`, `LLM_PROVIDER=gemini`, `CONSOLE_USER`, `CONSOLE_PASSWORD`, `FORWARDED_ALLOW_IPS=*`, `AUTH_TRUSTED_PROXY_HOPS=3` (Render chains three X-Forwarded-For hops, measured with the `xff_shape` log line).
 - **Gemini:** `gemini-2.5-flash-lite` answers 404 for new keys; we use `gemini-3.5-flash-lite` with `thinkingLevel: low`, 4.5 s timeout. Live check: 5/6 correct readings, 1 safe timeout, about Rs 0.02.
 - **Render auto-deploy caveat:** `cfbe8e9` deployed although its CI failed, so `checksPass` is not a reliable gate. Check CI before trusting a deploy.
 - **Local `backend/.env`:** `DATABASE_URL` points at production Neon. Tests and eval force temp SQLite; any local server or probe must export a temp SQLite `DATABASE_URL` first (PLAN §0 BROWSER_CHECK runbook). `LLM_MODEL` there is `gemini-3.5-flash-lite`.
-- **Built today, all reviewed:** B-04/C-05/C-06/B-05/B-16/I-01 (hooks, agent, harness, retry job, auto-start), C-07 reminders + `tick`, C-08 LLM extraction fallback, C-09 (native digits, spaced pincodes, regional injection phrases, `remind_now`), B-08 auth/CORS/headers/webhook secret/`/me`/commit in `/health`, B-10 console API + SSE, B-11 demo endpoints + `/remind` + static frontend + Node Docker stage, F-01..F-04 (console, takeover/composer/metrics, customer chat + demo panel, code only). Reviews R-04, R-06, R-00c (approve with fixes, applied), R-05 (approve with fixes, applied).
-- **Quality:** gold 300/300, adversarial 215/215, extra 64/64, unclear set with a hostile fake LLM 16/16, all in hooks mode with chaos; 0 double bookings; 0 must-reject pincodes written.
+- **Built by Tue 22, all reviewed:** B-04/C-05/C-06/B-05/B-16/I-01 (hooks, agent, harness, retry job, auto-start), C-07 reminders + `tick`, C-08 LLM extraction fallback, C-09 (native digits, spaced pincodes, regional injection phrases, `remind_now`), B-08 auth/CORS/headers/webhook secret/`/me`/commit in `/health`, B-10 console API + SSE, B-11 demo endpoints + `/remind` + static frontend + Node Docker stage, F-01..F-04 (console, takeover/composer/metrics, customer chat + demo panel, code only). Reviews R-04, R-06, R-00c (approve with fixes, applied), R-05 (approve with fixes, applied).
 
-### Next steps (from Wed 23; user starts the next wave)
-1. **F-04 browser check against a real backend** (main checkout, BROWSER_CHECK runbook): locally with temp SQLite + mock TMS, then live after the user sets U2.
-2. **Thu 24 PM (user):** `TMS_API_KEY` (sandbox key) and `ENABLE_DEMO=true` in Render, then the paced live demo check (create NDR, chaos 1.0 shows one booking, remind).
-3. **Fri 25 AM:** redeploy checks (cold start, persistence, B-06b AC6/AC7), the 6-NDR B-07 top-up (address en, prepaid ta, RTO hi, opt-out en/hi/ta) with `ENABLE_DEMO=false` during it, then R-07 (console + demo review) and F-R7 fixes.
-4. **Fri 25 12:00 (user):** Hindi review of `eval/template_review.md`, Tamil by back-translation; then C-14 fixes (audited in R-08).
-5. **Fri 25 PM:** F-06 browser voice (card v2.5: tap-to-send only, local voices only, framework-free tested modules). **Fri 25 evening:** voice check with the user on the Render URL (fallback Sat 10:00).
-6. **Sat 26:** README + runbook draft (AM), B-15 webhook (user sets `WEBHOOK_SECRET`; ask before `AUTOSTART_ENABLED`), R-08 at 13:00, final deploy by 22:00.
-7. **Sun 27:** walkthrough prep; `ENABLE_DEMO=false` from the 20:00 freeze through the evaluation (U8).
-8. Live writes: D1(b) approved (about 20 fresh NDRs, about 150 requests over about 10 min per run, up to 4 runs to Dec 27). Never seeded shipments, never `DLVSA3C87753`.
+### Next steps
+Waiting on the user, in order:
+1. **Thu 24:** set `TMS_API_KEY` (our sandbox key) and `ENABLE_DEMO=true` in Render, then the lead runs the paced live demo check (one NDR, chaos 1.0 shows one booking, remind). Demo off during any live smoke run.
+2. **Any quiet half hour:** pause the keep-warm monitor so the lead can time a cold start (B-06b AC6).
+3. **Fri 25, 12:00:** Hindi review of `eval/template_review.md`, Tamil by back-translation. Also new: `clarify_no_prepaid`, the "Not confirmed" chat labels, the mic labels and the spoken "hidden address" phrases (`frontend/src/lib/voice/clean.ts`). Then C-14 fixes.
+4. **Fri 25 evening:** voice check together in Chrome or Edge on the Render URL (F-06 AC5; fallback Sat 10:00). Check which on-device Hindi and Tamil voices the demo laptop has.
+5. **Before Sat 26:** set `WEBHOOK_SECRET` in Render and in `backend/.env` (same value), then the lead runs `register_webhook.py --live` (B-15). Ask before `AUTOSTART_ENABLED`; never set `POLL_ENABLED`.
+
+Lead: final R-08 on a pinned commit and final deploy (Sat 26), final live smoke and walkthrough prep (Sun 27). `ENABLE_DEMO=false` from the freeze through the evaluation. Live writes stay within D1(b): fresh NDRs only, never seeded shipments, never `DLVSA3C87753`.
 
 ### Team and working rules
 - Five project subagents (planner, backend, conversation agent, frontend, independent reviewer); the main session is the lead and the only committer. Worktrees for coding tasks that need neither `.env` nor a browser; never `cd` into a worktree from the lead shell on Windows (use `git -C` and subshells).
