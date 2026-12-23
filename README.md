@@ -2,73 +2,113 @@
 
 [![CI](https://github.com/xonas1101/dellivery-ndr-rescue/actions/workflows/ci.yml/badge.svg)](https://github.com/xonas1101/dellivery-ndr-rescue/actions/workflows/ci.yml)
 
-An AI agent that rescues failed cash-on-delivery shipments. It reaches the customer on a WhatsApp-style chat in English, Hindi, Hinglish or Tamil, fixes what can be fixed (a new slot, a corrected address, a switch to prepaid), and writes the outcome back to the TMS without ever double-booking a courier.
+An AI agent that rescues failed cash-on-delivery shipments. It reaches the customer on a WhatsApp-style chat in English, Hindi, Hinglish or Tamil, fixes what can be fixed (a new slot, a corrected address, a switch to prepaid), and writes the outcome back to the TMS without double-booking a courier. An ops console lets a person watch every conversation and take over at any point.
 
-> India AI Open, Round 2: Forward Deployed Engineer build. Work in progress.
+> India AI Open, Round 2: Forward Deployed Engineer build.
 
-## Architecture
+**Live service:** https://dellivery-ndr-rescue-r8vn.onrender.com ([health](https://dellivery-ndr-rescue-r8vn.onrender.com/health)). The console and the customer chat need a login.
+
+## Results
+| Check | Result | Reproduce |
+|---|---|---|
+| 300 gold conversations | 300/300 | `python eval/run.py --ci` |
+| 64 robustness conversations (native digits, injection attempts, spaced pincodes) | 64/64 | same command |
+| 215 generated variations of the gold cases | 215/215 | `python eval/run.py --chaos --data eval/adversarial.jsonl` |
+| Conversations that must not write | 0 wrong writes | part of each run |
+| Double bookings with injected 500s and lost responses | 0 | part of each run |
+| Live sandbox, 23 Dec: address, prepaid, return and opt-out flows | 6/6 end in the expected TMS state, p95 reply 0.36 s | `backend/scripts/live_smoke.py` (writes to the sandbox) |
+
+The first five run against the local mock TMS, and we developed the agent on these conversations, so read them as regression checks rather than a forecast for unseen customers. RTO reduction and re-attempt success can only be measured in a pilot; the metrics page says so instead of estimating them. Targets are in the [discovery note](docs/discovery.md).
+
+## How it works
 ```
 TMS NDR feed ──poll (source of truth)──┐
 TMS webhook ───fast path───────────────┴─▶ ingest (idempotent upsert) ─▶ agent orchestrator ─▶ customer chat
-                                                                               │
-                              write-back outbox ◀──────────────────────────────┘
-                              (Idempotency-Key, retry, read-back verify) ─▶ TMS
-                                                                               │
-                              per-shipment timeline ─▶ ops console (takeover, metrics)
+Eval hooks ──────────────────────────────────────────────────────────────▶      │
+                              write-back outbox ◀───────────────────────────────┘
+                              (Idempotency-Key, retry, read-back) ─▶ TMS
+                              per-shipment timeline ─▶ ops console (live updates, takeover, metrics)
 ```
+One FastAPI process serves the API, the scheduled jobs and the static Next.js console. Postgres (Neon) holds the state. Polling, webhook and auto-start are built but switched off on the live service.
 
-## Status
-| Area | State |
-|---|---|
-| Discovery note: users, process, scope, metrics, risks | ✅ [docs/discovery.md](docs/discovery.md) |
-| TMS client: retries, backoff, rate limit, pagination | ✅ [backend/app/tms/client.py](backend/app/tms/client.py) |
-| Idempotent write-back + read-back verification | ✅ [backend/app/writeback/outbox.py](backend/app/writeback/outbox.py) |
-| NDR ingest: poller + webhook, per-shipment timeline | ✅ [backend/app/ingest](backend/app/ingest) |
-| Conversation agent (4 languages), eval hooks | 🚧 next |
-| Safety: PII masking, promise guard, STOP | 🚧 |
-| Ops console + customer chat (Next.js) | 🚧 |
-| Eval harness on 300 gold conversations, ₹ per rescue | 🚧 |
+### Conversations
+- **Rules first, LLM for the leftovers.** Rules read language, slots, addresses, pincodes, refusals and STOP. Only a message they can't read goes to Gemini, with personal details masked, and it may only return structured fields. With the LLM off or down, the agent keeps working.
+- **Replies are reviewed templates**, never generated text, and a guard blocks any discount or refund promise, including in messages typed by the ops desk. If the desk claims a booking the TMS has not confirmed, it gets a warning.
+- **Nothing is written without a yes.** The agent reads back the exact date, address or action, and only a reply to that question counts.
+- **STOP is final.** One acknowledgement, the opt-out is written to the TMS, then silence.
+- **It hands over when it should:** after repeated unclear replies, a rejected or unconfirmed write, or no answer to the reminder.
+- **Per-brand rules** in [brands.yaml](backend/app/agent/brands.yaml): prepaid can be switched off for a brand.
 
-## How write-backs stay safe
-The TMS returns random 500s, allows 30 requests a minute per key, and sometimes loses the response to a write that actually succeeded. A naive retry double-books the courier, which has happened to Dellivery before.
+### Write-backs
+The TMS returns random 500s, allows 30 requests a minute per key, and sometimes loses the response to a write that succeeded. A naive retry double-books the courier, which has happened to Dellivery before.
 
 1. **Intent first.** Each write is stored in an outbox row before the TMS is called.
 2. **Deterministic Idempotency-Key** from tenant, AWB, NDR, action and normalised payload. Every retry reuses it, so the TMS deduplicates.
-3. **Retry only what is retryable.** 5xx, 429 (honouring `Retry-After`) and network errors are retried with exponential backoff and jitter. 4xx such as an unserviceable pincode are final answers.
-4. **Read-back.** If every response was lost, the shipment is read back to check whether the write landed (`verified`) or not (`failed`, sent to the ops queue).
-5. **Local guard.** A second, *different* re-attempt for the same NDR is refused before it reaches the TMS.
+3. **Retry only what is retryable.** 5xx, 429 (honouring `Retry-After`) and network errors are retried with backoff. A 4xx such as an unserviceable pincode is a final answer.
+4. **Read-back.** If every response was lost, the shipment is read to see whether the write landed. If that is still unknown, the customer is told it isn't confirmed yet and ops see it.
+5. **Local guard.** A second, different re-attempt for the same NDR is refused before it reaches the TMS.
 
-`test_no_double_booking_under_chaos` runs 30 re-attempts with 30% random 500s and 50% lost responses: 0 double bookings, exactly 30 writes. A control test shows that a client without the key does double-book on the same mock.
+`test_no_double_booking_under_chaos` proves it with 30 re-attempts under 30% random 500s and 50% lost responses. Its control test shows that a client without the key does double-book on the same mock.
 
-## Repo layout
-```
-backend/app/tms/        adapter.py (all TMS paths + fields), client.py
-backend/app/writeback/  outbox.py
-backend/app/ingest/     service.py (upsert), poller.py
-backend/app/api/        webhooks.py
-backend/tests/          client unit tests, chaos write-back tests
-mock_tms/server.py      local TMS stand-in with failure injection
-data/                   organiser pilot pack (2,000 NDRs, 300 gold conversations)
-docs/discovery.md       discovery note
-```
+## Run it locally (Windows PowerShell)
+Needs Python 3.12+ and Node 20.9+. Run everything from the repo root.
 
-## Run locally (Windows PowerShell)
+Set up once:
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\pip install -r backend\requirements.txt
+npm --prefix frontend ci
+npm --prefix frontend run build
 ```
-Start the mock TMS (terminal 1):
+Terminal 1, the mock TMS:
 ```powershell
 .\.venv\Scripts\python -m uvicorn mock_tms.server:app --port 8001
 ```
-Start the API (terminal 2):
+Terminal 2, the app with a throwaway local database:
 ```powershell
-cd backend; copy .env.example .env; ..\.venv\Scripts\python -m uvicorn app.main:app --port 8000
+$env:DATABASE_URL = "sqlite:///./local.db"
+$env:TMS_BASE_URL = "http://127.0.0.1:8001"
+$env:TMS_API_KEY = (Invoke-RestMethod -Method Post http://127.0.0.1:8001/v1/sandbox/tenants -ContentType application/json -Body '{"name":"local"}').api_key
+$env:LLM_PROVIDER = "none"; $env:ENABLE_DEMO = "true"; $env:FRONTEND_DIR = "frontend/out"
+$env:CONSOLE_USER = "local"; $env:CONSOLE_PASSWORD = "local-only-password"
+.\.venv\Scripts\python -m uvicorn app.main:app --app-dir backend --port 8000
 ```
-Run the tests:
-```powershell
-cd backend; ..\.venv\Scripts\python -m pytest -q
-```
+Open http://127.0.0.1:8000/chat/ to play the customer and http://127.0.0.1:8000/console/ for the ops desk. The chaos control on the chat page drops the TMS response after a write, so you can watch the recovery in the decision trace.
 
-## About the TMS sandbox
-The hosted sandbox URL in the brief did not resolve during the build (NXDOMAIN on public DNS). Everything TMS-specific sits in [adapter.py](backend/app/tms/adapter.py), and [mock_tms/server.py](mock_tms/server.py) reproduces the behaviour described in the kick-off call: 50 per page, 30 requests a minute per key, random 500s, Idempotency-Key dedupe, lost responses after a successful write, pincode serviceability, opt-out. Moving to the real API means changing the adapter only.
+> The app also reads a `.env` file from the folder it starts in. Start it from the repo root as above, so that a `backend/.env` holding real credentials is never picked up by accident.
+
+Tests:
+```powershell
+cd backend; ..\.venv\Scripts\python -m pytest -q; cd ..
+npm --prefix frontend test
+$env:PYTHONIOENCODING = "utf-8"; .\.venv\Scripts\python eval\run.py --ci --no-save
+```
+CI runs all of these on every push, the backend suite on both SQLite and Postgres, and builds and starts the Docker image.
+
+## Operating it
+| Situation | What to do |
+|---|---|
+| Is it healthy? | `/health` shows the running commit and which features are on. The console API's `tms-health` counts retries, 429s, 5xx and network errors per TMS key. |
+| The TMS is failing | Nothing to do at first. Unconfirmed writes are finished by the retry job with the same key; those it gives up on go to the "Needs human" queue. |
+| "Needs human" is filling up | Open the conversation, read the trace, then **Take over** to reply yourself. The agent stays silent until you hand back. |
+| The LLM is down or costly | Set `LLM_PROVIDER=none`. The rules carry on, and unclear messages go to ops. |
+| Stop the demo | Set `ENABLE_DEMO=false`. It must be off during any evaluation run, because the demo uses real rate limit. |
+| Bad deploy | Roll back in Render; see [DEPLOY.md](docs/DEPLOY.md#7-redeploy-and-roll-back). |
+
+Known limits: one process only, because locks, the rate limiter and the scheduler live in memory. WhatsApp is simulated by the web chat. Hindi and Tamil texts are awaiting a language review. The free hosting plan sleeps without a keep-warm ping.
+
+## Where things are
+```
+backend/app/agent/      language, intent and slot reading, templates, orchestrator, brand rules
+backend/app/tms/        adapter.py (TMS paths and fields), client.py (retries, rate limit)
+backend/app/writeback/  outbox.py, chaos.py (demo failure injection)
+backend/app/ingest/     upsert, poller, auto-start
+backend/app/safety/     PII masking, promise guard
+backend/app/llm/        extraction-only fallback
+backend/app/api/        eval hooks, console, demo, webhook, auth
+frontend/src/           ops console, customer chat, metrics
+eval/                   replay harness and case sets
+mock_tms/server.py      local TMS with failure injection
+data/                   organiser pilot pack
+docs/                   discovery note, interface contracts, plan, deploy guide
+```
