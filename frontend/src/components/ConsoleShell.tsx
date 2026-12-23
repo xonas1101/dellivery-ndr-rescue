@@ -63,6 +63,7 @@ function Console({ api }: { api: ConsoleApi }) {
   // ---- Queue ---------------------------------------------------------------------------------
   const [view, setView] = useState<InboxView>(DEFAULT_VIEW);
   const [page, setPage] = useState<InboxPage | null>(null);
+  const [pageView, setPageView] = useState<InboxView | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [listLoading, setListLoading] = useState(true);
   const [listNonce, setListNonce] = useState(0);
@@ -76,6 +77,7 @@ function Console({ api }: { api: ConsoleApi }) {
       (r) => {
         if (!live) return;
         setPage(r);
+        setPageView(view);
         setListError(null);
         setListLoading(false);
         setBrands((prev) => {
@@ -229,7 +231,7 @@ function Console({ api }: { api: ConsoleApi }) {
   const [desk, dispatch] = useReducer(deskReducer, INITIAL_DESK);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const actionRef = useRef<HTMLButtonElement | null>(null);
-  useEffect(() => dispatch({ type: "switch" }), [selectedId]);
+  useEffect(() => dispatch({ type: "switch", conversationId: selectedId }), [selectedId]);
 
   // After every action (and every error that says the row changed) the open conversation is
   // re-read from the server and merged with what the stream delivered meanwhile.
@@ -249,25 +251,28 @@ function Console({ api }: { api: ConsoleApi }) {
     async (action: DeskAction, text?: string): Promise<boolean> => {
       const id = bundleRef.current?.detail.id;
       if (!id) return false;
-      dispatch({ type: "start", action });
+      dispatch({ type: "start", conversationId: id, action });
       try {
         if (action === "send") {
           const r = await api.sendOpsMessage(id, text ?? "");
           setBundle((cur) => (cur && cur.detail.id === id ? addSentMessage(cur, r.message) : cur));
-          dispatch({ type: "send_ok", message: r.message, delivered: r.delivered, warnings: r.warnings });
+          dispatch({ type: "send_ok", conversationId: id, message: r.message, delivered: r.delivered, warnings: r.warnings });
           reconcile(id);
           return true;
         }
         const r = action === "takeover" ? await api.takeover(id) : await api.handBack(id);
         setBundle((cur) => (cur && cur.detail.id === id ? { ...cur, detail: applyControl(cur.detail, r) } : cur));
-        dispatch({ type: "control_ok", action, response: r });
+        dispatch({ type: "control_ok", conversationId: id, action, response: r });
         reconcile(id);
         // Keyboard flow: land in the composer after taking over, on the button after handing back.
-        requestAnimationFrame(() => (action === "takeover" ? composerRef.current : actionRef.current)?.focus());
+        // Not when another conversation was opened meanwhile: that would focus its controls.
+        requestAnimationFrame(() => {
+          if (bundleRef.current?.detail.id === id) (action === "takeover" ? composerRef.current : actionRef.current)?.focus();
+        });
         return false;
       } catch (e) {
         const info = describeDeskError(action, e);
-        dispatch({ type: "fail", action, info, now: Date.now() });
+        dispatch({ type: "fail", conversationId: id, action, info, now: Date.now() });
         if (info.reload) reconcile(id);
         return false;
       }
@@ -332,6 +337,7 @@ function Console({ api }: { api: ConsoleApi }) {
       <main className="panes">
         <InboxPane
           page={page}
+          pageView={pageView}
           loading={listLoading}
           error={listError}
           onRetry={() => setListNonce((n) => n + 1)}

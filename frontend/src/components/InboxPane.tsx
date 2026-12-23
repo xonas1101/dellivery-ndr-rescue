@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { LANGUAGE_LABEL, REASON_LABEL } from "@/lib/format";
-import { DEFAULT_VIEW, GROUPS, SORTS, cleanAwb, isFiltered, type InboxView } from "@/lib/inbox";
+import { DEFAULT_VIEW, GROUPS, SORTS, cleanAwb, isFiltered, queueBody, type InboxView } from "@/lib/inbox";
 import type { Channel, InboxItem, InboxPage, Language, SortKey } from "@/lib/types";
 import { LANGUAGES } from "@/lib/types";
 import { Checkbox, Select } from "./Field";
@@ -11,6 +11,7 @@ import { EmptyState, ErrorState, LoadingRows } from "./StateViews";
 
 export function InboxPane({
   page,
+  pageView,
   loading,
   error,
   onRetry,
@@ -22,6 +23,8 @@ export function InboxPane({
   hrefFor,
 }: {
   page: InboxPage | null;
+  /** The view `page` was loaded for. */
+  pageView: InboxView | null;
   loading: boolean;
   error: string | null;
   onRetry: () => void;
@@ -55,6 +58,7 @@ export function InboxPane({
   // Any filter or sort change goes back to page 1.
   const set = (patch: Partial<InboxView>) => onView({ ...view, page: 1, ...patch });
   const items: InboxItem[] | null = page?.items ?? null;
+  const body = queueBody({ hasPage: !!page, sameView: pageView === view, loading, error });
   const awbInvalid = awbDraft.trim() !== "" && !cleanAwb(awbDraft);
   const from = page && page.total ? (page.page - 1) * page.per_page + 1 : 0;
   const to = page ? from + page.items.length - 1 : 0;
@@ -155,11 +159,19 @@ export function InboxPane({
       </div>
 
       <div className="pane__body">
-        {error ? (
+        {body === "stale" ? (
+          <div className="pane__notice">
+            <span role="status">The queue did not refresh. These are the last loaded rows. {error}</span>
+            <button type="button" className="btn btn--secondary btn--sm" onClick={onRetry}>
+              Try again
+            </button>
+          </div>
+        ) : null}
+        {body === "error" ? (
           <ErrorState title="The queue did not load." onRetry={onRetry}>
             {error}
           </ErrorState>
-        ) : loading && !items ? (
+        ) : body === "loading" ? (
           <LoadingRows label="Loading the queue" />
         ) : items && items.length === 0 ? (
           <EmptyState

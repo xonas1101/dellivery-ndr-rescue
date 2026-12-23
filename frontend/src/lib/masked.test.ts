@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { C6_4_DETAIL } from "./api/fixtures";
-import { splitMasked } from "./masked";
+import { hasMasked, splitMasked } from "./masked";
 
 describe("splitMasked keeps the server's text and marks its mask tokens", () => {
   it("splits the C6.4 masked address line", () => {
@@ -22,5 +22,15 @@ describe("splitMasked keeps the server's text and marks its mask tokens", () => 
   it("re-joins to exactly the original text", () => {
     const t = "Flat [HOUSE_1], near [ADDR_1], [PIN_1] ok";
     expect(splitMasked(t).map((p) => (p.kind === "text" ? p.text : p.token)).join("")).toBe(t);
+  });
+  it("marks the server's token names without a number too, and no other bracketed text", () => {
+    for (const t of ["PHONE", "NAME", "ADDR", "LANDMARK", "PIN", "HOUSE", "EMAIL", "NUM"]) {
+      expect(splitMasked(`[${t}]`)).toMatchObject([{ kind: "token", token: `[${t}]` }]);
+    }
+    expect(splitMasked("[OK] [COD] [addr] [ADDR_] [PINCODE]")).toHaveLength(1);
+  });
+  it("hasMasked tells whether a text has a token", () => {
+    expect(hasMasked("Flat [HOUSE_1]")).toBe(true);
+    expect(hasMasked("Flat 12 [ok]")).toBe(false);
   });
 });

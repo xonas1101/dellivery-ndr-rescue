@@ -13,7 +13,7 @@ export function MaskedText({ text }: { text: string }) {
         p.kind === "text" ? (
           <span key={i}>{p.text}</span>
         ) : (
-          <span key={i} className="masked" title={`${p.label} by the server (${p.token})`}>
+          <span key={i} className="masked" lang="en" title={`${p.label} by the server (${p.token})`}>
             <span aria-hidden="true">{p.label}</span>
             <span className="sr-only">{`${p.label} (${p.token})`}</span>
           </span>

@@ -145,54 +145,70 @@ describe("describeDeskError: every C6.5/C6.7 error path, parsed from the C6.2 fi
 });
 
 describe("deskReducer: state transitions", () => {
+  const OPEN: DeskState = { ...INITIAL_DESK, conversationId: "A" };
   const ctl = F.C6_7_CONTROL;
   const busy = describeDeskError("takeover", new ApiError("x", 503, "conversation_busy", {}, 5));
 
   it("ask → cancel closes the dialog without a request", () => {
-    let s = deskReducer(INITIAL_DESK, { type: "ask", action: "takeover" });
+    let s = deskReducer(OPEN, { type: "ask", action: "takeover" });
     expect(s.confirming).toBe("takeover");
     s = deskReducer(s, { type: "cancel" });
-    expect(s).toEqual(INITIAL_DESK);
+    expect(s).toEqual(OPEN);
   });
   it("ask → start → control_ok: pending while in flight, never done before the server answers; learns the user", () => {
-    let s = deskReducer(INITIAL_DESK, { type: "ask", action: "takeover" });
-    s = deskReducer(s, { type: "start", action: "takeover" });
+    let s = deskReducer(OPEN, { type: "ask", action: "takeover" });
+    s = deskReducer(s, { type: "start", conversationId: "A", action: "takeover" });
     expect(s).toMatchObject({ confirming: null, pending: "takeover" });
-    s = deskReducer(s, { type: "control_ok", action: "takeover", response: ctl });
+    s = deskReducer(s, { type: "control_ok", conversationId: "A", action: "takeover", response: ctl });
     expect(s).toMatchObject({ pending: null, error: null, deskUser: "ops" });
   });
   it("hand-back success keeps the known user (the response has taken_over_by null)", () => {
-    const s0: DeskState = { ...INITIAL_DESK, deskUser: "ops", pending: "hand_back" };
-    const s = deskReducer(s0, { type: "control_ok", action: "hand_back", response: { ...ctl, agent_paused: false, taken_over_by: null } });
+    const s0: DeskState = { ...OPEN, deskUser: "ops", pending: "hand_back" };
+    const s = deskReducer(s0, { type: "control_ok", conversationId: "A", action: "hand_back", response: { ...ctl, agent_paused: false, taken_over_by: null } });
     expect(s.deskUser).toBe("ops");
   });
   it("a second start while one is in flight is ignored (no double submit)", () => {
-    const s = deskReducer({ ...INITIAL_DESK, pending: "send" }, { type: "start", action: "send" });
+    const s = deskReducer({ ...OPEN, pending: "send" }, { type: "start", conversationId: "A", action: "send" });
     expect(s.pending).toBe("send");
-    expect(deskReducer({ ...INITIAL_DESK, pending: "send" }, { type: "ask", action: "hand_back" }).confirming).toBeNull();
+    expect(deskReducer({ ...OPEN, pending: "send" }, { type: "ask", action: "hand_back" }).confirming).toBeNull();
   });
   it("fail records the error and when a retry is allowed (Retry-After)", () => {
-    const s = deskReducer({ ...INITIAL_DESK, pending: "takeover" }, { type: "fail", action: "takeover", info: busy, now: 1000 });
+    const s = deskReducer({ ...OPEN, pending: "takeover" }, { type: "fail", conversationId: "A", action: "takeover", info: busy, now: 1000 });
     expect(s.pending).toBeNull();
     expect(s.error).toMatchObject({ action: "takeover", retryAt: 6000 });
     expect(deskReducer(s, { type: "dismiss" }).error).toBeNull();
   });
   it("send_ok records delivery and warnings and learns the author; the next send clears them", () => {
-    let s = deskReducer({ ...INITIAL_DESK, pending: "send" }, { type: "send_ok", message: F.C6_5_SEND.message, delivered: false, warnings: ["booking_claim_without_confirmed_op"] });
+    let s = deskReducer({ ...OPEN, pending: "send" }, { type: "send_ok", conversationId: "A", message: F.C6_5_SEND.message, delivered: false, warnings: ["booking_claim_without_confirmed_op"] });
     expect(s.sent).toEqual({ messageId: 120, delivered: false, warnings: ["booking_claim_without_confirmed_op"] });
     expect(s.deskUser).toBe("ops");
-    s = deskReducer(s, { type: "start", action: "send" });
+    s = deskReducer(s, { type: "start", conversationId: "A", action: "send" });
     expect(s.sent).toBeNull();
   });
   it("a 409 taken_over_by_other remembers that holder is not this user", () => {
     const info = describeDeskError("hand_back", new ApiError("x", 409, "taken_over_by_other", { taken_over_by: "Fatima K." }));
-    let s = deskReducer({ ...INITIAL_DESK, pending: "hand_back" }, { type: "fail", action: "hand_back", info, now: 0 });
-    s = deskReducer({ ...s, pending: "send" }, { type: "fail", action: "send", info, now: 0 });
+    let s = deskReducer({ ...OPEN, pending: "hand_back" }, { type: "fail", conversationId: "A", action: "hand_back", info, now: 0 });
+    s = deskReducer({ ...s, pending: "send" }, { type: "fail", conversationId: "A", action: "send", info, now: 0 });
     expect(s.notMe).toEqual(["Fatima K."]);
   });
   it("switching conversations resets the flow but keeps what is known about users", () => {
-    const s = deskReducer({ ...INITIAL_DESK, deskUser: "ops", notMe: ["Fatima K."], confirming: "hand_back", error: { action: "send", info: busy, retryAt: 1 } }, { type: "switch" });
-    expect(s).toEqual({ ...INITIAL_DESK, deskUser: "ops", notMe: ["Fatima K."] });
+    const s = deskReducer({ ...OPEN, deskUser: "ops", notMe: ["Fatima K."], confirming: "hand_back", error: { action: "send", info: busy, retryAt: 1 } }, { type: "switch", conversationId: "A" });
+    expect(s).toEqual({ ...OPEN, deskUser: "ops", notMe: ["Fatima K."] });
+  });
+
+  it("results for a conversation that is no longer open are ignored: no error, notice or retry on the next one", () => {
+    const onA = deskReducer(OPEN, { type: "start", conversationId: "A", action: "takeover" });
+    const onB = deskReducer(onA, { type: "switch", conversationId: "B" });
+    expect(onB).toMatchObject({ conversationId: "B", pending: null, error: null });
+    expect(deskReducer(onB, { type: "fail", conversationId: "A", action: "takeover", info: busy, now: 0 })).toBe(onB);
+    expect(deskReducer(onB, { type: "control_ok", conversationId: "A", action: "takeover", response: ctl })).toBe(onB);
+    expect(deskReducer(onB, { type: "send_ok", conversationId: "A", message: F.C6_5_SEND.message, delivered: true, warnings: [] })).toBe(onB);
+  });
+  it("a late result of A does not end B's own request, and B can always start one", () => {
+    let s = deskReducer(deskReducer(OPEN, { type: "start", conversationId: "A", action: "send" }), { type: "switch", conversationId: "B" });
+    s = deskReducer(s, { type: "start", conversationId: "B", action: "send" });
+    expect(s.pending).toBe("send");
+    expect(deskReducer(s, { type: "fail", conversationId: "A", action: "send", info: busy, now: 0 }).pending).toBe("send");
   });
 });
 

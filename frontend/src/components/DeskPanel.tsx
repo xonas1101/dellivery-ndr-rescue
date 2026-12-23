@@ -141,23 +141,25 @@ function DeskAlert({ error, onRetry, onDismiss }: { error: NonNullable<DeskState
   const { info, retryAt } = error;
   const remaining = useCountdown(retryAt);
   return (
-    <div className="deskalert" role="alert">
-      <p className="deskalert__title">{info.title}</p>
-      <p className="deskalert__body">{info.body}</p>
-      {info.reasons.length ? (
-        <p className="deskalert__reasons">
-          Flagged: {info.reasons.map((r, i) => (
-            <span key={`${r}-${i}`} className="deskalert__reason">
-              {r}
-            </span>
-          ))}
-        </p>
-      ) : null}
-      {info.errorId ? (
-        <p className="deskalert__ref">
-          Reference <span className="ident">{info.errorId}</span>
-        </p>
-      ) : null}
+    <div className="deskalert">
+      <div role="alert">
+        <p className="deskalert__title">{info.title}</p>
+        <p className="deskalert__body">{info.body}</p>
+        {info.reasons.length ? (
+          <p className="deskalert__reasons">
+            Flagged: {info.reasons.map((r, i) => (
+              <span key={`${r}-${i}`} className="deskalert__reason">
+                {r}
+              </span>
+            ))}
+          </p>
+        ) : null}
+        {info.errorId ? (
+          <p className="deskalert__ref">
+            Reference <span className="ident">{info.errorId}</span>
+          </p>
+        ) : null}
+      </div>
       <div className="deskalert__actions">
         {info.retryable && error.action !== "send" ? (
           <Button variant="secondary" size="sm" disabled={remaining > 0} onClick={onRetry}>

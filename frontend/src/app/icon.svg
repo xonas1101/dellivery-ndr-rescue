@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14">
+  <style>
+    .p { fill: #17202a } .r { fill: #0a675f }
+    @media (prefers-color-scheme: dark) { .p { fill: #e3e7e9 } .r { fill: #62c3b6 } }
+  </style>
+  <rect class="r" width="14" height="14" rx="2" />
+  <path class="p" d="M2 0h7v9H0V2a2 2 0 0 1 2-2z" />
+</svg>

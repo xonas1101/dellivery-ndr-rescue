@@ -1,23 +1,23 @@
 "use client";
 
 import { useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { chatHref, consoleHref, getApi, getDemoApi, type ConsoleApi, type DemoApi } from "@/lib/api";
 import { fetchAllMessages, fetchAllTimeline } from "@/lib/api/http";
 import { LiveFeed, type LiveStatus } from "@/lib/api/live";
 import {
+  INITIAL_FLOW,
+  chatFlow,
   cooldownFrom,
   mergeMessages,
+  mergeRefresh,
   phoneMessages,
+  phoneNote,
   remindInitial,
   runRemind,
+  runTurn,
   secondsLeft,
-  withoutWait,
-  sendCustomerTurn,
-  settlePending,
   type Cooldown,
-  type PendingBubble,
-  type RemindState,
 } from "@/lib/demoChat";
 import { applyToBundle, type Bundle } from "@/lib/liveApply";
 import type { DemoConfig, Language, SlotOption } from "@/lib/types";
@@ -131,25 +131,23 @@ function Demo({ api, demo }: { api: ConsoleApi; demo: DemoApi }) {
   const [bundle, setBundle] = useState<Bundle | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [options, setOptions] = useState<SlotOption[]>([]);
-  const [pending, setPending] = useState<PendingBubble[]>([]);
-  const [turnBusy, setTurnBusy] = useState(false);
-  const [turnError, setTurnError] = useState<string | null>(null);
-  const [turnCooldown, setTurnCooldown] = useState<Cooldown | null>(null);
-  const [remind, setRemind] = useState<RemindState>({ kind: "idle" });
+  const [flow, dispatch] = useReducer(chatFlow, INITIAL_FLOW);
   const [live, setLive] = useState<LiveStatus>({ mode: "off", error: false });
   const [cursor, setCursor] = useState<string | null>(null);
   const idRef = useRef(id);
   idRef.current = id;
 
+  // Refreshes can overlap (a send, C7 events): the number says which answer is the newest.
+  const refreshSeq = useRef(0);
+  const refreshShown = useRef(0);
   const refresh = useCallback(
     async (cid: string, opts: { slots?: boolean } = {}) => {
+      const seq = ++refreshSeq.current;
       const [detail, msgs, tl] = await Promise.all([api.getConversation(cid), fetchAllMessages(api, cid), fetchAllTimeline(api, cid)]);
       if (idRef.current !== cid) return;
-      setBundle((prev) => ({
-        detail,
-        messages: mergeMessages(prev?.detail.id === cid ? prev.messages : [], msgs.items),
-        timeline: tl.items,
-      }));
+      const outdated = seq < refreshShown.current;
+      if (!outdated) refreshShown.current = seq;
+      setBundle((prev) => mergeRefresh(prev, { detail, messages: msgs.items, timeline: tl.items }, outdated));
       setCursor((c) => c ?? msgs.cursor);
       if (opts.slots) {
         demo.getSlotOptions(cid).then(
@@ -166,21 +164,18 @@ function Demo({ api, demo }: { api: ConsoleApi; demo: DemoApi }) {
     setBundle(null);
     setLoadError(null);
     setOptions([]);
-    setPending([]);
-    setTurnError(null);
-    setTurnCooldown(null);
     setCursor(null);
-    setRemind({ kind: "idle" });
+    dispatch({ type: "open", conversationId: id });
     if (!id) return;
     refresh(id, { slots: true }).then(
-      (d) => d && setRemind(remindInitial(d.reminder_sent_at)),
+      (d) => d && dispatch({ type: "remind", conversationId: id, state: remindInitial(d.reminder_sent_at) }),
       (e: unknown) => idRef.current === id && setLoadError(errText(e)),
     );
   }, [id, refresh]);
 
   // Pending bubbles go as soon as the stored copy is in.
   useEffect(() => {
-    if (bundle) setPending((p) => settlePending(p, bundle.messages));
+    if (bundle) dispatch({ type: "messages", conversationId: bundle.detail.id, messages: bundle.messages });
   }, [bundle]);
 
   // C7 feed for this conversation (http only; the mock has no stream).
@@ -213,39 +208,31 @@ function Demo({ api, demo }: { api: ConsoleApi; demo: DemoApi }) {
 
   // ---- The one send path (chips, typed text; F-06 voice reuses it) --------------------------
   const localSeq = useRef(0);
+  const { busyId, cooldown: turnCooldown, error: turnError, remind } = flow;
   const send = useCallback(
     async (text: string): Promise<boolean> => {
-      if (!id || turnBusy || secondsLeft(turnCooldown, Date.now()) > 0) return false;
-      const afterId = Math.max(0, ...(bundle?.messages.map((m) => m.id) ?? [0]));
-      const localId = ++localSeq.current;
-      setPending((p) => [...p.filter((x) => x.status !== "failed"), { localId, text, afterId, status: "sending" }]);
-      setTurnBusy(true);
-      setTurnError(null);
-      const res = await sendCustomerTurn(demo, id, text);
-      setTurnBusy(false);
-      if (res.kind === "empty") {
-        setPending((p) => p.filter((x) => x.localId !== localId));
-        return false;
-      }
-      if (res.kind === "error") {
-        setPending((p) => p.map((x) => (x.localId === localId ? { ...x, status: "failed" } : x)));
-        setTurnError(res.error.message);
-        setTurnCooldown(cooldownFrom(res.error, Date.now()));
-        return false;
-      }
-      setBundle((b) => (b && b.detail.id === id ? { ...b, messages: mergeMessages(b.messages, res.messages) } : b));
-      await refresh(id, { slots: true }).catch(() => undefined);
-      return true;
+      if (!id || busyId != null || secondsLeft(turnCooldown, Date.now()) > 0) return false;
+      return runTurn({
+        api: demo,
+        conversationId: id,
+        text,
+        localId: ++localSeq.current,
+        afterId: Math.max(0, ...(bundle?.messages.map((m) => m.id) ?? [])),
+        now: () => Date.now(),
+        dispatch,
+        onMessages: (ms) => setBundle((b) => (b && b.detail.id === id ? { ...b, messages: mergeMessages(b.messages, ms) } : b)),
+        refresh: () => refresh(id, { slots: true }),
+      });
     },
-    [id, turnBusy, turnCooldown, bundle, demo, refresh],
+    [id, busyId, turnCooldown, bundle, demo, refresh],
   );
 
   // ---- Non-responder follow-up (C8.6) -------------------------------------------------------
   const onRemind = useCallback(async () => {
     if (!id) return;
-    setRemind({ kind: "sending" });
+    dispatch({ type: "remind", conversationId: id, state: { kind: "sending" } });
     const run = await runRemind(demo, id, () => Date.now());
-    setRemind(run.state);
+    dispatch({ type: "remind", conversationId: id, state: run.state });
     if (run.messages.length) setBundle((b) => (b && b.detail.id === id ? { ...b, messages: mergeMessages(b.messages, run.messages) } : b));
     await refresh(id).catch(() => undefined);
   }, [demo, id, refresh]);
@@ -266,18 +253,8 @@ function Demo({ api, demo }: { api: ConsoleApi; demo: DemoApi }) {
   const language: Language = detail?.language ?? "en";
   const closed = detail ? detail.state === "RESOLVED" || detail.state === "CLOSED" : true;
   const turnWait = secondsLeft(turnCooldown, now);
-  const canSend = !!detail && !turnBusy && turnWait === 0 && detail.state !== "CLOSED";
-  const blockedNote = !detail
-    ? null
-    : turnWait > 0
-      ? `${withoutWait(turnError) ?? "The server asked us to wait."} Sending opens in ${turnWait} s.`
-      : turnError
-        ? turnError
-        : detail.agent_paused
-          ? `${detail.taken_over_by ?? "The desk"} holds this conversation. The agent will not reply; desk messages arrive here.`
-          : detail.state === "CLOSED"
-            ? "This conversation is closed."
-            : null;
+  const canSend = !!detail && busyId == null && turnWait === 0 && detail.state !== "CLOSED";
+  const note = detail ? phoneNote(detail, turnError, turnCooldown, now) : null;
 
   const empty = !id
     ? "No conversation yet. Create a sandbox NDR in the panel to start."
@@ -314,12 +291,13 @@ function Demo({ api, demo }: { api: ConsoleApi; demo: DemoApi }) {
         />
         <div className="demo__phone">
           <CustomerPhone
+            key={id ?? "none"}
             language={language}
             messages={bundle ? phoneMessages(bundle.messages) : []}
-            pending={pending}
+            pending={flow.pending}
             options={closed ? [] : options}
             canSend={canSend}
-            blockedNote={blockedNote}
+            note={note}
             onSend={send}
             empty={empty}
           />

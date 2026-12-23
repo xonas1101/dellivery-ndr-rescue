@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_VIEW, cleanAwb, isFiltered, toQuery } from "./inbox";
+import { DEFAULT_VIEW, cleanAwb, isFiltered, toQuery, queueBody } from "./inbox";
 
 describe("toQuery maps the filter bar to C6.3 parameters", () => {
   it("defaults to the contract's default sort, page 1, 50 per page", () => {
@@ -25,5 +25,19 @@ describe("toQuery maps the filter bar to C6.3 parameters", () => {
   it("isFiltered ignores sort and page", () => {
     expect(isFiltered({ ...DEFAULT_VIEW, sort: "sla_due", page: 3 })).toBe(false);
     expect(isFiltered({ ...DEFAULT_VIEW, slaBreach: true })).toBe(true);
+  });
+});
+
+describe("queueBody: a failed refresh keeps a loaded queue", () => {
+  it("keeps the rows with a notice when the same view fails to refresh", () => {
+    expect(queueBody({ hasPage: true, sameView: true, loading: false, error: "x" })).toBe("stale");
+  });
+  it("shows the error screen with nothing loaded, or when the rows belong to other filters", () => {
+    expect(queueBody({ hasPage: false, sameView: false, loading: false, error: "x" })).toBe("error");
+    expect(queueBody({ hasPage: true, sameView: false, loading: false, error: "x" })).toBe("error");
+  });
+  it("otherwise loads or shows rows", () => {
+    expect(queueBody({ hasPage: false, sameView: false, loading: true, error: null })).toBe("loading");
+    expect(queueBody({ hasPage: true, sameView: false, loading: true, error: null })).toBe("rows");
   });
 });

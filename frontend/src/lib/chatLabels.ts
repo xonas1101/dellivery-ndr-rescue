@@ -39,3 +39,10 @@ export const CHAT_COPY: Record<Language, { title: string; status: string; placeh
   hinglish: { title: "Dellivery", status: "Delivery support", placeholder: "Message likhiye", send: "Bhejein", days: "Din chuniye", times: "Time chuniye" },
   ta: { title: "Dellivery", status: "டெலிவரி உதவி", placeholder: "செய்தியை எழுதுங்கள்", send: "அனுப்பு", days: "நாளைத் தேர்வு செய்யுங்கள்", times: "நேரத்தைத் தேர்வு செய்யுங்கள்" },
 };
+
+/** State of a bubble the server has not returned yet. `unconfirmed`: it may or may not be stored. */
+export const PENDING_LABEL: Record<"sending" | "failed" | "unconfirmed", Record<Language, string>> = {
+  sending: { en: "Sending", hi: "भेजा जा रहा है", hinglish: "Bhej rahe hain", ta: "அனுப்புகிறது" },
+  failed: { en: "Not sent", hi: "नहीं भेजा गया", hinglish: "Nahi bheja gaya", ta: "அனுப்பப்படவில்லை" },
+  unconfirmed: { en: "Not confirmed", hi: "पुष्टि नहीं हुई", hinglish: "Confirm nahi hua", ta: "உறுதி செய்யப்படவில்லை" },
+};
