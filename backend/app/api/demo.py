@@ -37,7 +37,7 @@ from app.db import session_scope
 from app.errlog import describe, new_error_id
 from app.ingest.service import is_demo_conversation as _is_demo_conversation
 from app.ingest.service import claim_for_demo, upsert_ndr
-from app.locks import LockBusy, conversation_lock
+from app.locks import LockBusy, conversation_lock, shipment_lock
 from app.models import Conversation, Message, Shipment, utcnow
 from app.tms.client import Deadline, TmsError, client_for_conversation, get_client, key_fingerprint
 from app.writeback import chaos
@@ -241,6 +241,16 @@ def _create(cfg: Settings, reason: str, language: str, name: str) -> tuple[int, 
     except TmsError as e:
         log.warning("demo create: tms error status=%s code=%s", e.status, e.code)
         return _unavailable()
+    try:
+        # The auto-start sweep takes the same lock, so one shipment never gets two greetings.
+        with shipment_lock(tenant, awb, timeout=cfg.conversation_lock_wait_s):
+            return _store_once_more(tenant, awb, ndr)
+    except LockBusy:
+        log.warning("demo create: shipment lock busy")
+        return _unavailable()
+
+
+def _store_once_more(tenant: str, awb: str, ndr: dict) -> tuple[int, dict, dict | None]:
     try:
         return _store(tenant, awb, ndr)
     except IntegrityError:

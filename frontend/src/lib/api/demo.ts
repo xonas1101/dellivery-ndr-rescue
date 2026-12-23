@@ -64,7 +64,7 @@ export function demoErrorMessage(status: number | null, code: string | null, ret
     case "demo_rate_limited":
       return `The server is pacing the demo to protect the sandbox key.${wait}`;
     case "tms_unavailable":
-      return `The sandbox TMS did not answer, so nothing was stored.${wait}`;
+      return `The demo could not set up a shipment with the sandbox TMS, so no chat was started.${wait} If it keeps failing, look at “Our key” on the Metrics page.`;
     case "conversation_busy":
       return `The conversation is busy with another turn.${wait}`;
     case "reminder_already_sent":

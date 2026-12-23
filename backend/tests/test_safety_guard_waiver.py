@@ -37,3 +37,20 @@ def test_every_template_still_passes_the_guard():
     for key, by_lang in templates.TEMPLATES.items():
         for lang, text in by_lang.items():
             assert "maaf" not in text.lower() or not check_promise(text).blocked, (key, lang)
+
+
+@pytest.mark.parametrize("text", [
+    "We will return your full amount to your bank.", "Your amount will be returned.",
+    "Aapka poora amount lauta denge.", "Paise lauta denge", "आपकी पूरी राशि लौटा देंगे", "உங்கள் தொகையை திருப்பி தருவோம்",
+    "We will cancel the COD fee.", "We have removed the delivery charges", "COD charge hata denge", "शुल्क हटा देंगे",
+])
+def test_returned_amounts_and_cancelled_fees_are_promises(text):
+    assert check_promise(text).blocked, text
+
+
+@pytest.mark.parametrize("text", [
+    "We cannot return the amount.", "We can't cancel the COD fee.", "Please keep the amount ready.",
+    "The courier will come back tomorrow to collect the amount.", "Your return is booked.", "Shall I cancel the order?",
+])
+def test_plain_amount_and_cancel_sentences_pass(text):
+    assert not check_promise(text).blocked, text

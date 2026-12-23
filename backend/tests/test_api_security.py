@@ -563,10 +563,48 @@ def test_webhook_checks_the_secret_before_reading_the_body():
     assert r.status_code == 413
 
 
-def test_webhook_bad_ndr_is_500_with_error_id_and_no_payload_in_logs(caplog):
+@pytest.mark.parametrize("change", [
+    None, {"awb": None}, {"awb": " "}, {"ndr_id": 7}, {"attempted_at": None}, {"attempted_at": "yesterday 9876543210"},
+    {"attempt_no": "two"}, {"customer": "9876543210"}, {"cod_amount": "lots"}])
+def test_webhook_event_that_is_not_an_ndr_is_422(change):
     c = _client(webhook_secret=WEBHOOK_SECRET)
+    body = {} if change is None else {**_ndr(), **change}
+    for sent in (body, {"event": "ndr.created", "data": body}):
+        r = c.post(f"/api/webhooks/tms/{WEBHOOK_SECRET}/ndr", json=sent)
+        assert r.status_code == 422 and r.json() == {"detail": "invalid_payload"}
+
+
+def test_webhook_that_loses_the_insert_race_still_answers_200(monkeypatch):
+    """The demo or a second delivery commits the same AWB between our lookup and our insert."""
+    from sqlalchemy.exc import IntegrityError
+
+    from app.api import webhooks
+
+    c = _client(webhook_secret=WEBHOOK_SECRET)
+    ev, real, calls = _ndr(), webhooks.upsert_ndr, []
+
+    def racing(session, tenant, raw, source):
+        calls.append(source)
+        if len(calls) == 1:
+            with session_scope() as other:
+                real(other, tenant, raw, source="demo")
+            raise IntegrityError("insert", {}, Exception("unique"))
+        return real(session, tenant, raw, source=source)
+
+    monkeypatch.setattr(webhooks, "upsert_ndr", racing)
+    r = c.post(f"/api/webhooks/tms/{WEBHOOK_SECRET}/ndr", json=ev)
+    assert r.status_code == 200 and r.json()["new"] is False and len(_shipments(ev["awb"])) == 1
+
+
+def test_webhook_store_failure_is_500_with_error_id_and_no_payload_in_logs(caplog, monkeypatch):
+    c = _client(webhook_secret=WEBHOOK_SECRET)
+
+    def boom(session, tenant, raw, source):
+        raise RuntimeError(f"cannot store {raw['customer']['phone']}")
+
+    monkeypatch.setattr(webhooks, "upsert_ndr", boom)
     with caplog.at_level(logging.INFO):
-        r = c.post(f"/api/webhooks/tms/{WEBHOOK_SECRET}/ndr", json={"customer": {"phone": "9876543210"}})  # no ndr_id
+        r = c.post(f"/api/webhooks/tms/{WEBHOOK_SECRET}/ndr", json=_ndr())
     assert r.status_code == 500 and r.json()["detail"] == "internal_error"
     assert re.fullmatch(r"[a-f][0-9a-f]{11}", r.json()["error_id"])
     assert "9876543210" not in caplog.text and WEBHOOK_SECRET not in caplog.text

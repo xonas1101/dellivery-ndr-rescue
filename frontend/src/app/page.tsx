@@ -5,14 +5,14 @@ import { RescueExample } from "@/components/RescueExample";
 const NEVER = [
   { title: "Book without a yes", text: "It reads back the exact date, address or return, then waits for the customer to agree." },
   { title: "Book twice", text: "Every retry reuses the same key. If an answer is lost, it checks the TMS before saying anything." },
-  { title: "Promise money", text: "Refund and discount offers are blocked, including in messages your desk types." },
-  { title: "Write after STOP", text: "The customer gets one acknowledgement and an opt-out in the TMS, then silence." },
+  { title: "Promise money", text: "Its replies are fixed templates. Messages your desk types are checked for refund and discount offers." },
+  { title: "Message after STOP", text: "The customer gets one acknowledgement and an opt-out in the TMS, then silence." },
 ];
 
 const PLACES = [
   { href: "/console/", name: "Queue", text: "Conversations that need a person come first. Read any thread, check its write-backs, take over." },
   { href: "/metrics/", name: "Metrics", text: "Pilot targets next to what happened: returns, re-attempts, time to resolve, cost per rescue." },
-  { href: "/chat/", name: "Customer chat", text: "Create a sandbox shipment, play its customer, and watch the agent book the fix." },
+  { href: "/chat/", name: "Customer chat", text: "When demo mode is on: create a sandbox shipment, play its customer, and watch the agent book the fix." },
 ];
 
 export default function Home() {
@@ -24,15 +24,15 @@ export default function Home() {
           <h1 className="home__title">Failed deliveries, rebooked in the customer’s own language</h1>
           <div className="home__lede">
             <p>
-              The agent messages every customer whose cash-on-delivery order didn’t arrive, agrees a fix, and writes it to
-              the TMS. Your desk takes the ones that need a person.
+              When a cash-on-delivery order isn’t delivered, the agent chats with the customer, agrees a fix, and writes it
+              to the TMS. Your desk takes the ones that need a person.
             </p>
             <div className="home__actions">
               <Link href="/console/" className="btn btn--primary home__btn">
                 Open the queue
               </Link>
-              <Link href="/chat/" className="btn btn--secondary home__btn">
-                Open customer chat
+              <Link href="/metrics/" className="btn btn--secondary home__btn">
+                See the metrics
               </Link>
             </div>
           </div>

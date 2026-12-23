@@ -58,6 +58,7 @@ export function RescueExample() {
                 onChange={() => {
                   setLanguage(l);
                   setAnswer(null);
+                  setTouched(false); // keep the focus on the language radios
                 }}
               />
               {NATIVE_NAME[l]}

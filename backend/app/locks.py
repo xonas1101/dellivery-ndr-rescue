@@ -55,5 +55,6 @@ def conversation_lock(conversation_id: str, timeout: float | None = None):
 
 def shipment_lock(tenant: str, awb: str, timeout: float | None = None):
     """Context manager; raises LockBusy if not acquired within `timeout` (None = wait).
-    Used only inside outbox.execute / outbox.resume / outbox.cancel_unsent and ingest.autostart."""
+    Used only inside outbox.execute / outbox.resume / outbox.cancel_unsent, ingest.autostart and
+    the demo create (C8.2)."""
     return _SHIPMENTS.hold((tenant, awb), timeout)

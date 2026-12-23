@@ -18,14 +18,17 @@ import json
 import logging
 import re
 import secrets
+from datetime import datetime
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 
 from app.db import session_scope
 from app.errlog import describe, new_error_id
 from app.ingest.service import upsert_ndr
+from app.tms import adapter
 from app.tms.client import key_fingerprint
 
 log = logging.getLogger("app.webhooks")
@@ -57,13 +60,31 @@ def _not_found() -> JSONResponse:
 MAX_BODY = 256 * 1024  # bytes; a larger webhook body is rejected
 
 
+def _is_ndr(raw: dict) -> bool:
+    """Enough of an NDR to store: ids, a readable attempt time, and fields of the right shape."""
+    try:
+        data = adapter.normalize_ndr(raw)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+    return (all(isinstance(data[k], str) and data[k].strip() for k in ("awb", "ndr_id"))
+            and isinstance(data["attempted_at"], datetime))
+
+
+def _store(tenant: str, raw: dict) -> dict:
+    with session_scope() as session:
+        shipment, is_new = upsert_ndr(session, tenant, raw, source="webhook")
+        return {"ok": True, "awb": shipment.awb, "new": is_new}
+
+
 def _ingest_sync(cfg, raw: dict):
+    if not _is_ndr(raw):
+        return JSONResponse({"detail": "invalid_payload"}, status_code=422)
     tenant = key_fingerprint(cfg.tms_api_key or "default")
     try:
-        with session_scope() as session:
-            shipment, is_new = upsert_ndr(session, tenant, raw, source="webhook")
-            result = {"ok": True, "awb": shipment.awb, "new": is_new}
-        return result
+        try:
+            return _store(tenant, raw)
+        except IntegrityError:  # the demo or a second delivery stored the same AWB first
+            return _store(tenant, raw)
     except Exception as e:  # noqa: BLE001  type and frames only: the payload carries PII
         eid = new_error_id()
         log.error("webhook ndr failed error_id=%s %s", eid, describe(e))

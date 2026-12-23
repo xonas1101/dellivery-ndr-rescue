@@ -284,6 +284,29 @@ def test_create_refuses_a_webhook_row_that_already_has_a_conversation(monkeypatc
         assert [d["source"] for d in _received(s, sh.id)] == ["webhook"]
 
 
+def test_create_waits_for_the_shipment_lock_and_starts_nothing_when_busy(monkeypatch, mock_tms):
+    """Auto-start greets under this lock; the demo must not greet the same shipment beside it."""
+    from contextlib import contextmanager
+
+    from app.locks import LockBusy
+
+    *_, key, api = _setup(monkeypatch, mock_tms)
+    held = []
+
+    @contextmanager
+    def busy(tenant, awb, timeout=None):
+        held.append((tenant, awb))
+        raise LockBusy()
+        yield
+
+    monkeypatch.setattr(demo_mod, "shipment_lock", busy)
+    r = _create(api)
+    assert r.status_code == 503 and r.json() == {"detail": "tms_unavailable"}
+    assert held[0][0] == key_fingerprint(key)
+    with session_scope() as s:
+        assert s.exec(select(Shipment).where(Shipment.awb == held[0][1])).first() is None
+
+
 def test_create_tms_failure_is_503_and_stores_nothing(monkeypatch, mock_tms):
     from app.tms.client import TmsError
 

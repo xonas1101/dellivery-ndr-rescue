@@ -123,7 +123,15 @@ _PAIRS = [
                 r"|டெலிவரி|கட்டண" + _TA, _I)),
     ("money_back",
      re.compile(r"money|<amt>|pais[ae]|पैसा|पैसे|पैसों|रकम|பணம்|பணத்த" + _TA + r"|காச" + _TA, _I),
-     re.compile(r"back|return\w*|wapas|vapas|वापस|लौटा\w*|लौटाए\w*|திரும்ப" + _TA + r"|திருப்பி" + _TA, _I)),
+     re.compile(r"back|return\w*|wapas|vapas|lauta\w*|वापस|लौटा\w*|लौटाए\w*|திரும்ப" + _TA + r"|திருப்பி" + _TA, _I)),
+    # "We will return your full amount", "poora amount lauta denge". No bare "back": "come back for the
+    # amount" is about the courier.
+    ("amount_return",
+     re.compile(r"amount|rakam|raqam|राशि|रकम|अमाउंट|தொகை" + _TA, _I),
+     re.compile(r"return(?:ed|ing)?|wapas|vapas|lauta\w*|वापस|लौटा\w*|திரும்ப" + _TA + r"|திருப்பி" + _TA, _I)),
+    ("cancel_fee",
+     re.compile(r"cancel(?:led|ling|ed|ing)?|remove[ds]?|removing|drop(?:ped)?|hata\w*|रद्द|कैंसल|हटा\w*|ரத்து", _I),
+     re.compile(r"fees?|charges?|shulk|शुल्क|चार्ज|फीस|கட்டண" + _TA, _I)),
     ("amount_less",
      re.compile(r"<amt>", _I),
      re.compile(r"kam|less|off|कम|குறை" + _TA + r"|குறைச்சு", _I)),
