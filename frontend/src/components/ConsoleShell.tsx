@@ -16,7 +16,9 @@ import {
   deskReducer,
   deskView,
   describeDeskError,
-  reconcileBundle,
+  applyRead,
+  createReadOrder,
+  mergeRefresh,
   type DeskAction,
 } from "@/lib/desk";
 import type { InboxPage } from "@/lib/types";
@@ -138,6 +140,11 @@ function Console({ api }: { api: ConsoleApi }) {
   const [detailLive, setDetailLive] = useState<LiveStatus>({ mode: "off", error: false });
   const [traceOpen, setTraceOpen] = useState(false);
   const [highlightId, setHighlightId] = useState<number | null>(null);
+  // Reads of the open conversation overlap (load, write-back events, desk actions): an older
+  // answer that lands last must not undo a newer one.
+  const [reads] = useState(createReadOrder);
+  const bundleRef = useRef<Bundle | null>(null);
+  bundleRef.current = bundle;
 
   useEffect(() => {
     if (!selectedId) {
@@ -150,10 +157,12 @@ function Console({ api }: { api: ConsoleApi }) {
     setDetailError(null);
     setHighlightId(null);
     setBundle((b) => (b && b.detail.id === selectedId ? b : null));
+    const seq = reads.begin();
     Promise.all([api.getConversation(selectedId), fetchAllMessages(api, selectedId), fetchAllTimeline(api, selectedId)]).then(
       ([detail, m, t]) => {
         if (!live) return;
-        setBundle({ detail, messages: m.items, timeline: t.items });
+        const outdated = reads.land(seq);
+        setBundle((cur) => mergeRefresh(cur, { detail, messages: m.items, timeline: t.items }, outdated));
         setDetailLoading(false);
       },
       (e: unknown) => {
@@ -165,7 +174,7 @@ function Console({ api }: { api: ConsoleApi }) {
     return () => {
       live = false;
     };
-  }, [api, selectedId, detailNonce]);
+  }, [api, reads, selectedId, detailNonce]);
 
   // A quiet re-read of the detail only (ops list, shipment) after write-back events.
   const detailTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -174,20 +183,23 @@ function Console({ api }: { api: ConsoleApi }) {
       if (detailTimer.current) return;
       detailTimer.current = setTimeout(() => {
         detailTimer.current = null;
+        const seq = reads.begin();
         api.getConversation(id).then(
-          (d) => setBundle((b) => (b && b.detail.id === id ? { ...b, detail: d } : b)),
+          (detail) => {
+            if (bundleRef.current?.detail.id !== id) return;
+            const outdated = reads.land(seq);
+            setBundle((cur) => applyRead(cur, { detail }, outdated));
+          },
           () => undefined,
         );
       }, DETAIL_REFRESH_MS);
     },
-    [api],
+    [api, reads],
   );
   useEffect(() => () => void (detailTimer.current && clearTimeout(detailTimer.current)), []);
 
   // One feed per open conversation, from the detail's cursor (C6.1). Rows already loaded are
   // primed into the dedupe set, so the stream's look-back re-sends are dropped.
-  const bundleRef = useRef<Bundle | null>(null);
-  bundleRef.current = bundle;
   const bundleId = bundle?.detail.id ?? null;
   useEffect(() => {
     const b = bundleRef.current;
@@ -237,14 +249,18 @@ function Console({ api }: { api: ConsoleApi }) {
   // re-read from the server and merged with what the stream delivered meanwhile.
   const reconcile = useCallback(
     (id: string) => {
+      const seq = reads.begin();
       Promise.all([api.getConversation(id), fetchAllMessages(api, id), fetchAllTimeline(api, id)]).then(
-        ([detail, m, t]) =>
-          setBundle((cur) => (cur && cur.detail.id === id ? reconcileBundle(cur, { detail, messages: m.items, timeline: t.items }) : cur)),
+        ([detail, m, t]) => {
+          if (bundleRef.current?.detail.id !== id) return;
+          const outdated = reads.land(seq);
+          setBundle((cur) => applyRead(cur, { detail, messages: m.items, timeline: t.items }, outdated));
+        },
         () => undefined,
       );
       scheduleListRefresh();
     },
-    [api, scheduleListRefresh],
+    [api, reads, scheduleListRefresh],
   );
 
   const runDesk = useCallback(
@@ -261,6 +277,7 @@ function Console({ api }: { api: ConsoleApi }) {
           return true;
         }
         const r = action === "takeover" ? await api.takeover(id) : await api.handBack(id);
+        if (bundleRef.current?.detail.id === id) reads.supersede();
         setBundle((cur) => (cur && cur.detail.id === id ? { ...cur, detail: applyControl(cur.detail, r) } : cur));
         dispatch({ type: "control_ok", conversationId: id, action, response: r });
         reconcile(id);
@@ -277,7 +294,7 @@ function Console({ api }: { api: ConsoleApi }) {
         return false;
       }
     },
-    [api, reconcile],
+    [api, reads, reconcile],
   );
 
   const dview = bundle ? deskView(bundle.detail, desk.deskUser, desk.notMe) : null;

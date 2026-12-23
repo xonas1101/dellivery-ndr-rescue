@@ -7,6 +7,8 @@ import { formatTimeIST, langTag } from "@/lib/format";
 import { hasMasked } from "@/lib/masked";
 import type { Language, Message, SlotOption } from "@/lib/types";
 import { MaskedText } from "./MaskedText";
+import { useChatVoice } from "./useChatVoice";
+import { MicButton, VoiceRow } from "./VoiceControls";
 import { WaitText } from "./WaitText";
 
 /**
@@ -23,6 +25,8 @@ export function CustomerPhone({
   note,
   onSend,
   empty,
+  voiceOn,
+  onVoice,
 }: {
   language: Language;
   messages: Message[];
@@ -36,11 +40,15 @@ export function CustomerPhone({
   onSend: (text: string) => Promise<boolean>;
   /** Shown instead of messages when there is no conversation. */
   empty?: string;
+  /** Speak new agent replies in this chat (F-06). Off until the user turns it on. */
+  voiceOn: boolean;
+  onVoice: (on: boolean) => void;
 }) {
   const copy = CHAT_COPY[language];
   const tag = langTag(language);
   const [draft, setDraft] = useState("");
   const listRef = useRef<HTMLOListElement>(null);
+  const voice = useChatVoice({ messages, language, voiceOn, setDraft });
 
   const count = messages.length + pending.length;
   const prevCount = useRef(0);
@@ -52,9 +60,15 @@ export function CustomerPhone({
     prevCount.current = count;
   }, [scrollKey, count]);
 
+  const sendChip = (text: string) => {
+    voice.endListening();
+    void onSend(text);
+  };
+
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!canSend || !draft.trim()) return;
+    voice.endListening();
     const text = draft;
     if (await onSend(text)) setDraft((d) => (d === text ? "" : d));
   };
@@ -95,11 +109,18 @@ export function CustomerPhone({
         {options.length ? (
           <div className="chips chips--scroll" role="group" aria-label={copy.days}>
             {options.map((o) => (
-              <button key={`${o.date}-${o.slot}`} type="button" className="chip" disabled={!canSend} onClick={() => void onSend(o.text)}>
+              <button key={`${o.date}-${o.slot}`} type="button" className="chip" disabled={!canSend} onClick={() => sendChip(o.text)}>
                 {o.label}
               </button>
             ))}
           </div>
+        ) : null}
+        {voice.interim ? (
+          <p className="phone__interim">{voice.interim}</p>
+        ) : voice.mic === "listening" ? (
+          <p className="phone__interim" lang="en">
+            Listening…
+          </p>
         ) : null}
         <form className="phone__composer" onSubmit={submit}>
           <label htmlFor="wa-text" className="sr-only">
@@ -115,10 +136,22 @@ export function CustomerPhone({
             disabled={!canSend && !draft}
             autoComplete="off"
           />
+          {voice.canListen ? (
+            <MicButton language={language} state={voice.mic} speaking={voice.speaking} canSend={canSend} onClick={voice.toggleMic} />
+          ) : null}
           <button type="submit" className="phone__send" disabled={!canSend || !draft.trim()}>
             {copy.send}
           </button>
         </form>
+        <VoiceRow
+          canListen={voice.canListen}
+          canSpeak={voice.canSpeak}
+          voiceOn={voiceOn}
+          speaking={voice.speaking}
+          onVoice={onVoice}
+          onStop={voice.stopSpeaking}
+          notes={voice.notes}
+        />
         {note ? (
           <p className="phone__note" lang="en">
             <WaitText note={note} />

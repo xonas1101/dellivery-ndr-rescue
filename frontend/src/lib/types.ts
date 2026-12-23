@@ -227,6 +227,32 @@ export interface ConversationDetail extends InboxItem {
   cursor: string;
 }
 
+/** C6.9 `tenants[]`: counters of one TMS key since the server process started. */
+export interface TmsHealthTenant {
+  /** One-way key fingerprint (12 hex), never the key. */
+  tenant: string;
+  role: "ours" | "eval";
+  requests: number;
+  retries: number;
+  rate_limited: number;
+  server_errors: number;
+  network_errors: number;
+  replays: number;
+  budget_skips: number;
+  pincode_cache_hits: number;
+  last_error_at: string | null;
+  /** `null` with a non-null `last_error_at` means a network error. */
+  last_error_status: number | null;
+  limiter: { capacity: number; free: number; paused_until: string | null; write_waiters: number };
+}
+
+/** C6.9 response. */
+export interface TmsHealthResponse {
+  tenants: TmsHealthTenant[];
+  since: string;
+  generated_at: string;
+}
+
 /** C6.5 message item. */
 export interface Message {
   id: number;

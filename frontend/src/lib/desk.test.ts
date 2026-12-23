@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ApiError } from "./api/client";
+import { ApiError, isUncertain } from "./api/client";
 import * as F from "./api/fixtures";
 import { HttpConsoleApi } from "./api/http";
 import {
@@ -7,7 +7,9 @@ import {
   MAX_OPS_TEXT,
   addSentMessage,
   applyControl,
+  applyRead,
   confirmCopy,
+  createReadOrder,
   deskReducer,
   deskView,
   describeDeskError,
@@ -134,6 +136,37 @@ describe("describeDeskError: every C6.5/C6.7 error path, parsed from the C6.2 fi
     expect(info).toMatchObject({ nothingSent: false, reload: true, retryable: true, keepDraft: true });
     expect(info.body).toMatch(/may or may not/);
   });
+  it.each<[string, () => Promise<Response>]>([
+    ["no answer", async () => Promise.reject(new TypeError("fetch failed"))],
+    ["502 without a code", async () => new Response("<html>Bad gateway</html>", { status: 502 })],
+    ["201 with an unreadable body", async () => new Response("<html>", { status: 201 })],
+    ["500 internal_error", async () => new Response(JSON.stringify(F.C6_2_ERRORS.internal_error.body), { status: 500 })],
+  ])("send, %s: Not confirmed, never Not sent, and a reload", async (_name, fetch) => {
+    const e = await new HttpConsoleApi({ fetch }).sendOpsMessage(D.id, "hello").catch((x: unknown) => x);
+    const info = describeDeskError("send", e);
+    expect(info).toMatchObject({ title: "Not confirmed.", nothingSent: false, reload: true, keepDraft: true });
+    expect(info.body).toMatch(/may or may not have been stored/);
+    expect(info.body).toMatch(/check it before sending again/);
+    expect(info.body).not.toMatch(/nothing (?:was sent|changed)|not sent/i);
+  });
+  it("send, every clear refusal: the title says Not sent", async () => {
+    const { internal_error: _i, ...refusals } = F.C6_2_ERRORS;
+    for (const [name, fx] of Object.entries(refusals)) {
+      const e = await errorOf(fx);
+      expect(isUncertain(e as ApiError), name).toBe(false);
+      const info = describeDeskError("send", e);
+      expect(info.title, name).toMatch(/^Not sent[.:]/);
+      expect(info.nothingSent, name).toBe(true);
+    }
+    expect(describeDeskError("send", new ApiError("x", 503, "console_auth_not_configured")).title).toBe("Not sent.");
+  });
+  it("takeover and hand-back without a usable answer: not confirmed, and a reload", () => {
+    for (const e of [new ApiError("x", null, "network_error"), new ApiError("x", 502, null), new ApiError("x", 200, "bad_response")]) {
+      const info = describeDeskError("takeover", e);
+      expect(info).toMatchObject({ title: "Take over not confirmed.", reload: true, retryable: true });
+      expect(info.body).toMatch(/check who holds it/);
+    }
+  });
   it("an unknown 5xx is retryable; a non-ApiError still yields text", () => {
     expect(describeDeskError("takeover", new ApiError("x", 502, null))).toMatchObject({ retryable: true });
     expect(describeDeskError("takeover", new Error("boom")).body).toBeTruthy();
@@ -232,6 +265,45 @@ describe("applying server answers", () => {
     expect(r.detail.agent_paused).toBe(true);
     expect(r.messages.map((m) => m.id)).toEqual([118, 119, 120]);
     expect(r.timeline).toHaveLength(F.C6_6_TIMELINE.items.length);
+  });
+});
+
+describe("console reads that overlap (R-07 L4)", () => {
+  const start = (): Bundle => ({ detail: { ...D, agent_paused: false, taken_over_by: null }, messages: F.C6_5_MESSAGES.items.slice(0, 1), timeline: [] });
+  const held = { ...F.C6_7_CONTROL, agent_paused: true, taken_over_by: "ops" };
+  const free = { ...held, agent_paused: false, taken_over_by: null };
+
+  it("quick takeover and hand-back: the takeover's read landing last does not show taken over", () => {
+    const order = createReadOrder();
+    let b: Bundle | null = start();
+    b = { ...b, detail: applyControl(b.detail, held) };
+    order.supersede();
+    const first = order.begin();
+    const firstRead = { detail: applyControl(D, held), messages: F.C6_5_MESSAGES.items.slice(0, 2), timeline: F.C6_6_TIMELINE.items };
+    b = { ...b, detail: applyControl(b.detail, free) };
+    order.supersede();
+    const second = order.begin();
+    b = applyRead(b, { detail: applyControl(D, free) }, order.land(second));
+    b = applyRead(b, firstRead, order.land(first));
+    expect(b!.detail).toMatchObject({ agent_paused: false, taken_over_by: null });
+    // Its rows are still used.
+    expect(b!.messages).toHaveLength(2);
+    expect(b!.timeline).toHaveLength(F.C6_6_TIMELINE.items.length);
+  });
+  it("a read from before an action is outdated as soon as the action's answer is in, even if the next read fails", () => {
+    const order = createReadOrder();
+    const read = order.begin();
+    order.supersede();
+    expect(order.land(read)).toBe(true);
+  });
+  it("reads in order are used; a read of another conversation changes nothing", () => {
+    const order = createReadOrder();
+    const [a, c] = [order.begin(), order.begin()];
+    expect([order.land(a), order.land(c), order.land(a)]).toEqual([false, false, true]);
+    const b = start();
+    expect(applyRead(b, { detail: applyControl(D, held) }, false)!.detail.taken_over_by).toBe("ops");
+    expect(applyRead(b, { detail: { ...D, id: "other" } }, false)).toBe(b);
+    expect(applyRead(null, { detail: D }, false)).toBeNull();
   });
 });
 

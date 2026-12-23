@@ -9,6 +9,7 @@ import type {
   MetricsResponse,
   OpsSendResponse,
   TimelinePage,
+  TmsHealthResponse,
 } from "../types";
 import { ApiError, type ApiErrorExtras, type ConsoleApi } from "./client";
 
@@ -205,6 +206,10 @@ export class HttpConsoleApi implements ConsoleApi {
     if (query.tenant) p.set("tenant", query.tenant);
     const s = p.toString();
     return this.request(`/metrics${s ? `?${s}` : ""}`);
+  }
+
+  getTmsHealth(): Promise<TmsHealthResponse> {
+    return this.request("/tms-health");
   }
 
   getChanges(after: string, conversationId?: string, limit?: number): Promise<ChangesResponse> {

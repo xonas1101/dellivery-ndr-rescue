@@ -10,6 +10,7 @@ import type {
   MetricsResponse,
   OpsSendResponse,
   TimelinePage,
+  TmsHealthResponse,
 } from "../types";
 
 /** C6.3 "Response 200". */
@@ -185,6 +186,51 @@ export const C6_8_METRICS: MetricsResponse = {
   writeback: { ops: { pending: 1, succeeded: 20, verified: 3, rejected: 1, failed: 0 }, blocked_duplicates: 1, duplicate_reattempt_ndrs: 0, resumed_ok: 2 },
   targets: { reattempt_success: 0.7, median_time_to_resolve_s: 7200, first_contact_within_30m: 0.95, first_contact_from_ingest_within_30m: 0.95, inr_per_rescue: 10, duplicate_reattempt_ndrs: 0 },
   assumptions: { rto_cost_inr: 175, message_cost_inr: 0.0, rescued: "reattempt, address_update or prepaid written to the TMS", rto_requested_rate: "customers who chose RTO / conversations started; not the actual RTO rate" },
+};
+
+/** C6.9 "Response 200" (contract v2.6). */
+export const C6_9_TMS_HEALTH: TmsHealthResponse = {
+  tenants: [
+    {
+      tenant: "a1b2c3d4e5f6",
+      role: "ours",
+      requests: 212,
+      retries: 9,
+      rate_limited: 1,
+      server_errors: 7,
+      network_errors: 1,
+      replays: 3,
+      budget_skips: 4,
+      pincode_cache_hits: 11,
+      last_error_at: "2026-12-23T05:58:10Z",
+      last_error_status: 500,
+      limiter: { capacity: 28, free: 19, paused_until: null, write_waiters: 0 },
+    },
+    {
+      tenant: "0f9e8d7c6b5a",
+      role: "eval",
+      requests: 3,
+      retries: 0,
+      rate_limited: 0,
+      server_errors: 0,
+      network_errors: 0,
+      replays: 0,
+      budget_skips: 0,
+      pincode_cache_hits: 0,
+      last_error_at: null,
+      last_error_status: null,
+      limiter: { capacity: 28, free: 25, paused_until: null, write_waiters: 0 },
+    },
+  ],
+  since: "2026-12-23T04:00:00Z",
+  generated_at: "2026-12-23T06:00:00Z",
+};
+
+/** C6.9 "Before the first TMS call of the process". */
+export const C6_9_TMS_HEALTH_EMPTY: TmsHealthResponse = {
+  tenants: [],
+  since: "2026-12-23T04:00:00Z",
+  generated_at: "2026-12-23T04:00:05Z",
 };
 
 /** C7.1 example frame (text/event-stream). */

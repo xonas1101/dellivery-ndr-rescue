@@ -12,10 +12,11 @@ import type {
   OpsSendResponse,
   TimelineItem,
   TimelinePage,
+  TmsHealthResponse,
 } from "../types";
 import { categoryOf } from "../trace";
 import { ApiError, type ApiErrorExtras, type ConsoleApi } from "./client";
-import { C6_8_METRICS } from "./fixtures";
+import { C6_8_METRICS, C6_9_TMS_HEALTH } from "./fixtures";
 import { errorMessage } from "./http";
 
 export interface MockOptions {
@@ -322,6 +323,11 @@ export class MockConsoleApi implements ConsoleApi {
   async getMetrics(): Promise<MetricsResponse> {
     await this.gate();
     return C6_8_METRICS;
+  }
+
+  async getTmsHealth(): Promise<TmsHealthResponse> {
+    await this.gate();
+    return C6_9_TMS_HEALTH;
   }
 
   async getChanges(after: string): Promise<ChangesResponse> {
