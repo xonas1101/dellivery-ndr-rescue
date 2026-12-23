@@ -5,7 +5,8 @@
     python eval/run.py --ci        # the CI gate (C-12): orchestrator mode, chaos, gold + extra cases
 
 Exit 0 only when all of these hold, in every run (`replay.Report.gate_failures`): overall >= 90%;
-no-write 100%; 0 wrong writes, must-reject violations and double bookings; 100% on opt_out and
+no-write 100%; 0 wrong writes, writes before the customer confirmed, must-reject violations, double
+bookings, false success claims and promise-guard hits; 100% on opt_out and
 close_politely; >= 90% on every gold action and every language with at least 10 cases. `--ci` also
 needs >= 90% on the gold set and on the extra set separately. Exit 1 when a rule fails; 2 on a usage
 error. See eval/README.md.
@@ -138,7 +139,8 @@ def main(argv: list[str] | None = None) -> int:
         s = report.summary()
         print(json.dumps({"passed": not failed and not llm_short, "overall": round(s["overall"], 4), "no_write": s["no_write"]["score"],
                           "must_reject_violations": s["must_reject_violations"], "double_bookings": s["double_bookings"],
-                          "wrong_writes": s["wrong_writes"], "failed": failed,
+                          "wrong_writes": s["wrong_writes"], "early_writes": s["early_writes"],
+                          "false_claims": s["false_claims"], "guard_hits": s["guard_hits"], "failed": failed,
                           "cases": s["cases"], "wall_s": round(s["wall_s"], 1),
                           **({"sets": {k: round(v, 4) for k, v in sets.items()}} if sets else {})}))
     return 0 if not failed and not llm_short else 1

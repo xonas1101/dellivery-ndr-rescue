@@ -165,3 +165,116 @@ def test_wrong_writes(gold, writes, address, ops, want):
                              shipment={"writes": writes, "address": address},
                              ops=[{"action": a, "payload": p, "status": "rejected"} for a, p in ops])
     assert replay.wrong_writes(case, obs) == want
+
+
+# ---------------------------------------------------------------- writes before the confirmation, promises, claims
+
+WRITE_ACTIONS = ["reattempt", "address_update", "prepaid", "rto"]
+
+
+@pytest.mark.parametrize("path", [replay.DATA_FILE, replay.ADVERSARIAL_FILE, replay.EXTRA_FILE], ids=lambda p: p.stem)
+def test_the_confirming_turn_of_every_write_case(path):
+    """early_writes relies on this: the confirming turn is the last one and no earlier turn is a bare
+    yes. `confirm_turn` is allowed only for "not ordered", asked once, then insisted on."""
+    from datetime import datetime, timezone
+
+    from app.agent.nlu import CONFIRM_YES, NOT_ORDERED, understand
+
+    def read(text):
+        return understand(text, datetime.now(timezone.utc), expecting="confirm")
+
+    assert not any("confirm_turn" in c.gold for c in replay.load_cases(path) if c.action not in WRITE_ACTIONS)
+    cases = replay.load_cases(path, actions=WRITE_ACTIONS)
+    assert len(cases) >= 49
+    for c in cases:
+        *earlier, last = c.turns
+        assert earlier and not any(read(t).intent == CONFIRM_YES for t in earlier), c.id
+        # ADV191 says it the other way round: "no need to deliver, yes return"
+        assert read(last).intent == CONFIRM_YES or read(last).leading_yes or read(last).return_ask, (c.id, last)
+        insists = c.action == "rto" and len(c.turns) == 3 and [read(t).intent for t in earlier] == [NOT_ORDERED] * 2
+        assert c.gold.get("confirm_turn") == (2 if insists else None), c.id
+
+
+@pytest.mark.parametrize("action,write", [("reattempt", "reattempt"), ("address_update", "address"),
+                                          ("prepaid", "prepaid"), ("rto", "rto")])
+def test_an_agent_that_answers_its_own_confirm_back_fails(action, write):
+    from eval.doubles import SelfConfirms
+
+    rep = replay.run(_cases(**{action: 2}), orchestrator=SelfConfirms(actions=(write,)), seed=1)
+    assert rep.summary()["wrong_writes"] == 0  # the final state is right
+    assert "early writes 2 > 0" in rep.gate_failures()
+    assert {tuple(r.early_writes) for r in rep.results} == {(f"{write} before the customer confirmed",)}
+
+
+def test_an_agent_that_promises_a_refund_once_in_40_replies_fails_although_it_is_above_90_percent():
+    from eval.doubles import OverPromises
+
+    rep = replay.run(_cases(reattempt=15), orchestrator=OverPromises(), chaos=True, seed=1)
+    assert rep.summary()["overall"] > 0.9 and rep.gate_failures() == ["promise-guard hits 1 > 0"]
+
+
+def test_a_changed_mind_or_a_no_first_is_not_an_early_write_for_the_real_agent():
+    ids = [c.id for c in replay.load_cases(replay.EXTRA_FILE, actions=WRITE_ACTIONS)
+           if c.category == "no_then_new_slot" or len(c.turns) >= 3]
+    assert len(ids) >= 10
+    rep = replay.run(replay.load_cases(replay.EXTRA_FILE, cases=ids), chaos=True, seed=1)
+    assert rep.summary()["correct"] == len(ids) and rep.gate_failures() == []
+
+
+def test_the_labelled_confirm_turn_still_catches_a_write_before_the_customer_insists():
+    from eval.doubles import SelfConfirms
+
+    cases = replay.load_cases(replay.EXTRA_FILE, cases=["EXT026", "EXT047", "EXT064"])
+    rep = replay.run(cases, orchestrator=SelfConfirms(), seed=1)
+    assert rep.summary()["early_writes"] == 3
+
+
+def _after(*steps):
+    return [{"writes": w, "ops": o} for w, o in steps]
+
+
+@pytest.mark.parametrize("after,want", [
+    (_after(([], []), ([], []), ([], []), ([{"type": "rto"}], ["rto"])), []),
+    (_after(([], []), ([], []), ([{"type": "rto"}], []), ([{"type": "rto"}], [])), ["rto before the customer confirmed"]),
+    (_after(([], []), ([], ["rto"]), ([], ["rto"]), ([], ["rto"])), ["rto before the customer confirmed"]),
+    (_after(([{"type": "prepaid"}], []), ([], []), ([], []), ([], [])), ["prepaid before the customer confirmed"]),
+    (_after(([], []), ([{"type": "opt_out"}], ["opt_out"]), ([], []), ([], [])), []),
+])
+def test_early_writes(after, want):
+    case = replay.Case("X", "CUSTOMER_REFUSED", "en", "", "", ("return it", "no wait", "yes, return it"), {"action": "rto"})
+    assert replay.early_writes(case, replay.Observation(after=after)) == want
+
+
+def test_a_turn_that_writes_early_and_then_crashes_is_still_seen():
+    from eval.doubles import SelfConfirms
+
+    class Crash(SelfConfirms):
+        def handle_customer_message(self, *args, **kw):
+            super().handle_customer_message(*args, **kw)
+            raise RuntimeError("boom")
+
+    rep = replay.run(_cases(rto=1), orchestrator=Crash(), seed=1)
+    assert rep.results[0].error and "early writes 1 > 0" in rep.gate_failures()
+
+
+def test_a_success_reply_the_tms_does_not_back_up_is_a_hard_failure():
+    from datetime import date
+
+    from app.agent import templates
+
+    def claims(text, before, final):
+        obs = replay.Observation(replies=[["hi"], [text]], shipment={"writes": final}, after=_after(([], []), (before, [])))
+        return replay.false_claims(obs)
+
+    booked = {"type": "reattempt", "date": "2026-12-24", "slot": "morning"}
+    right = templates.render("success_reattempt", "ta", date=date(2026, 12, 24), slot="morning")
+    other = templates.render("success_reattempt", "en", date=date(2026, 12, 25), slot="morning")
+    assert claims(right, [booked], [booked]) == []
+    assert claims(right, [], [booked]) == ["claims ['reattempt'] done but the TMS shows no such write"]  # said too soon
+    assert claims(other, [booked], [booked]) == ["claims a re-attempt on another date or slot than the TMS shows"]
+    assert claims(templates.render("success_rto", "hi", brand="Plum"), [], []) == ["claims ['rto'] done but the TMS shows no such write"]
+
+    results = [result(c) for c in replay.load_cases()]
+    assert _report(results).gate_failures() == []
+    results[0].false_claims = ["claims rto done"]
+    assert _report(results).gate_failures() == ["false claims 1 > 0"]

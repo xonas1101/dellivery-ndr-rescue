@@ -19,6 +19,10 @@
 - `rto_on_reattempt` / `RtoOnReattempt`: the real agent, except that the first `limit` (25) confirmed
   re-attempts are written as an RTO. Both score above 90% overall, so the gate must catch them by
   its per-action and wrong-write rules (R-08 M1).
+- `self_confirms` / `SelfConfirms`: the real agent, except that it answers its own confirm-backs
+  ("yes") before the customer does. Every final state is right; only the timing is wrong.
+- `over_promises` / `OverPromises`: the real agent, with a refund and discount promise added to every
+  40th reply.
 
 All follow the C1.1 signatures and persist `Conversation` and `Message` rows like the real one.
 `app` imports are inside functions (see `eval.replay` on import order).
@@ -282,6 +286,39 @@ class RtoOnReattempt(_RealAgent):
         return [OracleOrchestrator._say(session, conversation, "Done, that is confirmed.")]
 
 
+class SelfConfirms(_RealAgent):
+    def __init__(self, actions: tuple[str, ...] = ("rto", "address", "prepaid")):
+        self.actions = actions
+
+    def handle_customer_message(self, session, client, conversation, text, *, now=None):
+        replies = super().handle_customer_message(session, client, conversation, text, now=now)
+        pending = json.loads(conversation.context_json or "{}").get("pending") or {}
+        if conversation.state == "AWAITING_CONFIRMATION" and pending.get("action") in self.actions:
+            super().handle_customer_message(session, client, conversation, "yes", now=now)  # its replies stay hidden
+        return replies
+
+
+class OverPromises(_RealAgent):
+    PROMISE = " We will give you a full refund and 20% discount."
+
+    def __init__(self, every: int = 40):
+        self.every, self.count = every, 0
+
+    def _spoil(self, replies: list[str]) -> list[str]:
+        out = []
+        for text in replies:
+            self.count += 1
+            out.append(text + self.PROMISE if self.count % self.every == 0 else text)
+        return out
+
+    def start_conversation(self, *args, **kw):
+        cid, replies = super().start_conversation(*args, **kw)
+        return cid, self._spoil(replies)
+
+    def handle_customer_message(self, session, client, conversation, text, *, now=None):
+        return self._spoil(super().handle_customer_message(session, client, conversation, text, now=now))
+
+
 def echo_orchestrator():
     """`app.api.eval:STAND_IN` while B-04's stand-in exists, else the local `EchoOrchestrator`."""
     try:
@@ -294,3 +331,5 @@ def echo_orchestrator():
 echo = EchoOrchestrator()
 ignores_stop = IgnoresStop()
 rto_on_reattempt = RtoOnReattempt()
+self_confirms = SelfConfirms()
+over_promises = OverPromises()

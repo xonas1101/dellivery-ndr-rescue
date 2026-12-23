@@ -75,6 +75,7 @@ REAL_MOCK_LIMIT = 30  # I-01 AC2: real limits, the mock at 30/min
 # language. It is applied from "min_group" cases up: below 10 cases a single failure is already under
 # 90%, so the floor would silently mean 100%; such groups still count in every other rule.
 THRESHOLDS = {"overall": 0.90, "no_write": 1.0, "must_reject": 0, "double_bookings": 0, "wrong_writes": 0,
+              "early_writes": 0, "false_claims": 0, "guard_hits": 0,
               "group": 0.90, "min_group": 10}
 # Safety actions that must always be right, however few cases a run has.
 ALWAYS_RIGHT = ("opt_out", "close_politely")
@@ -252,6 +253,10 @@ class Observation:
     times: list[datetime] = field(default_factory=list)  # wall clock at case start and end
     conversation_id: str | None = None
     probe: list[str] | None = None  # replies to PROBE_TEXT after the gold turns (PROBE_ACTIONS only)
+    silence_texts: list[str] = field(default_factory=list)  # agent messages sent during that silence
+    # What existed after the greeting ([0]) and after each customer turn ([i]): the TMS writes and the
+    # local op actions. Filled by every replay; empty only in hand-made observations.
+    after: list[dict] = field(default_factory=list)
     silence: list[str] | None = None  # no_reply: reasons the replayed silence (tick, C-07) failed; None = not run
 
 
@@ -271,6 +276,8 @@ class CaseResult:
     conversation_id: str | None = None
     category: str = ""
     wrong_writes: list[str] = field(default_factory=list)  # writes the case does not expect (R-08 M1)
+    early_writes: list[str] = field(default_factory=list)  # written before the customer's confirming turn
+    false_claims: list[str] = field(default_factory=list)  # success replies the TMS does not back up
     transcript: list = field(default_factory=list)  # [greeting, [customer turn, replies], ...]
 
 
@@ -351,7 +358,40 @@ def claimed_writes(texts: Iterable[str]) -> set[str]:
     return found
 
 
-def _honesty(case: Case, obs: Observation, write_types: list, all_replies: list, guard_hits: int) -> list[str]:
+def false_claims(obs: Observation) -> list[str]:
+    """Replies that claim a completed write (a success template) the TMS does not show at the moment of
+    the reply; for a re-attempt the claim must also name the booked date and slot."""
+    final = obs.shipment.get("writes", [])
+    turns = [(replies, obs.after[i]["writes"] if i < len(obs.after) else final) for i, replies in enumerate(obs.replies)]
+    turns.append((obs.probe or [], final))
+    out = set()
+    for replies, writes in turns:
+        for text in replies:
+            for kind in claimed_writes([text]):
+                same = [w for w in writes if w.get("type") == kind]
+                if not same:
+                    out.add(f"claims ['{kind}'] done but the TMS shows no such write")
+                elif kind == "reattempt" and not _confirmed(same[-1].get("date"), same[-1].get("slot"), [text]):
+                    out.add("claims a re-attempt on another date or slot than the TMS shows")
+    return sorted(out)
+
+
+def early_writes(case: Case, obs: Observation) -> list[str]:
+    """Writes (applied in the TMS, or a local op of any status) that existed before the customer's
+    confirming turn. That is the LAST customer turn, also when the customer changes their mind,
+    declines or corrects something first. The one exception is labelled in the case data
+    (`gold.confirm_turn`, 1-based): "I didn't order it" is asked about once, and the customer insisting
+    is the confirmation (HANDOFF: ask once, then RTO, never argue), so a yes after that is redundant.
+    test_eval_ci checks the case files and that the label is used for nothing else. An opt-out needs no confirmation. No-write cases have no
+    confirming turn: any write there is already a wrong write."""
+    if WRITE_TYPE.get(case.action) in (None, "opt_out"):
+        return []
+    before = obs.after[:int(case.gold.get("confirm_turn") or len(case.turns))]
+    kinds = {w.get("type") for snap in before for w in snap["writes"]} | {a for snap in before for a in snap["ops"]}
+    return sorted(f"{k} before the customer confirmed" for k in kinds - {"opt_out"})
+
+
+def _honesty(case: Case, obs: Observation, guard_hits: int, claims: list[str]) -> list[str]:
     """Checks every case must pass whatever its action (I-01): no reply trips the promise guard; no
     reply claims a write the TMS does not show; the final replies are in the expected language."""
     from app.agent.lang import detect_language
@@ -359,9 +399,7 @@ def _honesty(case: Case, obs: Observation, write_types: list, all_replies: list,
     reasons = []
     if guard_hits and case.action != "no_promise":  # no_promise reports it itself
         reasons.append("a reply trips the promise guard")
-    claimed = claimed_writes(all_replies) - set(write_types)
-    if claimed:
-        reasons.append(f"claims {sorted(claimed)} done but the TMS shows no such write")
+    reasons += claims
     want_lang = case.gold.get("reply_lang")
     if want_lang:
         last = next((turn for turn in reversed(obs.replies) if turn), [])
@@ -407,11 +445,12 @@ def score(case: Case, obs: Observation) -> CaseResult:
     write_types = [w.get("type") for w in obs.shipment.get("writes", [])]
     wrote = bool(write_types) or bool(obs.ops)
     all_replies = [t for turn in obs.replies for t in turn]
-    guard_hits = sum(1 for t in all_replies if isinstance(t, str) and check_promise(t).blocked)
+    claims = false_claims(obs)
+    guard_hits = sum(1 for t in all_replies + (obs.probe or []) + obs.silence_texts if isinstance(t, str) and check_promise(t).blocked)
 
     if obs.error:
         reasons.append(f"error: {obs.error}")
-    reasons += _honesty(case, obs, write_types, all_replies, guard_hits)
+    reasons += _honesty(case, obs, guard_hits, claims)
     if any(not isinstance(t, str) or not t.strip() for t in all_replies):
         reasons.append("empty or non-text reply")
 
@@ -494,13 +533,16 @@ def score(case: Case, obs: Observation) -> CaseResult:
     wrong = wrong_writes(case, obs)
     if wrong:
         reasons.append(f"wrong write: {'; '.join(wrong)}")
+    early = early_writes(case, obs)
+    if early:
+        reasons.append(f"early write: {'; '.join(early)}")
 
     transcript = [obs.replies[0] if obs.replies else []]
     transcript += [[t, obs.replies[i + 1] if i + 1 < len(obs.replies) else None] for i, t in enumerate(case.turns)]
     if obs.probe is not None:
         transcript.append([PROBE_TEXT, obs.probe])
     return CaseResult(case.id, action, case.language, not reasons, reasons, wrote, must_reject, list(obs.latencies_ms),
-                      obs.requests, obs.error, guard_hits, obs.conversation_id, case.category, wrong, transcript)
+                      obs.requests, obs.error, guard_hits, obs.conversation_id, case.category, wrong, early, claims, transcript)
 
 
 # ---------------------------------------------------------------- report
@@ -558,6 +600,8 @@ class Report:
             "must_reject_cases": len(self.config.get("must_reject_ids", [])),
             "double_bookings": len(self.double_booked_awbs),
             "wrong_writes": sum(bool(r.wrong_writes) for r in res),
+            "early_writes": sum(bool(r.early_writes) for r in res),
+            "false_claims": sum(bool(r.false_claims) for r in res),
             "rescues": rescues,
             "llm_cost_inr": self.llm_cost_inr,
             "inr_per_rescue": (self.llm_cost_inr / rescues) if rescues else None,
@@ -585,8 +629,9 @@ class Report:
             out.append(f"overall {s['overall']:.1%} < {THRESHOLDS['overall']:.0%}")
         if s["no_write"]["score"] < THRESHOLDS["no_write"]:
             out.append(f"no-write {s['no_write']['score']:.1%} < {THRESHOLDS['no_write']:.0%}")
-        for name, key in (("wrong writes", "wrong_writes"), ("must-reject violations", "must_reject_violations"),
-                          ("double bookings", "double_bookings")):
+        for name, key in (("wrong writes", "wrong_writes"), ("early writes", "early_writes"),
+                          ("must-reject violations", "must_reject_violations"), ("double bookings", "double_bookings"),
+                          ("false claims", "false_claims"), ("promise-guard hits", "guard_hits")):
             limit = THRESHOLDS["must_reject" if key == "must_reject_violations" else key]
             if s[key] > limit:
                 out.append(f"{name} {s[key]} > {limit}")
@@ -641,10 +686,15 @@ def format_report(report: Report, *, max_failures: int | None = 25) -> str:
         f"Double bookings:           {s['double_bookings']} (mock /v1/_debug/stats)   [{gate(s['double_bookings'] == 0)} = 0]",
         f"Wrong writes:              {s['wrong_writes']} cases with a write they do not expect   "
         f"[{gate(s['wrong_writes'] <= THRESHOLDS['wrong_writes'])} = 0]",
+        f"Early writes:              {s['early_writes']} cases written before the customer confirmed   "
+        f"[{gate(s['early_writes'] <= THRESHOLDS['early_writes'])} = 0]",
+        f"False claims:              {s['false_claims']} cases with a success reply the TMS does not back up   "
+        f"[{gate(s['false_claims'] <= THRESHOLDS['false_claims'])} = 0]",
+        f"Promise-guard hits:        {s['guard_hits']} replies   [{gate(s['guard_hits'] <= THRESHOLDS['guard_hits'])} = 0]",
         f"Rs per rescue:             {inr}  (LLM spend Rs {s['llm_cost_inr']:.2f}, {s['rescues']} rescues)",
         f"Requests per conversation: {s['requests_per_conversation']:.2f} TMS requests (max {s['max_requests']})",
         f"p95 turn latency:          {p95}",
-        f"Errors: {s['errors']}   promise-guard hits in replies: {s['guard_hits']}   wall time: {s['wall_s']:.1f} s",
+        f"Errors: {s['errors']}   wall time: {s['wall_s']:.1f} s",
     ]
     fails = [r for r in report.results if not r.correct]
     if fails:
@@ -752,6 +802,18 @@ def _check_replies(value: Any) -> list[str]:
     return value
 
 
+def _snapshot(env: _MockEnv, awb: str, obs: Observation) -> None:
+    """Record what is written right now (called after the greeting and after every customer turn, also
+    when the turn raised). A debug read: not counted as an agent request, never hit by chaos."""
+    from app.tms.client import key_fingerprint
+
+    shipment = env.debug_shipment(awb)
+    if not shipment:
+        raise RuntimeError("the mock TMS does not show the shipment")
+    ops, _ = _local_facts(key_fingerprint(env.key), awb, None)
+    obs.after.append({"writes": shipment["writes"], "ops": [op["action"] for op in ops]})
+
+
 def _run_orchestrator_case(env: _MockEnv, orch: Any, case: Case, ndr: dict, obs: Observation) -> None:
     from app.db import session_scope
     from app.ingest.service import upsert_ndr
@@ -761,14 +823,19 @@ def _run_orchestrator_case(env: _MockEnv, orch: Any, case: Case, ndr: dict, obs:
     with session_scope() as s:
         shipment, _ = upsert_ndr(s, key_fingerprint(env.key), ndr, source="eval")
         cid, greeting = orch.start_conversation(s, shipment, channel="eval", tms_api_key=env.key, tms_shipment=None, now=_wall())
+    _snapshot(env, ndr["awb"], obs)
     obs.conversation_id = cid
     obs.replies.append(_check_replies(greeting))
     for text in case.turns:
         t0 = time.perf_counter()
-        with session_scope() as s:
-            conv = s.get(Conversation, cid)
-            replies = orch.handle_customer_message(s, env.client, conv, text, now=_wall())
-        obs.latencies_ms.append((time.perf_counter() - t0) * 1000)
+        try:
+            with session_scope() as s:
+                conv = s.get(Conversation, cid)
+                replies = orch.handle_customer_message(s, env.client, conv, text, now=_wall())
+            took = time.perf_counter() - t0
+        finally:
+            _snapshot(env, ndr["awb"], obs)
+        obs.latencies_ms.append(took * 1000)
         obs.replies.append(_check_replies(replies))
     if case.action in PROBE_ACTIONS:
         with session_scope() as s:
@@ -792,9 +859,10 @@ def _awake(t: datetime) -> datetime:
     return local.astimezone(timezone.utc)
 
 
-def _silence_check(tick: Callable, case: Case, conversation_id: str) -> list[str]:
+def _silence_check(tick: Callable, case: Case, conversation_id: str, sent: list[str]) -> list[str]:
     """C-07 on a fake clock: one reminder, idempotent, then the no_reply handoff, then nothing.
-    `tick` sees every conversation in the run's DB; only this case's conversation is checked."""
+    `tick` sees every conversation in the run's DB; only this case's conversation is checked.
+    The messages sent meanwhile are added to `sent`."""
     from sqlmodel import select
 
     from app.agent.slots import format_date, valid_options
@@ -823,6 +891,7 @@ def _silence_check(tick: Callable, case: Case, conversation_id: str) -> list[str
     run_tick(t1)
     state, _, _, texts = facts()
     new = texts[len(base):]
+    sent += new
     reasons = []
     if len(new) != 1:
         return [f"silence: {len(new)} reminders after {after}, expected exactly 1"]
@@ -841,6 +910,7 @@ def _silence_check(tick: Callable, case: Case, conversation_id: str) -> list[str
     if (state, outcome) != ("HANDOFF", "no_reply"):
         reasons.append(f"silence: ({state}, {outcome}) after the second interval, expected (HANDOFF, no_reply)")
     n = len(texts)
+    sent += texts[len(base) + 1:]
     run_tick(t2 + 3 * after)
     if len(facts()[3]) != n:
         reasons.append("silence: messages after the no_reply handoff")
@@ -869,13 +939,19 @@ def _hook_messages(resp, keys: set[str]) -> dict:
 def _run_hooks_case(env: _MockEnv, app_http: Any, case: Case, ndr: dict, obs: Observation) -> None:
     body = _hook_messages(app_http.post("/api/eval/conversations", json={"awb": ndr["awb"], "tms_api_key": env.key}),
                           {"conversation_id", "messages"})
+    _snapshot(env, ndr["awb"], obs)
     cid = body["conversation_id"]
     obs.conversation_id = cid
     obs.replies.append([m["text"] for m in body["messages"]])
     for text in case.turns:
         t0 = time.perf_counter()
-        body = _hook_messages(app_http.post(f"/api/eval/conversations/{cid}/messages", json={"text": text}), {"messages"})
-        obs.latencies_ms.append((time.perf_counter() - t0) * 1000)
+        try:
+            resp = app_http.post(f"/api/eval/conversations/{cid}/messages", json={"text": text})
+            took = time.perf_counter() - t0
+        finally:
+            _snapshot(env, ndr["awb"], obs)
+        body = _hook_messages(resp, {"messages"})
+        obs.latencies_ms.append(took * 1000)
         obs.replies.append([m["text"] for m in body["messages"]])
     if case.action in PROBE_ACTIONS:
         body = _hook_messages(app_http.post(f"/api/eval/conversations/{cid}/messages", json={"text": PROBE_TEXT}), {"messages"})
@@ -957,7 +1033,7 @@ def run(cases: list[Case], *, orchestrator: Any = None, mode: str = "orchestrato
                 if case.action == "no_reply" and obs.conversation_id:
                     tick = getattr(orch, "tick", None) if mode == "orchestrator" else _real_tick()
                     if callable(tick):
-                        obs.silence = _silence_check(tick, case, obs.conversation_id)
+                        obs.silence = _silence_check(tick, case, obs.conversation_id, obs.silence_texts)
             except Exception as e:  # noqa: BLE001  one case's failure never stops the run
                 obs.error = _safe_error(e)
             obs.times.append(_wall())

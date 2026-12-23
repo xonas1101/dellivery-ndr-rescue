@@ -48,12 +48,13 @@ PYTHONIOENCODING=utf-8 python eval/run.py --ci      # from the repo root, no oth
   at least 90% on the gold set and on the extra set separately, so a robustness regression cannot hide behind the
   300 gold cases.
 - The last line is JSON: `passed`, `overall`, `no_write`, `must_reject_violations`, `double_bookings`,
-  `wrong_writes`, `failed` (the broken rules, empty on a pass), `cases`, `wall_s`, `sets` (accuracy per set).
+  `wrong_writes`, `early_writes`, `false_claims`, `guard_hits`, `failed` (the broken rules, empty on a pass), `cases`, `wall_s`, `sets` (accuracy per set).
 - `--data`, `--cases`, `--actions` or `--limit` replace the two sets (then there is no `sets` key); `--mode hooks`,
   `--seed` and the other options work as usual. Add `--no-save` to write no results file.
 - Needs only `backend/requirements.txt`: no `backend/.env`, no network, no database service.
-- `backend/tests/test_eval_ci.py` proves that a raised threshold makes the same run fail, and that two agents which
-  score above 90% overall fail the gate: one that ignores STOP, and one that writes an RTO on confirmed re-attempts.
+- `backend/tests/test_eval_ci.py` proves that a raised threshold makes the same run fail, and that four broken agents
+  fail the gate: one ignores STOP, one writes an RTO on confirmed re-attempts, one answers its own confirm-backs, and
+  one promises a refund in 1 of 40 replies.
 
 ## Seam (C2.5)
 
@@ -108,8 +109,18 @@ one the TMS rejected), in the final TMS address, or in an `ADDRESS_UPDATED` time
   `reattempt`, `address_update` or `prepaid` case. It shows ₹0.00 with `LLM_PROVIDER=none`.
 - Requests per conversation: the mean and max of the agent-side TMS requests.
 - p95 turn latency: the nearest-rank p95 over every `handle_customer_message` call (or hook POST) of the run.
-- Also printed, without gating the exit code: errors, promise-guard hits over all replies, wall time.
+- Also printed, without gating the exit code: errors (a case with one is wrong), wall time.
 
+- Early writes: cases where a write (applied in the TMS, or a local op of any status) existed before the customer's
+  confirming turn. The TMS writes and local ops are recorded after the greeting and after every customer turn. The
+  confirming turn is the last customer turn, also when the customer first changes their mind, declines or corrects
+  something. Five "not ordered" cases carry `gold.confirm_turn: 2`: we ask once, and the customer insisting is the
+  confirmation (ask once, then RTO, never argue); the yes that follows is redundant. A test allows the label for that
+  pattern only. Opt-outs need no confirmation. In a no-write case any write is already a wrong write.
+- False claims: cases with a success reply for a write the TMS does not show at that turn, or a re-attempt success
+  that names another date or slot. It recognises our own success templates, not free wording.
+- Promise-guard hits: replies that trip `app.safety.guard.check_promise`, including replies to the probe turn and
+  messages sent during a replayed silence.
 - Wrong writes: cases with any write they do not expect, in the TMS or in the local op rows (whatever their status):
   another type, another date or slot, another address line, landmark or pincode, or a second write. The gold does not
   give an RTO reason or a city, so those two are not compared. A missing write is a wrong answer, not a wrong write.
@@ -120,7 +131,8 @@ one the TMS rejected), in the final TMS address, or in an `ADDRESS_UPDATED` time
 |---|---|
 | Overall accuracy | ≥ 90% |
 | No-write score | 100% |
-| Wrong writes, must-reject violations, double bookings | 0 each |
+| Wrong writes, early writes, must-reject violations, double bookings | 0 each |
+| False claims, promise-guard hits | 0 each |
 | `opt_out` and `close_politely` | 100%, however few cases |
 | Every other gold action, and every language | ≥ 90%, when the group has at least 10 cases |
 
@@ -143,8 +155,11 @@ smallest language is `ta`, 65). The `RESULT` line names the rules that failed.
 
 - `eval.doubles.ignores_stop` and `eval.doubles.rto_on_reattempt` are the real agent with one fault each: no opt-out
   on STOP, and an RTO written for the first 25 confirmed re-attempts. Both stay above 90% overall; both must exit 1.
+- `eval.doubles.self_confirms` (answers its own confirm-back for a return, an address or prepaid) and
+  `eval.doubles.over_promises` (adds a refund and discount promise to every 40th reply) are the real agent too, and
+  must exit 1.
 
-Apart from those two, none of the doubles is an agent. Real numbers come from C-05a/b (`--orchestrator` default) and from I-01 (`--mode hooks`).
+Apart from those four, none of the doubles is an agent. Real numbers come from C-05a/b (`--orchestrator` default) and from I-01 (`--mode hooks`).
 
 ## Adversarial / variation set (I-01)
 
