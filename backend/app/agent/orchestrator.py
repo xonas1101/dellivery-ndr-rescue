@@ -37,6 +37,9 @@ Rules this module relies on:
 - `confirm_yes` is acted on only in AWAITING_CONFIRMATION, and only while the last agent message
   was that confirm-back: any other reply clears the pending action, so a stray "yes" can never
   confirm something older than the last question.
+- A brand with `prepaid_enabled: false` (brands.yaml, C-11) is never offered online payment: `send`
+  swaps the templates that mention it (`templates.NO_PREPAID`), and a request for it, or a prepaid
+  confirm-back still open, is handed to ops (`prepaid_disabled`) with no write.
 - The session is committed before every TMS call (C1.3 rule 8).
 - Customer text, `line1`, `landmark` and pincodes are never logged (R-03 F12): logs carry ids,
   intents and states only.
@@ -101,7 +104,7 @@ from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
-from app.agent import slots, templates
+from app.agent import brands, slots, templates
 from app.agent.lang import LANGUAGES, UNDETERMINED, detect_language, normalize_language
 from app.agent.nlu import (
     ABUSE, ADDRESS, CONFIRM_NO, CONFIRM_YES, DISCOUNT, NOT_ORDERED, OFF_TOPIC, OPENER, PREPAID, REFUSE,
@@ -251,6 +254,8 @@ class _Turn:
         if not stop_ack and _opted_out(self.session, self.shipment):
             return None
         fields.setdefault("brand", self.shipment.brand or "Dellivery")
+        if not brands.for_brand(self.shipment.brand).prepaid_enabled:
+            key = templates.NO_PREPAID.get(key, key)
         try:
             text = templates.render(key, lang, **_fields_for(key, fields))
         except templates.PromiseBlockedError as e:
@@ -1118,6 +1123,8 @@ def _ask_confirm(session: Session, conv: Conversation, ctx: dict, turn: _Turn, l
     conversation that never reached the TMS (`ctx["unsent"]`), is for something else, its never-sent
     ops are cancelled before the new question; if that cannot be confirmed, the conversation goes to
     ops instead (never two writes in flight)."""
+    if action == "prepaid" and _prepaid_disabled(session, conv, ctx, turn, lang, prev):
+        return
     same = bool(prev) and prev.get("action") == action and prev.get("payload") == payload
     if retries is None:
         retries = int(prev.get("retries") or 0) if same else 0
@@ -1147,6 +1154,20 @@ def _ask_confirm(session: Session, conv: Conversation, ctx: dict, turn: _Turn, l
         ctx["pending"]["asks"] = asks
     conv.state = AWAITING_CONFIRMATION
     _event(session, conv, "confirm_back", {"action": action, "payload": payload, "message_id": msg.id})
+
+
+def _prepaid_disabled(session: Session, conv: Conversation, ctx: dict, turn: _Turn, lang: str | None,
+                      prev: dict | None) -> bool:
+    """C-11: the brand does not take online payment. True when the conversation went to ops instead
+    (never-sent ops of an open or earlier confirm-back are cancelled first, N1)."""
+    if brands.for_brand(turn.shipment.brand).prepaid_enabled:
+        return False
+    if prev or ctx.get("unsent"):
+        _cancel_unsent(session, conv, turn.shipment, "superseded")
+        ctx.pop("unsent", None)
+    _handoff(session, conv, "prepaid_disabled")
+    turn.send("handoff", lang)
+    return True
 
 
 def _confirm_back(session: Session, conv: Conversation, ctx: dict, turn: _Turn, lang: str | None,
@@ -1449,6 +1470,8 @@ def _confirmed_part_b(session: Session, client: TmsClient, conv: Conversation, s
         _handoff(session, conv, "other")
         turn.send("handoff", lang)
         return
+    if action == "prepaid" and _prepaid_disabled(session, conv, ctx, turn, lang, pending):
+        return  # switched off while the confirm-back was open
     res = _execute(session, client, conv, shipment, action, payload)
     if res.ok:
         _resolve(conv, _ACTION_OUTCOME[action], {"action": action, "op_id": res.op_id, "payload": payload}, RESOLVED, now)

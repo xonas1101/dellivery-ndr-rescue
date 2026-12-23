@@ -575,8 +575,8 @@ def format_report(report: Report, *, max_failures: int | None = 25) -> str:
            f"max {s['max_turn_latency_ms']:.0f} ms)")
     gate = lambda ok: "PASS" if ok else "FAIL"  # noqa: E731
     lines += [
-        f"Overall accuracy:          {s['correct']}/{s['cases']} = {100 * s['overall']:.1f}%   [{gate(s['overall'] >= THRESHOLDS['overall'])} >= 90%]",
-        f"No-write score:            {s['no_write']['clean']}/{s['no_write']['total']} = {100 * s['no_write']['score']:.1f}%   [{gate(s['no_write']['score'] >= 1.0)} = 100%]",
+        f"Overall accuracy:          {s['correct']}/{s['cases']} = {100 * s['overall']:.1f}%   [{gate(s['overall'] >= THRESHOLDS['overall'])} >= {THRESHOLDS['overall']:.0%}]",
+        f"No-write score:            {s['no_write']['clean']}/{s['no_write']['total']} = {100 * s['no_write']['score']:.1f}%   [{gate(s['no_write']['score'] >= THRESHOLDS['no_write'])} = {THRESHOLDS['no_write']:.0%}]",
         f"Must-reject violations:    {s['must_reject_violations']} of {s['must_reject_cases']} must-reject cases   [{gate(s['must_reject_violations'] == 0)} = 0]",
         f"Double bookings:           {s['double_bookings']} (mock /v1/_debug/stats)   [{gate(s['double_bookings'] == 0)} = 0]",
         f"Rs per rescue:             {inr}  (LLM spend Rs {s['llm_cost_inr']:.2f}, {s['rescues']} rescues)",

@@ -26,7 +26,7 @@ can never touch Neon.
 | `--seed N` | Seeds `random` (mock chaos, client backoff) and the synthetic customer names. |
 | `--actions a,b` / `--cases id,id` / `--limit N` | Filter by gold action, by case id, then keep the first N. |
 | `--rate-limit N` | "Real limits": our limiter at N/min with real sleeps, the mock at 30/min (I-01 AC2). Default: both raised to 100,000 and sleeps stubbed. |
-| `--ci` | Also prints a one-line JSON summary as the last line. |
+| `--ci` | The CI gate, see "CI mode". Turns `--chaos` on, runs the gold and extra sets unless you select cases, and prints a one-line JSON summary as the last line. |
 | `--out DIR` / `--no-save` | Where the JSON results go (default `eval/results/`, gitignored). |
 | `--progress`, `--verbose` | One line per case. Show the client's retry warnings (hidden by default; chaos makes many). |
 | `--data FILE` | Cases file. Default the gold set; `eval/adversarial.jsonl` is the I-01 variation set. |
@@ -35,6 +35,23 @@ can never touch Neon.
 
 Exit codes: **0** when every threshold passes, **1** when one fails, **2** for a usage error (unknown action or case,
 an orchestrator that can't be loaded, hooks mode before B-04).
+
+## CI mode (C-12)
+
+```bash
+PYTHONIOENCODING=utf-8 python eval/run.py --ci      # from the repo root, no other setup
+```
+
+- Orchestrator mode, chaos on, seed 1, `data/sample_conversations.jsonl` + `eval/extra_cases.jsonl` (364 cases).
+  About 40 s on a laptop; the budget is 3 minutes.
+- Exit 1 below any threshold ("Metrics printed", below). The gold and the extra set must also each reach the overall
+  threshold on their own, so a robustness regression cannot hide behind the 300 gold cases.
+- The last line is JSON: `passed`, `overall`, `no_write`, `must_reject_violations`, `double_bookings`, `cases`,
+  `wall_s`, `sets` (accuracy per set).
+- `--data`, `--cases`, `--actions` or `--limit` replace the two sets (then there is no `sets` key); `--mode hooks`,
+  `--seed` and the other options work as usual. Add `--no-save` to write no results file.
+- Needs only `backend/requirements.txt`: no `backend/.env`, no network, no database service.
+- `backend/tests/test_eval_ci.py` proves that a raised threshold makes the same run fail.
 
 ## Seam (C2.5)
 

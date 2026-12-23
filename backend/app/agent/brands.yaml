@@ -1,0 +1,17 @@
+# Per-brand agent settings (C-11), read once at startup by agent/brands.py.
+# A brand listed here changes only the keys it sets; every other brand uses `default`.
+# Names match whatever their case or spacing. An unknown key or a wrong type stops the
+# app from starting, so a typo can never leave a setting on by accident.
+#
+# prepaid_enabled: false  ->  the agent never offers online payment for the brand, and a
+#                             customer who asks for it is handed to the ops desk.
+#
+# Example:
+#   brands:
+#     Some Brand:
+#       prepaid_enabled: false
+
+default:
+  prepaid_enabled: true
+
+brands: {}

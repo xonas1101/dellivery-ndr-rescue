@@ -130,6 +130,7 @@ _ROWS: dict[str, tuple[str, str]] = {
     "no_promise": ("Handoff", "Customer asks for a discount or refund: say no, offer delivery or return."),
     "redirect": ("Handoff", "Customer asks about something unrelated: bring them back to the delivery."),
     "clarify": ("Handoff", "We did not understand the message: list what we can do."),
+    "clarify_no_prepaid": ("Handoff", "Same as `clarify`, for a brand that does not take online payment."),
     "declined": ("Handoff", "Customer said \"no\" to a read-back: nothing changed, ask for the right details."),
     "thanks": ("Handoff", "Customer says thanks or goodbye after the outcome."),
 }

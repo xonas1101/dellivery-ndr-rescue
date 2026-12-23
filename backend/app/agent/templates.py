@@ -30,6 +30,7 @@ reply text, so a discount or refund promise cannot be generated. Exported names:
   sandbox ``courier_remark`` is always "Phone switched off..." and must not drive the flow).
 - ``opener_key(reason_code)``: the reply to an opener ("Hi, who is this?"): who we are, the NDR
   reason and its ask, with explicit dates where it asks for a day.
+- ``NO_PREPAID``: template key -> the key to send instead for a brand without online payment (C-11).
 - ``alt_confirm_key(check_reason)``: the confirm-back that offers the nearest valid slot when
   ``slots.check`` returns "sunday", "too_far", "past" or "slot_passed".
 
@@ -54,7 +55,7 @@ from app.agent.slots import SLOTS, SLOT_LABELS, format_date, format_date_slot
 from app.safety.guard import check_promise
 
 __all__ = [
-    "TEMPLATES", "KEYS", "YES_NO_KEYS", "BILINGUAL", "MAX_FIELD_LEN", "PromiseBlockedError",
+    "TEMPLATES", "KEYS", "YES_NO_KEYS", "NO_PREPAID", "BILINGUAL", "MAX_FIELD_LEN", "PromiseBlockedError",
     "render", "greeting_key", "opener_key", "alt_confirm_key", "template_fields",
 ]
 
@@ -647,6 +648,17 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "ta": "மன்னிக்கவும், புரியவில்லை. இவற்றில் ஒன்றைச் சொல்லுங்கள்: புதிய டெலிவரி நாள் "
               "மற்றும் நேரம், சரியான முகவரி, ஆன்லைன் பேமெண்ட், அல்லது திருப்பி அனுப்புதல்.",
     },
+    # `clarify` for a brand without online payment (C-11, NO_PREPAID).
+    "clarify_no_prepaid": {
+        "en": "Sorry, we did not understand. Please tell us one of these: a new delivery day and "
+              "time, a corrected address, or a return.",
+        "hi": "माफ़ कीजिए, समझ नहीं आया। कृपया इनमें से एक बताइए: नई डिलीवरी का दिन और समय, सही "
+              "पता, या वापसी।",
+        "hinglish": "Sorry, samajh nahi aaya. Please inmein se ek batayein: nayi delivery ka din aur "
+                    "time, sahi address, ya wapas bhejna.",
+        "ta": "மன்னிக்கவும், புரியவில்லை. இவற்றில் ஒன்றைச் சொல்லுங்கள்: புதிய டெலிவரி நாள் "
+              "மற்றும் நேரம், சரியான முகவரி, அல்லது திருப்பி அனுப்புதல்.",
+    },
     # The customer said "no" to a confirm-back: nothing was written.
     "declined": {
         "en": "Okay, nothing has been changed. Please tell us the correct details.",
@@ -732,6 +744,13 @@ _ALT_CONFIRM = {
     "too_far": "confirm_alt_too_far",
     "past": "confirm_alt_slot_passed",
     "slot_passed": "confirm_alt_slot_passed",
+}
+# C-11: what a brand with `prepaid_enabled: false` sends instead of the templates that offer online
+# payment (the prepaid confirm-back and its replies are never reached for such a brand).
+NO_PREPAID = {
+    "greeting_cod_not_ready": "greeting_other",
+    "opener_cod_not_ready": "opener_other",
+    "clarify": "clarify_no_prepaid",
 }
 _NEAR = {"en": "near {}", "hi": "{} के पास", "hinglish": "{} ke paas", "ta": "{} அருகில்"}
 _PINCODE = {"en": "pincode {}", "hi": "पिनकोड {}", "hinglish": "pincode {}", "ta": "பின்கோடு {}"}
