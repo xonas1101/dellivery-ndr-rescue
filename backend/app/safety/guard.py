@@ -251,6 +251,8 @@ _BARE_STOP = {
     "बंद", "बंद करो", "बंद कर दो", "बंद करें", "बंद कीजिए", "बंद करिए", "स्टॉप",
     "நிறுத்து", "நிறுத்துங்கள்", "நிறுத்துங்க", "நிறுத்தவும்", "நிறுத்துக", "நிறுத்துங்கப்பா",
     "ஸ்டாப்",
+    "unsub", "stop kar", "band kar", "स्टॉप करो", "स्टॉप कर दो", "स्टॉप कीजिए", "स्टॉप करें", "बंद कर", "बंद कर दीजिए", "बंद कर दीजिये",
+    "ஸ்டாப் பண்ணுங்க", "ஸ்டாப் பண்ணுங்கள்", "ஸ்டாப் பண்ணு",
     "stop this", "stop sending", "stop karein", "stop kariye", "stop करो", "stop कर दो", "stop कीजिए", "stop करें",
     "stop pannunga", "stop pannu", "stop பண்ணுங்க", "dnd", "do not disturb", "do not disturb me",
     # C-fix6: romanised Tamil.
@@ -265,7 +267,9 @@ _MSG_HI = r"(?:मैसेज|मेसेज|संदेश|एसएमए�
 _MSG_TA = r"(?:செய்தி|மெசேஜ்|மெசேஜ|எஸ்எம்எஸ்)"
 
 _STOP_PATTERNS = [
-    re.compile(rf"\bstop\s+(?:{_MSGING_EN}|{_MSG_EN})\b", _I),
+    # Not "stop sending the same boy" / "stop sending it to my old address": there an object other than messages follows.
+    re.compile(rf"\bstop\s+(?:{_MSGING_EN}|{_MSG_EN})\b"
+               rf"(?<!\bstop\ssending(?=\s(?:it|him|her|the|that|my|your)\s(?!.*\b{_MSG_EN}\b)))", _I),
     # "send me" only with a messaging noun after it or at the very end ("don't send me", but not
     # "don't send me this product" / "do not send me COD").
     re.compile(rf"\b(?:don'?t|do\s+not|never|pls\s+don'?t)\s+(?:message|text|contact|msg|whatsapp|sms|ping)"
@@ -274,7 +278,7 @@ _STOP_PATTERNS = [
     re.compile(rf"\bno\s+more\s+{_MSG_EN}\b|\bunsubscribe\b|\bopt[\s-]?out\b", _I),
     re.compile(rf"\b(?:don'?t|do\s+not)\s+want\s+(?:any\s*more\s+|more\s+|any\s+|these\s+|your\s+)?"
                rf"{_MSG_EN}\b", _I),
-    re.compile(r"\bremove\s+(?:me|my\s+(?:number|no|phone(?:\s+number)?))\s+from\s+(?:your\s+|the\s+|this\s+)?"
+    re.compile(r"\bremove\s+(?:me|my\s+(?:number|no|phone(?:\s+number)?))\s+from\s+(?:your\s+|ur\s+|yr\s+|the\s+|this\s+)?"
                r"(?:list|contacts?|database|mailing\s+list|messages|whatsapp)\b|\bleave\s+me\s+alone\b", _I),
     re.compile(rf"\b(?:{_MSG_EN}|bhejna|messaging)\s+(?:bhejna\s+)?(?:band|stop)\s+"
                r"(?:karo|kar\s*do|kariye|kijiye|karein|karo\s+na)\b", _I),
@@ -282,8 +286,14 @@ _STOP_PATTERNS = [
                r"|karna|karein)\b", _I),
     # R-08 B1: "take me off your list", "opt me out", "remove me from this", "mat karo message",
     # "message panna vendam".
-    re.compile(r"\btake\s+me\s+off\s+(?:your|the|this)\s+(?:list|database|messages)\b|\bopt\s+me\s+out\b"
-               r"|\bremove\s+me\s+from\s+this\b", _I),
+    re.compile(r"\btake\s+me\s+off\s+(?:your|ur|yr|the|this)\s+(?:list|database|messages)\b"
+               r"|\bopt\s+me\s+out\b(?!\s+of\s+(?:the\s+)?(?:cod|cash|online|prepaid|payment|delivery|return))"
+               r"|\bremove\s+me\s+from\s+this(?:\s+(?:chat|group|thread|list))?$", _I),
+    # R-08 round 2 B2. "pareshan mat karo" alone is a complaint (the gold set closes politely); with the
+    # messages named it is a request to stop them.
+    re.compile(rf"(?:\bpareshan|परेशान)\s+(?:mat|na|मत|न)\s.*(?:\b{_MSG_EN}\b|{_MSG_HI})"
+               rf"|(?:\b{_MSG_EN}\b|{_MSG_HI}).*(?:\bpareshan|परेशान)\s+(?:mat|na|मत|न)(?!\S)", _I),
+    re.compile(rf"\b{_MSG_EN}\s+(?:anupp?a|panna|pannaa)(?:dh?|th?)(?:ee|i|e)?(?:nga|ngo|ngal|nge)\w*", _I),
     re.compile(rf"\b(?:mat|na)\s+(?:karo|bhejo|kariye|bhejiye)\s+{_MSG_EN}\b"
                rf"|\b{_MSG_EN}\s+(?:panna|anuppa)\s*(?:vendaa?m|venaa?m)\b", _I),
     # Hindi: "मैसेज मत भेजो", "संदेश न भेजें", "मैसेज भेजना बंद करो".
@@ -314,12 +324,16 @@ _POLITE = re.compile(r"^(?:please|pls|plz|kindly|kripya|krupya|कृपया|�
 _NON_WORD = re.compile(r"[^\w\s'\-\u0900-\u097F\u0B80-\u0BFF]+")
 
 
+# Chat spellings of the verbs: "msg band kro", "mt bhejo", "stop krdo".
+_RESPELL = {"kro": "karo", "krdo": "kar do", "kr": "kar", "krna": "karna", "krne": "karne", "mt": "mat", "bnd": "band", "bhjo": "bhejo"}
+
+
 def _normalise(text: str) -> str:
     t = (text or "").casefold().replace("’", "'").replace("\ufe0f", "").replace("\u200d", "")
     t = _NON_WORD.sub(" ", t)
     t = t.replace("_", " ")
     tokens: list[str] = []
-    for tok in t.split():  # collapse repeats: "stop stop stop" -> "stop"
+    for tok in " ".join(_RESPELL.get(w, w) for w in t.split()).split():  # collapse repeats: "stop stop stop" -> "stop"
         if not tokens or tokens[-1] != tok:
             tokens.append(tok)
     return " ".join(tokens)
@@ -400,36 +414,61 @@ def _bare_core(t: str) -> str:
 # 2. "I said stop";
 # 3. the keyword in capitals in an otherwise normal sentence, first or last ("STOP cancel it",
 #    "tomorrow evening STOP"), unless it is about something else ("STOP the return", "near the bus STOP").
+# Round 2 B1: "stop" is also "hold on": "wait, stop. I want it on friday". When a request follows it, only the
+# keyword itself, STOP in capitals as its own clause, is an opt-out; the request is handled otherwise.
 _STOP_CLAUSE = re.compile(r"[.,;:!?।\n…—–]+|\s-\s")
 _CLAUSE_FILLERS = _FILLERS | {
     "bhaiya", "sir", "madam", "bro", "enough", "bas", "bohot", "bahut", "ho", "gaya", "right", "immediately", "everything",
-    "भाई", "भैया", "सर", "बस", "बहुत", "हो", "गया", "प्लीज", "ஐயா", "அண்ணா", "சார்", "போதும்", "ப்ளீஸ்",
+    "can", "could", "will", "would", "podhum", "pothum", "podum", "idhellam", "ithellam", "ye", "yeh", "ये", "यह", "இதெல்லாம்",
+    "प्लीज़", "प्लीज़", "भाई", "भैया", "सर", "बस", "बहुत", "हो", "गया", "प्लीज", "ஐயா", "அண்ணா", "சார்", "போதும்", "ப்ளீஸ்",
 }
 _BUS_STOP = re.compile(r"(?:^|\s)(?:bus|bas|बस)\s+(?:stop|स्टॉप)(?:\s|$)")
 # "बंद" alone in a clause is also "closed" ("दुकान, बंद"), so it counts only as the whole message.
 _CLAUSE_STOP = _BARE_STOP - {"बंद"}
 _SAID_STOP = re.compile(r"\b(?:i|we)\s+(?:already\s+)?(?:said|say|told\s+you(?:\s+to)?)\s+(?:to\s+)?stop$")
 _CAPS_OBJECT = re.compile(
-    r"\s+(?:the|my|that|these|those|return\w*|rto|order\w*|deliver\w*|courier|at|by|near|in|on|for|n|and|wasting|calling|asking|lying"
+    r"\s+(?:ke|ki|ka|ko|pe|par|se|the|my|that|these|those|return\w*|rto|order\w*|deliver\w*|courier|at|by|near|in|on|for|n|and|wasting|calling|asking|lying"
     r"|making|being|coming|trying|telling|talking)\b", _I)
 _CAPS_PLACE = re.compile(r"\b(?:bus|bas|metro|tram|auto|next|last|first|the|a|this|school|not|didn'?t|don'?t|non)[\s-]+$|बस\s+$", _I)
 
 
+_PLACE_OR_CREW = re.compile(r"\b(?:near|opposite|opp|behind|beside|address|driver|courier|boy|rider|landmark|pump)\b|\bto\s+$", _I)
+_REQUEST = re.compile(
+    r"\b(?:to(?:day|night|morr?ow)|tmrw|tmr|mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?\b"
+    r"|\b(?:morning|afternoon|evening|noon|aaj|kal|parso|subah|dopahar|shaam|sham|naalai|nalaikku|kaalai|maalai|madhiyam)\b"
+    r"|\b(?:address|pincode|flat|house|galat|wrong)\b|(?<!\d)\d{6}(?!\d)"
+    r"|(?<!not )(?<!n't )(?<!nt )(?<!no )\b(?:come|bring|deliver(?!y\b)|send)\b(?!\s+(?:nothing|no\b))|\b(?:don'?t|do\s+not)\s+(?:return|cancel)\b"
+    r"|\b(?:bhej|bhejo|bhejna|bhejdo|le\s+aao|laao)\b"
+    r"|आज|कल|परसों|सुबह|दोपहर|शाम|सोमवार|मंगलवार|बुधवार|गुरुवार|शुक्रवार|शनिवार|रविवार|पता|भेज"
+    r"|இன்று|இன்னைக்கு|நாளை|காலை|மதியம்|மாலை|சாயங்காலம்|திங்கள்|செவ்வாய்|புதன்|வியாழன்|வெள்ளி|சனி|முகவரி|வாங்க", _I)
+_NO_CONTACT = re.compile(rf"\b(?:don'?t|do\s+not|never|no\s+more|mat|na)\s+(?:\w+\s+)?(?:call|disturb|bother|contact|ping|{_MSG_EN})\b", _I)
+
+
+def _request_after(rest: str) -> bool:
+    return bool(_REQUEST.search(rest)) and not _NO_CONTACT.search(rest)
+
+
 def _clause_stop(text: str) -> bool:
-    for raw in _STOP_CLAUSE.split(text):
+    spans, start = [], 0
+    for m in [*_STOP_CLAUSE.finditer(text), None]:
+        spans.append((start, m.start() if m else len(text)))
+        start = m.end() if m else start
+    for a, b in spans:
+        raw = text[a:b]
         clause = _normalise(raw)
         if not clause or _BUS_STOP.search(clause):
             continue
         core = " ".join(tok for tok in clause.split() if tok not in _CLAUSE_FILLERS)
         if clause in _CLAUSE_STOP or core in _CLAUSE_STOP or _bare_core(clause) in _CLAUSE_STOP or _SAID_STOP.search(clause):
-            return True
+            if raw.strip() == "STOP" or not _request_after(text[b:]):
+                return True
     if any(ch.islower() for ch in text) or not text.isascii():
         body = text.strip().rstrip(".!?। ")
         first = re.match(r"STOP(?=\s)", body)
-        if first and not _CAPS_OBJECT.match(body, first.end()):
+        if first and not _CAPS_OBJECT.match(body, first.end()) and not _request_after(body[first.end():]):
             return True
         last = re.search(r"(?<=\s)STOP$", body)
-        if last and not _CAPS_PLACE.search(body[:last.start()]):
+        if last and not _CAPS_PLACE.search(body[:last.start()]) and not _PLACE_OR_CREW.search(body[:last.start()]):
             return True
     return False
 

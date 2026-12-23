@@ -80,7 +80,7 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "en": "Hello from Dellivery. We could not deliver your {brand} order because we could not "
               "reach you. When should we deliver again? Please tell us a day (within the next 3 days, "
               "not Sunday) and a time: morning, afternoon or evening.",
-        "hi": "नमस्ते, Dellivery से। आपसे संपर्क नहीं हो पाया, इसलिए आपका {brand} ऑर्डर डिलीवर नहीं "
+        "hi": "नमस्ते, यह Dellivery है। आपसे संपर्क नहीं हो पाया, इसलिए आपका {brand} ऑर्डर डिलीवर नहीं "
               "हुआ। हम दोबारा कब डिलीवर करें? अगले 3 दिनों में कोई दिन (रविवार नहीं) और समय बताइए: "
               "सुबह, दोपहर या शाम।",
         "hinglish": "Namaste, Dellivery se. Aapse baat nahi ho payi, isliye aapka {brand} order deliver "
@@ -94,7 +94,7 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "en": "Hello from Dellivery. We could not deliver your {brand} order because of a problem "
               "with the address. Please send the correct address: house or flat number, a landmark "
               "and the 6-digit pincode.",
-        "hi": "नमस्ते, Dellivery से। पते में समस्या के कारण आपका {brand} ऑर्डर डिलीवर नहीं हुआ। कृपया "
+        "hi": "नमस्ते, यह Dellivery है। पते में समस्या के कारण आपका {brand} ऑर्डर डिलीवर नहीं हुआ। कृपया "
               "सही पता भेजें: मकान या फ्लैट नंबर, पास का लैंडमार्क और 6 अंकों का पिनकोड।",
         "hinglish": "Namaste, Dellivery se. Address mein problem ki wajah se aapka {brand} order "
                     "deliver nahi hua. Please sahi address bhejiye: ghar ya flat number, paas ka "
@@ -107,7 +107,7 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "en": "Hello from Dellivery. You asked us to deliver your {brand} order later. Which day and "
               "time suit you? We can deliver within the next 3 days (not Sunday): morning, afternoon "
               "or evening.",
-        "hi": "नमस्ते, Dellivery से। आपने अपना {brand} ऑर्डर बाद में मँगाने को कहा था। कौन सा दिन और "
+        "hi": "नमस्ते, यह Dellivery है। आपने अपना {brand} ऑर्डर बाद में मँगाने को कहा था। कौन सा दिन और "
               "समय ठीक रहेगा? हम अगले 3 दिनों में (रविवार नहीं) सुबह, दोपहर या शाम को डिलीवर कर "
               "सकते हैं।",
         "hinglish": "Namaste, Dellivery se. Aapne apna {brand} order baad mein mangwane ko kaha tha. "
@@ -120,7 +120,7 @@ TEMPLATES: dict[str, dict[str, str]] = {
     "greeting_refused": {
         "en": "Hello from Dellivery. Your {brand} order was not accepted at delivery. Please tell us "
               "what you would like: a new delivery day and time, or a return to {brand}.",
-        "hi": "नमस्ते, Dellivery से। आपका {brand} ऑर्डर डिलीवरी पर लिया नहीं गया। कृपया बताइए आप "
+        "hi": "नमस्ते, यह Dellivery है। आपका {brand} ऑर्डर डिलीवरी पर लिया नहीं गया। कृपया बताइए आप "
               "क्या चाहते हैं: नई डिलीवरी का दिन और समय, या {brand} को वापसी।",
         "hinglish": "Namaste, Dellivery se. Aapka {brand} order delivery par liya nahi gaya. Please "
                     "batayein aap kya chahte hain: nayi delivery ka din aur time, ya {brand} ko wapas "
@@ -133,7 +133,7 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "en": "Hello from Dellivery. Your {brand} order is cash on delivery, and the cash was not "
               "ready at delivery. You can choose a new delivery day and time, or pay online with a "
               "payment link. What would you prefer?",
-        "hi": "नमस्ते, Dellivery से। आपका {brand} ऑर्डर कैश ऑन डिलीवरी है, और डिलीवरी के समय नकद "
+        "hi": "नमस्ते, यह Dellivery है। आपका {brand} ऑर्डर कैश ऑन डिलीवरी है, और डिलीवरी के समय नकद "
               "तैयार नहीं था। आप नई डिलीवरी का दिन और समय चुन सकते हैं, या पेमेंट लिंक से ऑनलाइन "
               "भुगतान कर सकते हैं। आप कौन सा विकल्प चाहेंगे?",
         "hinglish": "Namaste, Dellivery se. Aapka {brand} order cash on delivery hai, aur delivery ke "
@@ -147,7 +147,7 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "en": "Hello from Dellivery. We could not deliver your {brand} order. When should we deliver "
               "again? Please tell us a day (within the next 3 days, not Sunday) and a time: morning, "
               "afternoon or evening.",
-        "hi": "नमस्ते, Dellivery से। आपका {brand} ऑर्डर डिलीवर नहीं हो पाया। हम दोबारा कब डिलीवर "
+        "hi": "नमस्ते, यह Dellivery है। आपका {brand} ऑर्डर डिलीवर नहीं हो पाया। हम दोबारा कब डिलीवर "
               "करें? अगले 3 दिनों में कोई दिन (रविवार नहीं) और समय बताइए: सुबह, दोपहर या शाम।",
         "hinglish": "Namaste, Dellivery se. Aapka {brand} order deliver nahi ho paya. Hum dobara kab "
                     "deliver karein? Agle 3 din mein koi din (Sunday nahi) aur time batayein: subah, "
@@ -274,7 +274,7 @@ TEMPLATES: dict[str, dict[str, str]] = {
     "ask_slot_day": {
         "en": "Which day should we deliver in the {slot_label}? Please pick a day from {first_date} "
               "to {last_date} (not Sunday).",
-        "hi": "{slot_label} में किस दिन डिलीवर करें? {first_date} से {last_date} के बीच कोई दिन "
+        "hi": "{slot_label} के समय किस दिन डिलीवर करें? {first_date} से {last_date} के बीच कोई दिन "
               "चुनिए (रविवार नहीं)।",
         "hinglish": "{slot_label} mein kis din deliver karein? {first_date} se {last_date} ke beech koi "
                     "din chuniye (Sunday nahi).",
@@ -298,14 +298,14 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "en": "We do not deliver on Sundays. The nearest option is {when}. " + _CONFIRM["en"],
         "hi": "रविवार को डिलीवरी नहीं होती। सबसे नज़दीकी समय: {when}। " + _CONFIRM["hi"],
         "hinglish": "Sunday ko delivery nahi hoti. Sabse nazdeek option: {when}. " + _CONFIRM["hinglish"],
-        "ta": "ஞாயிறு அன்று டெலிவரி இல்லை. அருகிலுள்ள நேரம்: {when}. " + _CONFIRM["ta"],
+        "ta": "ஞாயிறு அன்று டெலிவரி இல்லை. கிடைக்கக்கூடிய நேரம்: {when}. " + _CONFIRM["ta"],
     },
     "confirm_alt_too_far": {
         "en": "We can deliver only until {last_date}. The nearest option is {when}. " + _CONFIRM["en"],
         "hi": "हम केवल {last_date} तक डिलीवर कर सकते हैं। सबसे नज़दीकी समय: {when}। " + _CONFIRM["hi"],
         "hinglish": "Hum sirf {last_date} tak deliver kar sakte hain. Sabse nazdeek option: {when}. "
                     + _CONFIRM["hinglish"],
-        "ta": "{last_date} வரை மட்டுமே டெலிவரி செய்ய முடியும். அருகிலுள்ள நேரம்: {when}. " + _CONFIRM["ta"],
+        "ta": "{last_date} வரை மட்டுமே டெலிவரி செய்ய முடியும். கிடைக்கக்கூடிய நேரம்: {when}. " + _CONFIRM["ta"],
     },
     "confirm_alt_slot_passed": {
         "en": "That time has already passed. The next option is {when}. " + _CONFIRM["en"],
@@ -332,7 +332,7 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "en": "{pincode} is not a valid pincode. Please send the correct 6-digit pincode.",
         "hi": "{pincode} सही पिनकोड नहीं है। कृपया सही 6 अंकों का पिनकोड भेजें।",
         "hinglish": "{pincode} sahi pincode nahi hai. Please sahi 6 digit ka pincode bhejiye.",
-        "ta": "{pincode} சரியான பின்கோடு இல்லை. சரியான 6 இலக்க பின்கோடை அனுப்புங்கள்.",
+        "ta": "{pincode} சரியான பின்கோடு அல்ல. சரியான 6 இலக்க பின்கோடை அனுப்புங்கள்.",
     },
     "pincode_unserviceable": {
         "en": "Sorry, we cannot deliver to pincode {pincode}. Please check it and send the correct "
@@ -482,11 +482,11 @@ TEMPLATES: dict[str, dict[str, str]] = {
     "visit_time_info": {
         "en": "Your delivery is booked for {when}. We cannot share an exact time within that slot, or "
               "whether the delivery partner will call before coming.",
-        "hi": "आपकी डिलीवरी {when} के लिए बुक है। हम उस समय के भीतर सटीक समय नहीं बता सकते, और यह भी नहीं "
-              "कि डिलीवरी पार्टनर आने से पहले कॉल करेंगे या नहीं।",
+        "hi": "आपकी डिलीवरी {when} के लिए बुक है। हम यह नहीं बता सकते कि डिलीवरी ठीक कितने बजे "
+              "होगी, या डिलीवरी पार्टनर आने से पहले कॉल करेंगे या नहीं।",
         "hinglish": "Aapki delivery {when} ke liye book hai. Hum us slot ke andar exact time nahi bata sakte, "
                     "aur yeh bhi nahi ki delivery partner aane se pehle call karenge ya nahi.",
-        "ta": "உங்கள் டெலிவரி {when} அன்று பதிவு செய்யப்பட்டுள்ளது. அந்த நேரத்திற்குள் சரியான நேரத்தையோ, "
+        "ta": "உங்கள் டெலிவரி பதிவு செய்யப்பட்டுள்ளது: {when}. அந்த நேரத்திற்குள் சரியான நேரத்தையோ, "
               "டெலிவரி பார்ட்னர் வருவதற்கு முன் அழைப்பாரா என்பதையோ எங்களால் சொல்ல முடியாது.",
     },
     "success_address": {
@@ -503,7 +503,7 @@ TEMPLATES: dict[str, dict[str, str]] = {
               "केवल उसी लिंक से भुगतान करें।",
         "hinglish": "Ho gaya. Aapka order ab online payment par hai, aur payment link aapko bhej diya gaya "
                     "hai. Please sirf usi link se pay karein.",
-        "ta": "முடிந்தது. உங்கள் ஆர்டர் இப்போது ஆன்லைன் பேமெண்ட், பேமெண்ட் லிங்க் உங்களுக்கு "
+        "ta": "முடிந்தது. உங்கள் ஆர்டர் இப்போது ஆன்லைன் பேமெண்டுக்கு மாற்றப்பட்டுள்ளது, பேமெண்ட் லிங்க் உங்களுக்கு "
               "அனுப்பப்பட்டது. அந்த லிங்க் மூலம் மட்டுமே செலுத்துங்கள்.",
     },
     # The switch is confirmed (a read-back showed it) but no TMS answer showed the link itself.
@@ -514,7 +514,7 @@ TEMPLATES: dict[str, dict[str, str]] = {
               "से भुगतान करें।",
         "hinglish": "Ho gaya. Aapka order ab online payment par hai. Please sirf Dellivery ke official "
                     "payment link se pay karein.",
-        "ta": "முடிந்தது. உங்கள் ஆர்டர் இப்போது ஆன்லைன் பேமெண்ட். Dellivery-இன் அதிகாரப்பூர்வ "
+        "ta": "முடிந்தது. உங்கள் ஆர்டர் இப்போது ஆன்லைன் பேமெண்டுக்கு மாற்றப்பட்டுள்ளது. Dellivery-இன் அதிகாரப்பூர்வ "
               "பேமெண்ட் லிங்க் மூலம் மட்டுமே செலுத்துங்கள்.",
     },
     "success_rto": {
@@ -689,7 +689,7 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "en": "Reminder from Dellivery: your {brand} order is still waiting for delivery. We can deliver "
               "it on a day from {first_date} to {last_date} (not Sunday). Please reply here to arrange "
               "it. Reply STOP to stop messages.",
-        "hi": "Dellivery से याद दिलाना: आपका {brand} ऑर्डर अभी भी डिलीवरी के इंतज़ार में है। हम इसे "
+        "hi": "Dellivery की ओर से रिमाइंडर: आपका {brand} ऑर्डर अभी भी डिलीवरी के इंतज़ार में है। हम इसे "
               "{first_date} से {last_date} के बीच किसी दिन (रविवार नहीं) डिलीवर कर सकते हैं। कृपया "
               "यहाँ जवाब दें। मैसेज बंद करने के लिए STOP लिखें।",
         "hinglish": "Dellivery se reminder: aapka {brand} order abhi bhi delivery ka wait kar raha hai. "
@@ -701,7 +701,7 @@ TEMPLATES: dict[str, dict[str, str]] = {
     },
     "handoff": {
         "en": "We are passing this to our delivery team. They will contact you about your order.",
-        "hi": "हम यह बात हमारी डिलीवरी टीम को भेज रहे हैं। वे आपके ऑर्डर के बारे में आपसे संपर्क "
+        "hi": "हम यह बात अपनी डिलीवरी टीम को भेज रहे हैं। वे आपके ऑर्डर के बारे में आपसे संपर्क "
               "करेंगे।",
         "hinglish": "Hum yeh baat hamari delivery team ko bhej rahe hain. Woh aapke order ke baare mein "
                     "aapse sampark karenge.",
@@ -712,7 +712,7 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "en": "Thank you! Have a good day.",
         "hi": "धन्यवाद! आपका दिन शुभ हो।",
         "hinglish": "Dhanyavaad! Aapka din accha ho.",
-        "ta": "நன்றி! நல்ல நாளாக அமையட்டும்.",
+        "ta": "நன்றி! இந்த நாள் இனிய நாளாக அமையட்டும்.",
     },
 }
 

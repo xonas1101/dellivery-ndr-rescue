@@ -72,7 +72,7 @@ export class DemoBudget {
 // texts always come from the server; the UI renders whatever text a message carries.
 const GREETING: Record<Language, string> = {
   en: "Hello from Dellivery. We could not deliver your {brand} order. When should we deliver again? Please tell us a day and a time: morning, afternoon or evening.",
-  hi: "नमस्ते, Dellivery से। आपका {brand} ऑर्डर डिलीवर नहीं हुआ। हम दोबारा कब डिलीवर करें? कोई दिन और समय बताइए: सुबह, दोपहर या शाम।",
+  hi: "नमस्ते, यह Dellivery है। आपका {brand} ऑर्डर डिलीवर नहीं हुआ। हम दोबारा कब डिलीवर करें? कोई दिन और समय बताइए: सुबह, दोपहर या शाम।",
   hinglish: "Namaste, Dellivery se. Aapka {brand} order deliver nahi hua. Hum dobara kab deliver karein? Koi din aur time batayein: subah, dopahar ya shaam.",
   ta: "வணக்கம், Dellivery-இலிருந்து. உங்கள் {brand} ஆர்டர் டெலிவரி ஆகவில்லை. மீண்டும் எப்போது டெலிவரி செய்யலாம்? ஒரு நாள் மற்றும் நேரம் சொல்லுங்கள்: காலை, மதியம் அல்லது மாலை.",
 };
@@ -96,7 +96,7 @@ const ASK: Record<Language, string> = {
 };
 const REMINDER: Record<Language, string> = {
   en: "Reminder from Dellivery: your {brand} order is still waiting for delivery. We can deliver it on a day from {first} to {last} (not Sunday). Please reply here to arrange it. Reply STOP to stop messages.",
-  hi: "Dellivery से याद दिलाना: आपका {brand} ऑर्डर अभी भी डिलीवरी के इंतज़ार में है। हम इसे {first} से {last} के बीच किसी दिन (रविवार नहीं) डिलीवर कर सकते हैं। कृपया यहाँ जवाब दें। मैसेज बंद करने के लिए STOP लिखें।",
+  hi: "Dellivery की ओर से रिमाइंडर: आपका {brand} ऑर्डर अभी भी डिलीवरी के इंतज़ार में है। हम इसे {first} से {last} के बीच किसी दिन (रविवार नहीं) डिलीवर कर सकते हैं। कृपया यहाँ जवाब दें। मैसेज बंद करने के लिए STOP लिखें।",
   hinglish: "Dellivery se reminder: aapka {brand} order abhi bhi delivery ka wait kar raha hai. Hum ise {first} se {last} ke beech kisi din (Sunday nahi) deliver kar sakte hain. Please yahan reply karein. Messages band karne ke liye STOP likhein.",
   ta: "Dellivery நினைவூட்டல்: உங்கள் {brand} ஆர்டர் இன்னும் டெலிவரிக்காக காத்திருக்கிறது. {first} முதல் {last} வரை ஒரு நாளில் (ஞாயிறு தவிர) டெலிவரி செய்யலாம். இங்கே பதில் அனுப்புங்கள். செய்திகளை நிறுத்த STOP என்று அனுப்புங்கள்.",
 };

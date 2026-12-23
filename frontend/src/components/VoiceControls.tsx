@@ -7,7 +7,7 @@ const MIC_LABEL: Record<Language, { start: string; stop: string }> = {
   en: { start: "Speak your message", stop: "Stop listening" },
   hi: { start: "बोलकर लिखें", stop: "सुनना बंद करें" },
   hinglish: { start: "Bolkar likhiye", stop: "Sunna band karein" },
-  ta: { start: "பேசி எழுதுங்கள்", stop: "கேட்பதை நிறுத்து" },
+  ta: { start: "பேசி எழுதுங்கள்", stop: "கேட்பதை நிறுத்துங்கள்" },
 };
 
 /** Fills the message box by voice. Off while a reply is spoken, so it is not heard as the customer. */

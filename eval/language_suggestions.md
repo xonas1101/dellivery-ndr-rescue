@@ -1,8 +1,8 @@
-# Suggested Hindi and Tamil fixes (first pass, not applied)
+# Hindi and Tamil fixes (all 12 approved by the user and applied, Wed 23 Dec)
 
 Every Hindi and Tamil reply in `eval/template_review.md` and every phrase in the web app was read against its English meaning. Nothing promises money, no reply has the wrong meaning, and the polite forms are consistent. These are the lines worth changing. The first pass was not done by a native speaker, so the Tamil rows need a back-translation check.
 
-To answer: "all ok", or the numbers to skip or change.
+`template_review.md` shows the wording after these changes.
 
 ## Clear mistakes
 | # | Where | Now | Suggested | Why |

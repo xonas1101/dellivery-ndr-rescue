@@ -277,7 +277,7 @@ const G_NOT_REACHABLE = {
   en: (b: string) =>
     `Hello from Dellivery. We could not deliver your ${b} order because we could not reach you. When should we deliver again? Please tell us a day (within the next 3 days, not Sunday) and a time: morning, afternoon or evening.`,
   hi: (b: string) =>
-    `नमस्ते, Dellivery से। आपसे संपर्क नहीं हो पाया, इसलिए आपका ${b} ऑर्डर डिलीवर नहीं हुआ। हम दोबारा कब डिलीवर करें? अगले 3 दिनों में कोई दिन (रविवार नहीं) और समय बताइए: सुबह, दोपहर या शाम।`,
+    `नमस्ते, यह Dellivery है। आपसे संपर्क नहीं हो पाया, इसलिए आपका ${b} ऑर्डर डिलीवर नहीं हुआ। हम दोबारा कब डिलीवर करें? अगले 3 दिनों में कोई दिन (रविवार नहीं) और समय बताइए: सुबह, दोपहर या शाम।`,
 };
 
 const ndr = (reason: string, remark: string, attempt = 1, source = "poll") => ({
@@ -718,7 +718,7 @@ const hindiCollecting = build({
   },
   shipment: { courier_remark: "Customer asked to come later", attempt_no: 1, payment_mode: "COD", city: "Bhopal", pincode_masked: "4620••", tms_status: "NDR", next_attempt: null },
   thread: [
-    [24, "agent", "नमस्ते, Dellivery से। आपने अपना Kesar Home ऑर्डर बाद में मँगाने को कहा था। कौन सा दिन और समय ठीक रहेगा? हम अगले 3 दिनों में (रविवार नहीं) सुबह, दोपहर या शाम को डिलीवर कर सकते हैं।", "hi"],
+    [24, "agent", "नमस्ते, यह Dellivery है। आपने अपना Kesar Home ऑर्डर बाद में मँगाने को कहा था। कौन सा दिन और समय ठीक रहेगा? हम अगले 3 दिनों में (रविवार नहीं) सुबह, दोपहर या शाम को डिलीवर कर सकते हैं।", "hi"],
     [3, "customer", "रविवार को भेज दो", "hi"],
     [3, "agent", "रविवार को डिलीवरी नहीं होती। सबसे नज़दीकी समय: शुक्रवार, 25 दिसंबर, सुबह। सही है?", "hi"],
   ],

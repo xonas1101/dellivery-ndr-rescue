@@ -9,7 +9,12 @@ from app.safety.pii import is_llm_safe, mask_log_text, mask_pii
 STOP = [
     "STOP! I said STOP", "I said STOP", "STOP, I'm done with you people", "STOP. Cancel my order", "STOP cancel it",
     "STOP I don't want this order", "STOP bhai, bahut ho gaya", "STOP yaar", "STOP!! enough", "Stop. Not interested.",
-    "enough, stop", "ok stop now", "tomorrow evening. STOP", "tomorrow evening STOP", "stop\nkal shaam ko bhej do", "yes, stop",
+    "STOP. deliver nothing", "STOP\nkal shaam ko bhej do", "stop, dont call me in the evening", "stop. no more, please",
+    "remove my number from ur list", "can u pls stop", "bhai stop kar", "unsub", "opt me out of this", "stop sending the damn messages",
+    "msg mat kro ab", "msg band kro yaar", "message band kro", "mujhe pareshan mat karo ye msg bhej bhej ke",
+    "message anuppadhinga", "msg pannadheenga", "podhum niruthunga",
+    "स्टॉप करो ये सब", "परेशान मत करो मुझे बार बार मैसेज करके", "बंद कर दीजिए प्लीज़", "ஸ்டாப் பண்ணுங்க இதெல்லாம்",
+    "enough, stop", "ok stop now", "tomorrow evening. STOP", "tomorrow evening STOP", "yes, stop",
     "stop sending", "stopp", "s t o p", "STOP this", "STOP 🙏 please bhaiya", "Take me off your list", "Opt me out",
     "remove me from this", "DND", "Do not disturb me",
     "band karo bhai", "bas band karo yaar", "mat karo message", "STOP pannunga", "message panna vendam",
@@ -17,6 +22,13 @@ STOP = [
     "STOP ஐயா", "போதும் நிறுத்து", "நிறுத்துங்க, போதும்",
 ]
 NOT_STOP = [
+    # R-08 round 2 B1: "stop" as "hold on", with the correction after it.
+    "Wait, stop. I want it on friday evening not thursday", "Stop! not morning, evening", "stop, dont return it. bring it tomorrow evening",
+    "stop, wrong address. it is Flat 12, Rose Villa, Baner Road, Pune 411045", "stop. come friday", "stop, send it to my office",
+    "stop\nkal shaam ko bhej do", "ruko, stop. parso subah", "stop, address galat hai", "रुको, stop। शुक्रवार को भेजो", "stop, நாளை மாலை வாங்க",
+    "ask the driver to STOP", "STOP ke paas ghar hai", "deliver near petrol pump STOP", "my address is near Pit STOP",
+    "opt me out of COD", "remove me from this address", "stop sending the same boy, send another one tomorrow morning",
+    "stop sending it to my old address, new one is Flat 4 Rose Apts", "परेशान मत करो", "pareshan mat karo", "message kar do ab",
     "don't stop at the gate", "bus stop ke paas", "near bus stop", "near the bus STOP", "the courier did not stop",
     "stop at gate 2", "flat 4, Stop N Shop", "flat 4, Shanti Apts, bus stop, 400013", "metro stop, gate 2",
     "Stop the return, deliver tomorrow", "STOP the return, deliver tomorrow", "stop the return", "RTO band karo, deliver karo",
@@ -41,6 +53,7 @@ NUMBERS = [
     "call nine eight seven six five four three two one zero", "my number is nine eight 76543210",
     "nine-eight-seven-six, five four three two one zero", "double nine eight seven six five four three two one",
     "nau aath saat chhe paanch chaar teen do ek shunya pe call karo", "नौ आठ सात छह पाँच चार तीन दो एक शून्य पर बात करो",
+    "ninety eight seventy six fifty four thirty two ten", "अट्ठानवे छिहत्तर चौवन बत्तीस दस", "onbadhu ettu ezhu aaru anju naalu moonu rendu onnu",
     "ஒன்பது எட்டு ஏழு ஆறு ஐந்து நான்கு மூன்று இரண்டு ஒன்று பூஜ்யம்", "pin is four zero zero zero one three",
 ]
 
@@ -61,7 +74,7 @@ def test_masked_phone_in_words_reads_like_any_other_masked_phone():
 
 @pytest.mark.parametrize("text", [
     "one or two days", "ek do din mein bhej do", "do teen din baad", "come at two or three", "एक दो दिन बाद", "do one thing",
-    "between four and six tomorrow", "இரண்டு மூன்று நாள்"])
+    "between four and six tomorrow", "25 26 27 ko", "twenty six december", "दस ग्यारह बजे", "naalu mani", "இரண்டு மூன்று நாள்"])
 def test_everyday_numbers_are_left_alone(text):
     assert mask_pii(text).text == text
 
