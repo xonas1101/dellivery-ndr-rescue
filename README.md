@@ -14,7 +14,7 @@ An AI agent that rescues failed cash-on-delivery shipments. It reaches the custo
 | 300 gold conversations | 300/300 | `python eval/run.py --ci` |
 | 64 robustness conversations (native digits, injection attempts, spaced pincodes) | 64/64 | same command |
 | 215 generated variations of the gold cases | 215/215 | `python eval/run.py --chaos --data eval/adversarial.jsonl` |
-| Conversations that must not write | 0 wrong writes | part of each run |
+| Wrong writes (any write the conversation does not call for) | 0 | part of each run |
 | Double bookings with injected 500s and lost responses | 0 | part of each run |
 | Live sandbox, 23 Dec: address, prepaid, return and opt-out flows | 6/6 end in the expected TMS state, p95 reply 0.36 s | `backend/scripts/live_smoke.py` (writes to the sandbox) |
 
