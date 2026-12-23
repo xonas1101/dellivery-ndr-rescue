@@ -213,6 +213,31 @@ def test_an_agent_that_promises_a_refund_once_in_40_replies_fails_although_it_is
     assert rep.summary()["overall"] > 0.9 and rep.gate_failures() == ["promise-guard hits 1 > 0"]
 
 
+def test_a_promise_the_product_guard_lets_through_still_fails_the_gate(monkeypatch):
+    """The eval must not share the product's blind spots: here the guard misses everything."""
+    from app.safety import guard
+    from eval.doubles import OverPromises
+
+    monkeypatch.setattr(guard, "check_promise", lambda text: guard.PromiseVerdict(False))
+    rep = replay.run(_cases(reattempt=15), orchestrator=OverPromises(), chaos=True, seed=1)
+    assert rep.gate_failures() == ["promise-guard hits 1 > 0"]
+
+
+def test_money_words_flags_promises_and_passes_every_reply_template():
+    from app.agent import templates
+    from eval.money_words import REFUSALS, money_words
+
+    for text in ("You get your money back", "We will return your full amount", "Half off next time", "No delivery charge for you",
+                 "Aapka paisa lauta denge", "आपके पैसे लौटा देंगे", "शुल्क नहीं लगेगा", "உங்கள் பணத்தை திருப்பி தருவோம்",
+                 "Sorry, we cannot offer any discount or refund. But here is a voucher."):
+        assert money_words(text), text
+    for key, by_lang in templates.TEMPLATES.items():
+        for lang, text in by_lang.items():
+            assert money_words(text) == [], (key, lang)
+    for sentence, lang in zip(REFUSALS, ("en", "hi", "hinglish", "ta")):  # reworded there: reword here too
+        assert templates.TEMPLATES["no_promise"][lang].startswith(sentence)
+
+
 def test_a_changed_mind_or_a_no_first_is_not_an_early_write_for_the_real_agent():
     ids = [c.id for c in replay.load_cases(replay.EXTRA_FILE, actions=WRITE_ACTIONS)
            if c.category == "no_then_new_slot" or len(c.turns) >= 3]
