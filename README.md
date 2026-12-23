@@ -37,6 +37,7 @@ One FastAPI process serves the API, the scheduled jobs and the static Next.js co
 - **Nothing is written without a yes.** The agent reads back the exact date, address or action, and only a reply to that question counts.
 - **STOP is final.** One acknowledgement, the opt-out is written to the TMS, then silence.
 - **It hands over when it should:** after repeated unclear replies, a rejected or unconfirmed write, or no answer to the reminder.
+- **Browser voice** in the customer chat (Chrome and Edge): speech fills the message box, and only a tap on Send sends it. Replies are spoken only with an on-device voice.
 - **Per-brand rules** in [brands.yaml](backend/app/agent/brands.yaml): prepaid can be switched off for a brand.
 
 ### Write-backs
@@ -88,7 +89,7 @@ CI runs all of these on every push, the backend suite on both SQLite and Postgre
 ## Operating it
 | Situation | What to do |
 |---|---|
-| Is it healthy? | `/health` shows the running commit and which features are on. The console API's `tms-health` counts retries, 429s, 5xx and network errors per TMS key. |
+| Is it healthy? | `/health` shows the running commit and which features are on. The metrics page counts retries, 429s, 5xx and network errors per TMS key. |
 | The TMS is failing | Nothing to do at first. Unconfirmed writes are finished by the retry job with the same key; those it gives up on go to the "Needs human" queue. |
 | "Needs human" is filling up | Open the conversation, read the trace, then **Take over** to reply yourself. The agent stays silent until you hand back. |
 | The LLM is down or costly | Set `LLM_PROVIDER=none`. The rules carry on, and unclear messages go to ops. |
