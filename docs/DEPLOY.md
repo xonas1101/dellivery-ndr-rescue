@@ -48,7 +48,7 @@ Set them in Render → the service → **Environment**. Names are exact.
 | `CONSOLE_PASSWORD` | a password of **at least 12 characters**, e.g. the output of `python -c "import secrets; print(secrets.token_urlsafe(18))"`. If either console variable is missing, or the password is shorter, the console and every page except `/health` and `/api/eval/*` answer **503 `console_auth_not_configured`** (never open), and `/health` shows `"console_auth": false`. The organisers' eval hooks keep working either way | **yes** |
 | `FORWARDED_ALLOW_IPS` | `*` (preset by `render.yaml`). uvicorn then takes the `https` scheme from Render's proxy, which the console's CSRF check and HSTS need. Without it every console write (takeover, hand-back, send) is refused with 403 `csrf_rejected` | no |
 | `AUTH_TRUSTED_PROXY_HOPS` | `3` (preset by `render.yaml`; measured 22 Dec 2026: a plain request reached us with `entries=3`). Failed console logins are counted per client IP: the 3rd `X-Forwarded-For` entry from the right, the address Render's outermost proxy saw. 10 wrong passwords from one IP within 60 s give 429 to further wrong guesses for the rest of the minute; the right password still gets in. Check the hop count with the `xff_shape` log line (§5) | no |
-| `WEBHOOK_SECRET` | leave it **empty until task B-15** registers the TMS webhook. When set (at least 16 characters, e.g. `python -c "import secrets; print(secrets.token_urlsafe(32))"`; URL-safe characters only, since it goes in the webhook URL), the webhook is mounted at `/api/webhooks/tms/<secret>/ndr`; a wrong secret is 404. Shorter or empty: not mounted | **yes** |
+| `WEBHOOK_SECRET` | the secret part of the TMS webhook URL (registered 23 Dec 2026 with `backend/scripts/register_webhook.py --live`). If you change it, register the new URL again. When set (at least 16 characters, e.g. `python -c "import secrets; print(secrets.token_urlsafe(32))"`; URL-safe characters only, since it goes in the webhook URL), the webhook is mounted at `/api/webhooks/tms/<secret>/ndr`; a wrong secret is 404. Shorter or empty: not mounted | **yes** |
 | `TMS_API_KEY` | our own TMS sandbox key, **for the demo tenant only** (decision D1(c), CONTRACTS C8). It is used only by `/api/demo/*` (fresh `POST /v1/sandbox/ndr` NDRs, paced at `DEMO_BUDGET_PER_MIN` = 20 requests per minute) and by the retry job resuming demo write-backs. It starts no background TMS traffic by itself. Never printed, logged or committed | **yes** |
 | `ENABLE_DEMO` | `true` to turn on the demo (customer chat, demo panel); `false` turns every `/api/demo/*` route into 404. See the rule below for when it must be `false` | no |
 | `LLM_PROVIDER` | `gemini` turns on the extraction-only LLM fallback (C-08, D3); unset or `none` = rules only. It takes effect only together with `GEMINI_API_KEY`; `/health` shows `"llm": "gemini"` only when both are set | no |
@@ -59,7 +59,7 @@ Set them in Render → the service → **Environment**. Names are exact.
 
 Leave `CORS_ORIGINS` and `ENABLE_API_DOCS` unset: the console is served from the same origin, so no CORS header is needed (a `*` is ignored anyway), and the API docs stay off.
 
-**Set `TMS_API_KEY` for the demo tenant only (D1(c), CONTRACTS C8), and never set `POLL_ENABLED`.** The eval hooks never use `TMS_API_KEY`: they use the key the organisers send with each request (each key is its own tenant). Host polling stays off (decision D1(e), amended by D1(c)): `/health` shows `"poll": false`, and auto-start stays off with it.
+**Set `TMS_API_KEY` for the demo tenant only (D1(c), CONTRACTS C8), and never set `POLL_ENABLED`.** The eval hooks never use `TMS_API_KEY`: they use the key the organisers send with each request (each key is its own tenant). Host polling stays off (decision D1(e), amended by D1(c)): `/health` shows `"poll": false`, and auto-start stays off with it. **Never run the demo together with `AUTOSTART_ENABLED` or `POLL_ENABLED`:** either can pick up a new demo shipment first, and the demo then refuses it (503).
 
 **`ENABLE_DEMO=false` rule.** Set `ENABLE_DEMO=false` (and redeploy or restart so it takes effect) for:
 - every B-07 live top-up run against the sandbox,
@@ -80,7 +80,7 @@ Render's free plan sleeps after about 15 minutes without traffic, and waking tak
 From any terminal (`<host>` is your `*.onrender.com` name):
 ```bash
 curl -s https://<host>/health
-# expect (among other keys): "ok":true, "eval_hooks":true, "poll":false, "console_auth":true, "webhook":false,
+# expect (among other keys): "ok":true, "eval_hooks":true, "poll":false, "console_auth":true, "webhook":true,
 #   "frontend":true, "demo": true or false as set (false during B-07/R-08 runs and the evaluation window)
 
 curl -s -o /dev/null -w "%{http_code}\n" https://<host>/console/
@@ -100,7 +100,7 @@ curl -s -o /dev/null -w "%{http_code}\n" -X POST https://<host>/api/eval/convers
   -H "content-type: application/json" -d '{}'
 # expect: 422 (route exists, empty body rejected)
 ```
-The two eval checks mean something only once the hooks are deployed (task B-04). Before B-04, every `/api/eval/*` path returns 404 because the routes don't exist yet, so the first check passes trivially. After B-04, the 422 on an empty body to `/api/eval/conversations` shows the route is mounted.
+The 422 on an empty body shows the eval routes are mounted. With `ENABLE_EVAL_HOOKS` off, every `/api/eval/*` path is 404.
 
 Render's **Logs** tab should show `Application startup complete` and no tracebacks. The **Events** tab shows which commit is live.
 
@@ -121,7 +121,7 @@ Tables are created at startup with `create_all`, which creates missing tables bu
 
 **Startup schema check.** After creating tables, the app compares every model table and column with the live database. If a table or column is missing, it logs `schema check: missing <table>.<column>` (names only, no values) and **refuses to start**. Render then marks the deploy failed and keeps the previous version serving. Extra columns in the database are fine. A model change deployed without the reset below therefore never half-works: it fails cleanly, and the fix is to reset, then redeploy.
 
-**Deploys wait for green CI.** Auto-deploy runs only after the GitHub checks on the commit pass. A model-changing commit needs the reset done first. Otherwise its deploy fails the startup check, the old version keeps serving, and you reset and then redeploy by hand.
+**Deploys should wait for green CI.** Auto-deploy is set to run only after the GitHub checks on the commit pass, but Render once deployed a commit whose CI had failed (`cfbe8e9`). Check the CI result yourself before trusting a deploy. A model-changing commit needs the reset done first. Otherwise its deploy fails the startup check, the old version keeps serving, and you reset and then redeploy by hand.
 
 - **A deploy that changes `backend/app/models.py`** (any column added, removed or changed) needs a fresh schema before (or right after) it goes live, or Postgres errors on the new columns:
   1. In Neon → your project → **Branches**, either reset the branch, or open the **SQL Editor** and run `DROP SCHEMA public CASCADE; CREATE SCHEMA public;`.
@@ -140,7 +140,7 @@ If the keep-warm monitor stops, the first request after sleep waits for the cont
 
 The keep-warm ping does **not** keep Neon warm: `/health` doesn't touch the database. Neon's free plan suspends compute after about 5 minutes idle, so the first database call after a quiet spell (for example the first start-hook request) also waits for Neon to wake up. B-06b measures this.
 
-The measured figures go here after the first deploy (task B-06b):
+Measured figures (task B-06b):
 - first `/health` after ≥ 20 min idle: _not yet measured_
 - first start-hook call after ≥ 20 min idle: _not yet measured_
 - first database call with the service warm but Neon idle ≥ 5 min: _not yet measured_

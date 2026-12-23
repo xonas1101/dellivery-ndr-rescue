@@ -29,7 +29,7 @@ Eval hooks ───────────────────────
                               (Idempotency-Key, retry, read-back) ─▶ TMS
                               per-shipment timeline ─▶ ops console (live updates, takeover, metrics)
 ```
-One FastAPI process serves the API, the scheduled jobs and the static Next.js console. Postgres (Neon) holds the state. Polling, webhook and auto-start are built but switched off on the live service.
+One FastAPI process serves the API, the scheduled jobs and the static Next.js console. Postgres (Neon) holds the state. On the live service the webhook is on. Polling and auto-start are built but switched off there, so that background traffic never uses the rate limit.
 
 ### Conversations
 - **Rules first, LLM for the leftovers.** Rules read language, slots, addresses, pincodes, refusals and STOP. Only a message they can't read goes to Gemini, with personal details masked, and it may only return structured fields. With the LLM off or down, the agent keeps working.
@@ -111,5 +111,5 @@ frontend/src/           ops console, customer chat, metrics
 eval/                   replay harness and case sets
 mock_tms/server.py      local TMS with failure injection
 data/                   organiser pilot pack
-docs/                   discovery note, interface contracts, plan, deploy guide
+docs/                   discovery note, interface contracts, plan, deploy guide, walkthrough prep
 ```
