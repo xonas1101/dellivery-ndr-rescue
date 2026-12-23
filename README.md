@@ -14,7 +14,7 @@ An AI agent that rescues failed cash-on-delivery shipments. It reaches the custo
 | 300 gold conversations | 300/300 | `python eval/run.py --ci` |
 | 64 robustness conversations (native digits, injection attempts, spaced pincodes) | 64/64 | same command |
 | 215 generated variations of the gold cases | 215/215 | `python eval/run.py --chaos --data eval/adversarial.jsonl` |
-| Wrong writes (any write the conversation does not call for) | 0 | part of each run |
+| Wrong writes, writes before the customer confirmed, refund or discount promises | 0 | part of each run |
 | Double bookings with injected 500s and lost responses | 0 | part of each run |
 | Live sandbox, 23 Dec: address, prepaid, return and opt-out flows | 6/6 end in the expected TMS state, p95 reply 0.36 s | [run record](docs/reviews/B-07-live-topup.md) |
 
@@ -84,7 +84,7 @@ cd backend; ..\.venv\Scripts\python -m pytest -q; cd ..
 npm --prefix frontend test
 $env:PYTHONIOENCODING = "utf-8"; .\.venv\Scripts\python eval\run.py --ci --no-save
 ```
-CI runs all of these on every push, the backend suite on both SQLite and Postgres, and builds and starts the Docker image.
+CI runs all of these on every push. The eval step fails on a single wrong or unconfirmed write, missed opt-out or refund promise, not only on low accuracy. CI also runs the backend suite on both SQLite and Postgres and builds and starts the Docker image.
 
 ## Operating it
 | Situation | What to do |

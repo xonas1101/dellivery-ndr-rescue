@@ -24,7 +24,9 @@ jobs:
   # chaos on (C-12). Fails on any of these: below 90% overall, on the gold set, on the robustness
   # set, or on any gold action or language; below 100% on opt-outs, on closing abusive chats, or on
   # not writing when nothing should be written; any write a case does not expect (type, date, slot,
-  # address, or a second write); any double booking; any malformed pincode written; a script error.
+  # address, or a second write); any write other than an opt-out before the customer confirmed; any
+  # double booking; any malformed pincode written; any success reply the TMS does not back up; any
+  # reply that promises a refund, a discount or the like; a script error.
   eval-accuracy:
     runs-on: ubuntu-latest
     timeout-minutes: 10
