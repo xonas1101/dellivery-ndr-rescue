@@ -107,7 +107,7 @@ class Settings(BaseSettings):
     # Demo (B-11, CONTRACTS C8): play-customer on fresh sandbox NDRs with our TMS_API_KEY, paced.
     # Off by default; set it false for B-07 runs, the R-08 live run and the organisers' evaluation.
     enable_demo: bool = False
-    demo_budget_per_min: int = 12  # demo TMS requests per rolling 60 s, per process (on top of the key's limiter)
+    demo_budget_per_min: int = 20  # demo TMS requests per rolling 60 s, per process: a create + 4 turns (D1(c) cap: 25)
     demo_min_interval_s: float = 20.0  # at most one demo create per this many seconds
 
     # Static frontend export (B-11, C3.11): served at / behind console auth when this directory
