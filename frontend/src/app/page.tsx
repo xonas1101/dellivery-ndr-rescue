@@ -19,6 +19,12 @@ export default function Home() {
             <span>Work the conversations that need a person, read any thread, and check each write-back.</span>
           </li>
           <li>
+            <Link href="/metrics/" className="entry__link">
+              Metrics
+            </Link>
+            <span>The pilot targets against what happened: RTO, re-attempt success, time to resolve and cost per rescue.</span>
+          </li>
+          <li>
             <Link href="/chat/" className="entry__link">
               Customer chat
             </Link>

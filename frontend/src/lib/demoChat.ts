@@ -1,6 +1,8 @@
 import { ApiError } from "./api/client";
 import { buildSendPayload, type DemoApi } from "./api/demo";
-import type { Message } from "./types";
+import { reconcileBundle } from "./desk";
+import type { Bundle } from "./liveApply";
+import type { ConversationDetail, Message } from "./types";
 
 // Pure state for the customer chat and the demo panel (F-04). Components hold these values in
 // React state; everything here is testable without a DOM.
@@ -28,7 +30,8 @@ export interface PendingBubble {
   text: string;
   /** Highest stored message id when it was sent; a newer stored customer row replaces it. */
   afterId: number;
-  status: "sending" | "failed";
+  /** `failed`: the server refused it. `unconfirmed`: it may or may not be stored. */
+  status: "sending" | "failed" | "unconfirmed";
 }
 
 /** Drops pending bubbles whose stored copy has arrived (a customer row newer than `afterId`). */
@@ -82,6 +85,194 @@ export async function sendCustomerTurn(api: DemoApi, conversationId: string, tex
   } catch (e) {
     return { kind: "error", error: asApiError(e) };
   }
+}
+
+/**
+ * True when the customer row may be stored although the turn failed: no answer, an answer we
+ * cannot read, or a 5xx. A busy conversation (503) was refused before anything was stored.
+ */
+export function isUncertain(e: ApiError): boolean {
+  if (e.code === "conversation_busy") return false;
+  return e.status == null || e.status >= 500 || e.code === "bad_response";
+}
+
+const UNCERTAIN_TAIL = "The message may or may not have been stored. The chat is reloaded from the server; check it before sending again.";
+
+/** Sends and follow-up of the one open conversation. Results for any other are ignored. */
+export interface ChatFlow {
+  conversationId: string | null;
+  pending: PendingBubble[];
+  /** `localId` of the turn in flight, or null. */
+  busyId: number | null;
+  error: string | null;
+  cooldown: Cooldown | null;
+  remind: RemindState;
+}
+
+export const INITIAL_FLOW: ChatFlow = { conversationId: null, pending: [], busyId: null, error: null, cooldown: null, remind: { kind: "idle" } };
+
+export type ChatFlowEvent =
+  | { type: "open"; conversationId: string | null }
+  | { type: "start"; conversationId: string; localId: number; text: string; afterId: number }
+  /** The server took the turn; its bubble stays until the stored copy is in. */
+  | { type: "ok"; conversationId: string; localId: number }
+  /** There was nothing to send. */
+  | { type: "cancel"; conversationId: string; localId: number }
+  | { type: "fail"; conversationId: string; localId: number; error: ApiError; now: number }
+  /** The stored messages changed. */
+  | { type: "messages"; conversationId: string; messages: readonly Message[] }
+  | { type: "remind"; conversationId: string; state: RemindState };
+
+export function chatFlow(s: ChatFlow, e: ChatFlowEvent): ChatFlow {
+  if (e.type === "open") return { ...INITIAL_FLOW, conversationId: e.conversationId };
+  if (e.conversationId !== s.conversationId) return s;
+  switch (e.type) {
+    case "start":
+      if (s.busyId != null) return s;
+      return {
+        ...s,
+        pending: [...s.pending.filter((p) => p.status === "sending"), { localId: e.localId, text: e.text, afterId: e.afterId, status: "sending" }],
+        busyId: e.localId,
+        error: null,
+        cooldown: null,
+      };
+    case "ok":
+      return s.busyId === e.localId ? { ...s, busyId: null } : s;
+    case "cancel":
+      return s.busyId === e.localId ? { ...s, busyId: null, pending: s.pending.filter((p) => p.localId !== e.localId) } : s;
+    case "fail": {
+      if (s.busyId !== e.localId) return s;
+      const uncertain = isUncertain(e.error);
+      // No bubble left means its stored copy arrived before the error did.
+      const unknown = uncertain && s.pending.some((p) => p.localId === e.localId);
+      return {
+        ...s,
+        busyId: null,
+        pending: s.pending.map((p) => (p.localId === e.localId ? { ...p, status: uncertain ? "unconfirmed" : "failed" } : p)),
+        error: unknown ? `${withoutWait(e.error.message)} ${UNCERTAIN_TAIL}` : e.error.message,
+        cooldown: cooldownFrom(e.error, e.now),
+      };
+    }
+    case "messages": {
+      const pending = settlePending(s.pending, e.messages);
+      if (pending.length === s.pending.length) return s;
+      const settledUnknown = s.pending.some((p) => p.status === "unconfirmed") && !pending.some((p) => p.status === "unconfirmed");
+      return { ...s, pending, error: settledUnknown ? null : s.error };
+    }
+    case "remind":
+      return { ...s, remind: e.state };
+  }
+}
+
+/**
+ * One customer turn. Resolves true when the text should leave the composer: the server took it,
+ * or may have (the bubble keeps the text, so a second Enter cannot send it twice). The refresh is
+ * not awaited: the draft has to clear in the same step that enables Send again.
+ */
+export async function runTurn(o: {
+  api: DemoApi;
+  conversationId: string;
+  text: string;
+  localId: number;
+  afterId: number;
+  now: () => number;
+  dispatch: (e: ChatFlowEvent) => void;
+  onMessages: (messages: Message[]) => void;
+  refresh: () => Promise<unknown>;
+}): Promise<boolean> {
+  const { conversationId, localId } = o;
+  o.dispatch({ type: "start", conversationId, localId, text: o.text, afterId: o.afterId });
+  const res = await sendCustomerTurn(o.api, conversationId, o.text);
+  if (res.kind === "empty") {
+    o.dispatch({ type: "cancel", conversationId, localId });
+    return false;
+  }
+  if (res.kind === "error") {
+    o.dispatch({ type: "fail", conversationId, localId, error: res.error, now: o.now() });
+    if (!isUncertain(res.error)) return false;
+  } else {
+    o.onMessages(res.messages);
+    o.dispatch({ type: "ok", conversationId, localId });
+  }
+  void o.refresh().catch(() => undefined);
+  return true;
+}
+
+/**
+ * Applies a full re-read of the conversation. Rows are a union, so an answer that lands late
+ * never removes newer ones; `outdated` (a later read already landed) also keeps the shown detail.
+ */
+export function mergeRefresh(cur: Bundle | null, fresh: Bundle, outdated: boolean): Bundle {
+  if (!cur || cur.detail.id !== fresh.detail.id) return fresh;
+  return reconcileBundle(cur, outdated ? { ...fresh, detail: cur.detail } : fresh);
+}
+
+// ---- Notes shown while the server makes us wait -----------------------------------------------
+
+/** `text` is announced to screen readers; `tick` is the countdown, kept out of the live region. */
+export interface WaitNote {
+  text: string;
+  tick: string | null;
+}
+
+type InControl = Pick<ConversationDetail, "state" | "agent_paused" | "taken_over_by">;
+
+/** Why sending is off (or just opened again), under the composer. */
+export function phoneNote(d: InControl, error: string | null, cooldown: Cooldown | null, now: number): WaitNote | null {
+  const s = secondsLeft(cooldown, now);
+  if (s > 0) return { text: `${withoutWait(error) ?? "The server asked us to wait."} Sending is paused.`, tick: `Sending opens in ${s} s.` };
+  if (error && !cooldown) return { text: error, tick: null };
+  if (d.agent_paused)
+    return { text: `${d.taken_over_by ?? "The desk"} holds this conversation. The agent will not reply; desk messages arrive here.`, tick: null };
+  if (d.state === "CLOSED") return { text: "This conversation is closed.", tick: null };
+  return cooldown ? { text: "The wait is over. You can send again.", tick: null } : null;
+}
+
+/** The error under "Create sandbox NDR". The button carries the countdown. */
+export function createNote(error: string | null, cooldown: Cooldown | null, now: number): { text: string; over: boolean } | null {
+  if (!error) return null;
+  if (!cooldown) return { text: error, over: false };
+  return secondsLeft(cooldown, now) > 0
+    ? { text: withoutWait(error)!, over: false }
+    : { text: "The wait is over. You can create a new NDR.", over: true };
+}
+
+export function remindNote(message: string, cooldown: Cooldown | null, now: number): WaitNote {
+  if (!cooldown) return { text: message, tick: null };
+  const s = secondsLeft(cooldown, now);
+  return s > 0
+    ? { text: withoutWait(message)!, tick: `Try again in ${s} s.` }
+    : { text: "The wait is over. You can send the follow-up again.", tick: null };
+}
+
+/** The pacing line of the demo panel. */
+export function paceNote(create: Cooldown | null, turn: Cooldown | null, intervalS: number | null, now: number): WaitNote {
+  const c = secondsLeft(create, now);
+  const t = secondsLeft(turn, now);
+  const text: string[] = [];
+  const tick: string[] = [];
+  if (c > 0) {
+    text.push(
+      create?.code === "min_interval" && intervalS != null
+        ? `New NDRs are paced: one every ${intervalS} s.`
+        : "The server asked us to wait before the next new NDR (Retry-After).",
+    );
+    tick.push(`New NDR in ${c} s.`);
+  }
+  if (t > 0) {
+    text.push("The server asked us to wait before the next customer turn (Retry-After).");
+    tick.push(`Customer turn in ${t} s.`);
+  }
+  return text.length ? { text: text.join(" "), tick: tick.join(" ") } : { text: "No wait requested by the server.", tick: null };
+}
+
+/**
+ * How the phone moves to its end: a new message may scroll smoothly (the CSS decides, so reduced
+ * motion is respected). The first load, layout changes and hidden tabs, where smooth scrolling
+ * does not run, jump.
+ */
+export function phoneScroll(prevCount: number, count: number, hidden: boolean): "auto" | "instant" {
+  return prevCount > 0 && count > prevCount && !hidden ? "auto" : "instant";
 }
 
 // ---- Non-responder follow-up (C8.6) ---------------------------------------------------------

@@ -328,6 +328,8 @@ export interface SentNotice {
 }
 
 export interface DeskState {
+  /** The open conversation; results for any other one are ignored. */
+  conversationId: string | null;
   /** The confirm dialog is open for this action. */
   confirming: "takeover" | "hand_back" | null;
   /** A request is in flight; buttons are disabled and nothing is shown as done yet. */
@@ -341,20 +343,21 @@ export interface DeskState {
   notMe: string[];
 }
 
-export const INITIAL_DESK: DeskState = { confirming: null, pending: null, error: null, sent: null, deskUser: null, notMe: [] };
+export const INITIAL_DESK: DeskState = { conversationId: null, confirming: null, pending: null, error: null, sent: null, deskUser: null, notMe: [] };
 
 export type DeskEvent =
   | { type: "ask"; action: "takeover" | "hand_back" }
   | { type: "cancel" }
-  | { type: "start"; action: DeskAction }
-  | { type: "control_ok"; action: "takeover" | "hand_back"; response: ControlResponse }
-  | { type: "send_ok"; message: Message; delivered: boolean; warnings: string[] }
-  | { type: "fail"; action: DeskAction; info: DeskError; now: number }
+  | { type: "start"; conversationId: string; action: DeskAction }
+  | { type: "control_ok"; conversationId: string; action: "takeover" | "hand_back"; response: ControlResponse }
+  | { type: "send_ok"; conversationId: string; message: Message; delivered: boolean; warnings: string[] }
+  | { type: "fail"; conversationId: string; action: DeskAction; info: DeskError; now: number }
   | { type: "dismiss" }
   /** Another conversation was opened: flow state is per conversation, the user name is not. */
-  | { type: "switch" };
+  | { type: "switch"; conversationId: string | null };
 
 export function deskReducer(s: DeskState, e: DeskEvent): DeskState {
+  if (e.type !== "switch" && "conversationId" in e && e.conversationId !== s.conversationId) return s;
   switch (e.type) {
     case "ask":
       return s.pending ? s : { ...s, confirming: e.action, error: null };
@@ -389,7 +392,7 @@ export function deskReducer(s: DeskState, e: DeskEvent): DeskState {
     case "dismiss":
       return { ...s, error: null, sent: null };
     case "switch":
-      return { ...INITIAL_DESK, deskUser: s.deskUser, notMe: s.notMe };
+      return { ...INITIAL_DESK, conversationId: e.conversationId, deskUser: s.deskUser, notMe: s.notMe };
     default:
       return s;
   }

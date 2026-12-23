@@ -49,4 +49,11 @@ describe("writebackLabel never calls an unconfirmed write done", () => {
     expect(writebackLabel({ latest_action: "reattempt", latest_status: "failed", unresolved_ops: 2 })?.text).toBe("2 writes not confirmed");
     expect(writebackLabel({ latest_action: null, latest_status: null, unresolved_ops: 0 })).toBeNull();
   });
+  it("an unresolved write is never hidden behind a later status", () => {
+    for (const latest_status of ["succeeded", "verified", "rejected"] as const) {
+      expect(writebackLabel({ latest_action: "reattempt", latest_status, unresolved_ops: 1 })).toEqual({ tone: "pending", text: "Not confirmed" });
+    }
+    expect(writebackLabel({ latest_action: "reattempt", latest_status: "succeeded", unresolved_ops: 2 })).toEqual({ tone: "pending", text: "2 writes not confirmed" });
+    expect(writebackLabel({ latest_action: "reattempt", latest_status: "rejected", unresolved_ops: 0 })).toEqual({ tone: "blocked", text: "Rejected" });
+  });
 });

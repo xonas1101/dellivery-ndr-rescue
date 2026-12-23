@@ -4,20 +4,33 @@ import type { DemoApi } from "./api/demo";
 import { demoErrorMessage } from "./api/demo";
 import * as F from "./api/demoFixtures";
 import {
+  INITIAL_FLOW,
   chaosLabel,
+  chatFlow,
   cooldownFrom,
+  createNote,
+  isUncertain,
+  mergeRefresh,
   mergeMessages,
+  paceNote,
   phoneMessages,
+  phoneNote,
+  phoneScroll,
   remindDisabled,
   remindFailure,
   remindInitial,
+  remindNote,
   runRemind,
+  runTurn,
   secondsLeft,
   sendCustomerTurn,
   settlePending,
   withoutWait,
+  type ChatFlow,
+  type ChatFlowEvent,
   type RemindState,
 } from "./demoChat";
+import { C6_4_DETAIL, C6_6_TIMELINE } from "./api/fixtures";
 import type { Message } from "./types";
 
 const msg = (id: number, role: Message["role"], text = `m${id}`): Message => ({
@@ -198,5 +211,153 @@ describe("withoutWait", () => {
     expect(withoutWait(demoErrorMessage(429, "demo_rate_limited", 47))).toBe("The server is pacing the demo to protect the sandbox key.");
     expect(withoutWait(demoErrorMessage(503, "conversation_busy", null))).toBe("The conversation is busy with another turn.");
     expect(withoutWait(null)).toBeNull();
+  });
+});
+
+const A: ChatFlow = { ...INITIAL_FLOW, conversationId: "A" };
+const start = (s: ChatFlow, conversationId: string, localId: number, text = "haan") => chatFlow(s, { type: "start", conversationId, localId, text, afterId: 10 });
+
+describe("which errors leave the customer row unknown", () => {
+  it("no answer, an unreadable answer and 5xx are uncertain; a busy conversation and 4xx are not", () => {
+    for (const e of [new ApiError("x", null, "network_error"), err(500, "internal_error"), err(502, ""), new ApiError("x", 200, "bad_response")]) expect(isUncertain(e)).toBe(true);
+    for (const e of [err(503, "conversation_busy", 5), err(429, "demo_rate_limited", 9), err(422, "invalid_request")]) expect(isUncertain(e)).toBe(false);
+  });
+});
+
+describe("chatFlow: one conversation's sends", () => {
+  it("a second turn does not start while one is in flight", () => {
+    const s = start(A, "A", 1);
+    expect(s.busyId).toBe(1);
+    expect(start(s, "A", 2)).toBe(s);
+  });
+  it("results for a conversation that is no longer open change nothing, and nothing stays busy", () => {
+    const b = chatFlow(start(A, "A", 1), { type: "open", conversationId: "B" });
+    expect(b).toEqual({ ...INITIAL_FLOW, conversationId: "B" });
+    expect(chatFlow(b, { type: "ok", conversationId: "A", localId: 1 })).toBe(b);
+    expect(chatFlow(b, { type: "fail", conversationId: "A", localId: 1, error: err(429, "demo_rate_limited", 9), now: 0 })).toBe(b);
+    expect(chatFlow(b, { type: "remind", conversationId: "A", state: { kind: "already_sent" } })).toBe(b);
+    expect(start(b, "B", 2).busyId).toBe(2);
+  });
+  it("back on A, the old turn's result does not end a newer one", () => {
+    let s = chatFlow(start(A, "A", 1), { type: "open", conversationId: "B" });
+    s = start(chatFlow(s, { type: "open", conversationId: "A" }), "A", 2);
+    expect(chatFlow(s, { type: "ok", conversationId: "A", localId: 1 })).toBe(s);
+    expect(chatFlow(s, { type: "ok", conversationId: "A", localId: 2 }).busyId).toBeNull();
+  });
+  it("a refused turn is Not sent; an uncertain one is Not confirmed and says to check first", () => {
+    const refused = chatFlow(start(A, "A", 1), { type: "fail", conversationId: "A", localId: 1, error: err(503, "conversation_busy", 5), now: 0 });
+    expect(refused).toMatchObject({ busyId: null, cooldown: { until: 5000 }, pending: [{ status: "failed" }] });
+    const unsure = chatFlow(start(A, "A", 1), { type: "fail", conversationId: "A", localId: 1, error: err(500, "internal_error"), now: 0 });
+    expect(unsure).toMatchObject({ busyId: null, pending: [{ status: "unconfirmed" }] });
+    expect(unsure.error).toMatch(/may or may not have been stored/);
+  });
+  it("the unconfirmed bubble and its note go once a newer stored customer row arrives", () => {
+    const unsure = chatFlow(start(A, "A", 1), { type: "fail", conversationId: "A", localId: 1, error: err(500, "internal_error"), now: 0 });
+    expect(chatFlow(unsure, { type: "messages", conversationId: "A", messages: [msg(10, "customer"), msg(11, "agent")] })).toBe(unsure);
+    expect(chatFlow(unsure, { type: "messages", conversationId: "A", messages: [msg(12, "customer")] })).toMatchObject({ pending: [], error: null });
+  });
+  it("a row that arrived before the error leaves no claim that it may be missing", () => {
+    let s = chatFlow(start(A, "A", 1), { type: "messages", conversationId: "A", messages: [msg(12, "customer")] });
+    s = chatFlow(s, { type: "fail", conversationId: "A", localId: 1, error: err(500, "internal_error"), now: 0 });
+    expect(s).toMatchObject({ busyId: null, pending: [], error: "The server hit an error." });
+  });
+});
+
+describe("runTurn", () => {
+  const run = (playTurn: DemoApi["playTurn"], refresh: () => Promise<unknown> = async () => undefined) => {
+    const { api, calls } = fakeDemo({ playTurn });
+    const seen: string[] = [];
+    const result = runTurn({
+      api,
+      conversationId: "A",
+      text: "haan",
+      localId: 1,
+      afterId: 10,
+      now: () => 0,
+      dispatch: (e: ChatFlowEvent) => void seen.push(e.type),
+      onMessages: () => void seen.push("messages"),
+      refresh: () => {
+        seen.push("refresh");
+        return refresh();
+      },
+    });
+    return { result, calls, seen };
+  };
+
+  it("is accepted as soon as the server answered, without waiting for the refresh, so the draft clears with the busy flag", async () => {
+    const r = run(async () => F.C8_3_TURN, () => new Promise(() => undefined));
+    expect(await r.result).toBe(true);
+    expect(r.seen).toEqual(["start", "messages", "ok", "refresh"]);
+    expect(r.calls).toHaveLength(1);
+  });
+  it("an uncertain error refreshes and takes the text out of the composer, so Enter cannot send it twice", async () => {
+    const r = run(async () => Promise.reject(err(500, "internal_error")), async () => Promise.reject(new Error("down")));
+    expect(await r.result).toBe(true);
+    expect(r.seen).toEqual(["start", "fail", "refresh"]);
+  });
+  it("a refused turn keeps the draft and reads nothing again", async () => {
+    const r = run(async () => Promise.reject(err(429, "demo_rate_limited", 9)));
+    expect(await r.result).toBe(false);
+    expect(r.seen).toEqual(["start", "fail"]);
+  });
+});
+
+describe("mergeRefresh: overlapping refreshes", () => {
+  const b = (n: number, state: "COLLECTING" | "RESOLVED") => ({ detail: { ...C6_4_DETAIL, state }, messages: [msg(1, "agent")], timeline: C6_6_TIMELINE.items.slice(0, n) });
+  it("an older answer that lands last removes no trace row and does not roll the detail back", () => {
+    const r = mergeRefresh(b(5, "RESOLVED"), b(3, "COLLECTING"), true);
+    expect(r.timeline).toHaveLength(5);
+    expect(r.detail.state).toBe("RESOLVED");
+  });
+  it("a newer answer takes the detail; another conversation replaces everything", () => {
+    expect(mergeRefresh(b(3, "COLLECTING"), b(5, "RESOLVED"), false)).toMatchObject({ detail: { state: "RESOLVED" } });
+    const other = { ...b(2, "COLLECTING"), detail: { ...C6_4_DETAIL, id: "other" } };
+    expect(mergeRefresh(b(5, "RESOLVED"), other, false)).toBe(other);
+    expect(mergeRefresh(null, other, false)).toBe(other);
+  });
+});
+
+describe("notes while the server makes us wait", () => {
+  const c = { until: 10_000, code: "demo_rate_limited" };
+  const m = demoErrorMessage(429, "demo_rate_limited", 10);
+  const open = { state: "COLLECTING", agent_paused: false, taken_over_by: null } as const;
+
+  it("phone: the announced text stays the same while only the tick counts down", () => {
+    const at1 = phoneNote(open, m, c, 1_000)!;
+    const at2 = phoneNote(open, m, c, 2_000)!;
+    expect(at1.text).toBe(at2.text);
+    expect(at1.text).not.toMatch(/\d/);
+    expect([at1.tick, at2.tick]).toEqual(["Sending opens in 9 s.", "Sending opens in 8 s."]);
+  });
+  it("phone: when the wait ends it says you can send again, not the old seconds", () => {
+    expect(phoneNote(open, m, c, 10_000)).toEqual({ text: "The wait is over. You can send again.", tick: null });
+    expect(phoneNote({ ...open, state: "CLOSED" }, m, c, 10_000)?.text).toBe("This conversation is closed.");
+    expect(phoneNote(open, "boom", null, 0)).toEqual({ text: "boom", tick: null });
+    expect(phoneNote(open, null, null, 0)).toBeNull();
+    expect(phoneNote({ ...open, agent_paused: true, taken_over_by: "ops" }, null, null, 0)?.text).toMatch(/^ops holds/);
+  });
+  it("create: no frozen seconds during the wait, and a clear end", () => {
+    expect(createNote(m, c, 1_000)).toEqual({ text: "The server is pacing the demo to protect the sandbox key.", over: false });
+    expect(createNote(m, c, 10_000)).toEqual({ text: "The wait is over. You can create a new NDR.", over: true });
+    expect(createNote("boom", null, 0)).toEqual({ text: "boom", over: false });
+    expect(createNote(null, c, 0)).toBeNull();
+  });
+  it("follow-up and pacing: same split between announced text and tick", () => {
+    const busy = demoErrorMessage(503, "conversation_busy", 5);
+    expect(remindNote(busy, c, 1_000)).toEqual({ text: "The conversation is busy with another turn.", tick: "Try again in 9 s." });
+    expect(remindNote(busy, c, 10_000)).toEqual({ text: "The wait is over. You can send the follow-up again.", tick: null });
+    const p1 = paceNote(c, c, 20, 1_000);
+    expect(p1.text).toBe(paceNote(c, c, 20, 2_000).text);
+    expect(p1.tick).toBe("New NDR in 9 s. Customer turn in 9 s.");
+    expect(paceNote(null, null, 20, 0)).toEqual({ text: "No wait requested by the server.", tick: null });
+  });
+});
+
+describe("phoneScroll", () => {
+  it("the first load jumps, a new message may scroll smoothly, a hidden tab and layout changes jump", () => {
+    expect(phoneScroll(0, 6, false)).toBe("instant");
+    expect(phoneScroll(6, 7, false)).toBe("auto");
+    expect(phoneScroll(6, 7, true)).toBe("instant");
+    expect(phoneScroll(7, 7, false)).toBe("instant");
   });
 });

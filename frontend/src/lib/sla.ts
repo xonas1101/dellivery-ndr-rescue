@@ -90,10 +90,11 @@ export const OUTCOME_LABEL: Record<Outcome, string> = {
   no_reply: "No reply",
 };
 
-/** C6.3 `writeback` on a row: only succeeded/verified read as done. */
+/** C6.3 `writeback` on a row: an unresolved write always shows; only succeeded/verified with none open read as done. */
 export function writebackLabel(w: InboxItem["writeback"]): { tone: "done" | "pending" | "blocked" | null; text: string } | null {
   if (!w.latest_status) return null;
+  if (w.unresolved_ops > 0) return { tone: "pending", text: w.unresolved_ops > 1 ? `${w.unresolved_ops} writes not confirmed` : "Not confirmed" };
   if (w.latest_status === "succeeded" || w.latest_status === "verified") return { tone: "done", text: "Written" };
   if (w.latest_status === "rejected") return { tone: "blocked", text: "Rejected" };
-  return { tone: "pending", text: w.unresolved_ops > 1 ? `${w.unresolved_ops} writes not confirmed` : "Not confirmed" };
+  return { tone: "pending", text: "Not confirmed" };
 }

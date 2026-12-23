@@ -2,11 +2,12 @@
 
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
-import { CHAOS_LEVELS, chaosLabel, remindDisabled, secondsLeft, withoutWait, type Cooldown, type RemindState } from "@/lib/demoChat";
+import { CHAOS_LEVELS, chaosLabel, createNote, paceNote, remindDisabled, remindNote, secondsLeft, type Cooldown, type RemindState } from "@/lib/demoChat";
 import { LANGUAGE_LABEL, formatTimeIST, reasonLabel } from "@/lib/format";
 import type { DemoConfig, Language } from "@/lib/types";
 import { Button } from "./Button";
 import { Select, TextInput } from "./Field";
+import { WaitText } from "./WaitText";
 
 export interface CreateInput {
   reason_code: string;
@@ -65,7 +66,7 @@ export function DemoPanel({
   const [language, setLanguage] = useState<Language>("hi");
   const [name, setName] = useState("");
   const createWait = secondsLeft(createCooldown, now);
-  const turnWait = secondsLeft(turnCooldown, now);
+  const createMsg = createNote(createError, createCooldown, now);
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -122,9 +123,9 @@ export function DemoPanel({
           <Button type="submit" variant="primary" disabled={!config || creating || createWait > 0}>
             {creating ? "Creating…" : createWait > 0 ? `Create sandbox NDR (wait ${createWait} s)` : "Create sandbox NDR"}
           </Button>
-          {createError ? (
-            <p className="demopanel__err" role="alert">
-              {createError}
+          {createMsg ? (
+            <p className={createMsg.over ? "demopanel__notice" : "demopanel__err"} role={createMsg.over ? "status" : "alert"}>
+              {createMsg.text}
             </p>
           ) : null}
         </form>
@@ -150,19 +151,8 @@ export function DemoPanel({
         ) : (
           <p className="demopanel__muted">Loading the server’s limits…</p>
         )}
-        <p className="demopanel__pace" role="status" aria-live="polite">
-          {createWait > 0 || turnWait > 0
-            ? [
-                createWait > 0
-                  ? createCooldown?.code === "min_interval"
-                    ? `Next new NDR in ${createWait} s (the server’s ${config?.min_interval_s ?? ""} s interval).`
-                    : `The server asked us to wait (Retry-After): new NDR in ${createWait} s.`
-                  : null,
-                turnWait > 0 ? `The server asked us to wait (Retry-After): next customer turn in ${turnWait} s.` : null,
-              ]
-                .filter(Boolean)
-                .join(" ")
-            : "No wait requested by the server."}
+        <p className="demopanel__pace">
+          <WaitText note={paceNote(createCooldown, turnCooldown, config?.min_interval_s ?? null, now)} />
         </p>
       </section>
 
@@ -266,14 +256,12 @@ function RemindNote({ state, now }: { state: RemindState; now: number }) {
           {state.message}
         </p>
       );
-    case "retry": {
-      const s = secondsLeft(state.cooldown, now);
+    case "retry":
       return (
-        <p className="demopanel__notice" role="status">
-          {s > 0 ? `${withoutWait(state.message)} Try again in ${s} s.` : withoutWait(state.message)}
+        <p className="demopanel__notice">
+          <WaitText note={remindNote(state.message, state.cooldown, now)} />
         </p>
       );
-    }
     default:
       return null;
   }

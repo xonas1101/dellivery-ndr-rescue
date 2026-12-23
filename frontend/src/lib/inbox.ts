@@ -92,3 +92,12 @@ export function toQuery(v: InboxView): InboxQuery {
 export function isFiltered(v: InboxView): boolean {
   return v.group !== "all" || !!v.reason || !!v.language || !!v.brand || !!v.channel || v.slaBreach || !!cleanAwb(v.awb);
 }
+
+/**
+ * What the queue's body shows. A failed refresh keeps the loaded rows (`stale`: rows plus a
+ * notice), unless they were loaded for other filters or another page than the desk now sees.
+ */
+export function queueBody(q: { hasPage: boolean; sameView: boolean; loading: boolean; error: string | null }): "error" | "stale" | "loading" | "rows" {
+  if (q.error) return q.hasPage && q.sameView ? "stale" : "error";
+  return q.loading && !q.hasPage ? "loading" : "rows";
+}
