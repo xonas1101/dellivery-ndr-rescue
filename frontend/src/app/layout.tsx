@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import "./tokens.css";
 import "./base.css";
 import "./components.css";
+import "./home.css";
 import { notoDevanagari, notoLatin, notoTamil } from "./fonts";
 
 export const metadata: Metadata = {

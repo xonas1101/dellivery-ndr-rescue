@@ -1186,30 +1186,6 @@
   margin-bottom: var(--s-6);
 }
 
-.entry {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  border-top: 1px solid var(--line);
-}
-
-.entry li {
-  display: grid;
-  grid-template-columns: 10rem 1fr;
-  gap: var(--s-4);
-  padding: var(--s-3) 0;
-  border-bottom: 1px solid var(--line);
-  font-size: var(--fs-14);
-}
-
-.entry__link {
-  font-weight: 700;
-}
-
-.entry span {
-  color: var(--ink-2);
-}
-
 /* ============================================================== customer chat preview */
 
 /* Customer demo page (F-04): controls | the customer's phone | the decision trace. The phone is
@@ -1868,11 +1844,6 @@
 
   .thread__badges .langtag {
     display: none;
-  }
-
-  .entry li {
-    grid-template-columns: 1fr;
-    gap: var(--s-1);
   }
 }
 

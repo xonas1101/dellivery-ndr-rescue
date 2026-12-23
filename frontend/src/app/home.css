@@ -1,0 +1,369 @@
+/* Home page. The one loud object is the worked example: a customer's phone feeding a courier
+   waybill whose band turns from failed to booked on the yes. Everything else stays quiet. */
+
+.home {
+  width: 100%;
+  max-width: 76rem;
+  margin: 0 auto;
+  padding: clamp(1.75rem, 3vw, 2.5rem) clamp(1rem, 4vw, 2.5rem) 4rem;
+  min-width: 0;
+}
+
+.home__intro {
+  display: grid;
+  gap: var(--s-5);
+}
+
+.home__title {
+  font-size: clamp(2.25rem, 1.2rem + 3.6vw, 3.75rem);
+  font-weight: 750;
+  font-variation-settings: "wdth" var(--wdth-condensed);
+  line-height: 1.04;
+  letter-spacing: -0.015em;
+  max-width: 19em;
+  text-wrap: balance;
+}
+
+.home__lede {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-4) var(--s-8);
+}
+
+.home__lede p {
+  font-size: 1.0625rem;
+  line-height: var(--lh-text);
+  color: var(--ink-2);
+  max-width: 38rem;
+}
+
+.home__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-3);
+}
+
+.home__btn {
+  min-height: 44px;
+  padding: 0 var(--s-5);
+  font-size: var(--fs-14);
+}
+
+.home__section {
+  margin-top: clamp(2.5rem, 6vw, 4.5rem);
+}
+
+.home__h2 {
+  font-size: var(--fs-28);
+  font-weight: 700;
+  font-variation-settings: "wdth" var(--wdth-condensed);
+  line-height: var(--lh-tight);
+  margin-bottom: var(--s-5);
+}
+
+/* ------------------------------------------------------------ the worked example */
+
+.rescue {
+  margin-top: clamp(1.75rem, 3vw, 2.25rem);
+}
+
+.rescue__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+  margin-bottom: var(--s-4);
+}
+
+.rescue__title {
+  font-size: var(--fs-20);
+  font-weight: 700;
+  font-variation-settings: "wdth" var(--wdth-semi);
+}
+
+.rescue__langs .segmented__item {
+  display: flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 var(--s-3);
+  font-size: var(--fs-14);
+  line-height: 1.2;
+}
+
+.rescue__stage {
+  display: grid;
+  grid-template-columns: minmax(0, 27rem) minmax(0, 1fr);
+  align-items: stretch;
+}
+
+/* A fixed height, so answering or changing language never moves the page. */
+.rescue__phone {
+  height: 28rem;
+}
+
+.rescue__phone .phone__msgs {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+/* Short threads sit at the bottom, by the reply, as in a chat app. */
+.rescue__phone .wa:first-child {
+  margin-top: auto;
+}
+
+.rescue__phone .wa {
+  flex-shrink: 0;
+  padding: var(--s-2) var(--s-3);
+}
+
+.rescue__reply {
+  display: flex;
+  gap: var(--s-2);
+  padding: var(--s-3);
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+}
+
+.rescue__yes,
+.rescue__no {
+  flex: 1;
+  min-height: 44px;
+  border: 1px solid var(--agent);
+  border-radius: 999px;
+  font-size: var(--fs-16);
+  font-weight: 700;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.rescue__yes {
+  background: var(--agent);
+  color: var(--agent-ink);
+}
+
+.rescue__no {
+  background: var(--raised);
+  color: var(--agent);
+}
+
+.rescue__yes:hover {
+  background: color-mix(in oklab, var(--agent) 85%, var(--ink));
+}
+
+.rescue__no:hover {
+  background: var(--agent-weak);
+}
+
+.rescue__new {
+  animation: rescue-in 220ms ease-out both;
+}
+
+.rescue__new + .rescue__new {
+  animation-delay: 260ms;
+}
+
+@keyframes rescue-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+/* The waybill: a courier label torn off along its left edge, where it meets the phone. */
+.waybill {
+  --band: light-dark(#ad2318, #b0382c);
+  align-self: center;
+  display: flex;
+  flex-direction: column;
+  margin-left: clamp(1.5rem, 4vw, 3.5rem);
+  background: var(--raised);
+  color: var(--ink);
+  -webkit-mask: radial-gradient(circle at 0 50%, #0000 5px, #000 5.5px) 0 0 / 100% 18px;
+  mask: radial-gradient(circle at 0 50%, #0000 5px, #000 5.5px) 0 0 / 100% 18px;
+}
+
+.waybill--booked {
+  --band: light-dark(#1f6c44, #237a4d);
+}
+
+.waybill__status {
+  display: flex;
+  align-items: center;
+  gap: var(--s-4);
+  padding: var(--s-5) var(--s-6) var(--s-5) var(--s-8);
+  background: var(--band);
+  color: #ffffff;
+  font-size: clamp(1.625rem, 1rem + 1.9vw, 2.5rem);
+  font-weight: 750;
+  font-variation-settings: "wdth" var(--wdth-condensed);
+  line-height: 1.1;
+  transition: background-color 300ms ease 260ms;
+}
+
+/* Failed is an open square, booked a filled one: the state never rests on colour alone. */
+.waybill__node {
+  flex: none;
+  width: 0.62em;
+  height: 0.62em;
+  border: 0.13em solid currentColor;
+}
+
+.waybill--booked .waybill__node {
+  background: currentColor;
+}
+
+.waybill__rows {
+  margin: 0;
+  padding: var(--s-2) var(--s-6) 0 var(--s-8);
+}
+
+.waybill__rows div {
+  display: grid;
+  grid-template-columns: 9rem minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--s-4);
+  padding: var(--s-3) 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.waybill__rows dt {
+  color: var(--ink-2);
+  font-size: var(--fs-13);
+}
+
+.waybill__rows dd {
+  margin: 0;
+  font-size: var(--fs-16);
+  min-width: 0;
+}
+
+.waybill__rows .waybill__next {
+  font-size: var(--fs-20);
+  font-weight: 700;
+  font-variation-settings: "wdth" var(--wdth-semi);
+}
+
+.waybill__foot {
+  padding: var(--s-4) var(--s-6) var(--s-5) var(--s-8);
+  color: var(--ink-2);
+}
+
+/* ------------------------------------------------------------ rules and places */
+
+.never {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--s-6) var(--s-8);
+}
+
+.never h3 {
+  font-size: var(--fs-16);
+  font-weight: 700;
+  margin-bottom: var(--s-1);
+}
+
+.never p {
+  font-size: var(--fs-14);
+  line-height: var(--lh-text);
+  color: var(--ink-2);
+}
+
+.places {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--line-strong);
+}
+
+.places__link {
+  display: grid;
+  grid-template-columns: minmax(0, 15rem) minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--s-1) var(--s-6);
+  padding: var(--s-4) 0;
+  border-bottom: 1px solid var(--line-strong);
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.places__link:hover {
+  background: var(--surface);
+}
+
+.places__name {
+  color: var(--agent);
+  font-size: var(--fs-20);
+  font-weight: 700;
+  font-variation-settings: "wdth" var(--wdth-semi);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+}
+
+.places__link:hover .places__name {
+  text-decoration-thickness: 2px;
+}
+
+.places__text {
+  font-size: var(--fs-14);
+  line-height: var(--lh-text);
+  color: var(--ink-2);
+}
+
+@media (max-width: 1024px) {
+  .never {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 820px) {
+  .rescue__stage,
+  .places__link {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Stacked, the label is torn along its top edge instead. */
+  .waybill {
+    align-self: stretch;
+    margin: var(--s-4) 0 0;
+    -webkit-mask: radial-gradient(circle at 50% 0, #0000 5px, #000 5.5px) 0 0 / 18px 100%;
+    mask: radial-gradient(circle at 50% 0, #0000 5px, #000 5.5px) 0 0 / 18px 100%;
+  }
+
+  .waybill__status,
+  .waybill__rows,
+  .waybill__foot {
+    padding-left: var(--s-5);
+    padding-right: var(--s-5);
+  }
+}
+
+@media (max-width: 480px) {
+  .never {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s-4);
+  }
+
+  .rescue__langs {
+    width: 100%;
+  }
+
+  .rescue__langs .segmented__item {
+    flex: 1;
+    justify-content: center;
+    padding: 0 var(--s-1);
+  }
+
+  .waybill__rows div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+}

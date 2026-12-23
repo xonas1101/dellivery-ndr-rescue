@@ -1,42 +1,74 @@
 import Link from "next/link";
 import { AppHeader } from "@/components/AppHeader";
+import { RescueExample } from "@/components/RescueExample";
+
+const NEVER = [
+  { title: "Book without a yes", text: "It reads back the exact date, address or return, then waits for the customer to agree." },
+  { title: "Book twice", text: "Every retry reuses the same key. If an answer is lost, it checks the TMS before saying anything." },
+  { title: "Promise money", text: "Refund and discount offers are blocked, including in messages your desk types." },
+  { title: "Write after STOP", text: "The customer gets one acknowledgement and an opt-out in the TMS, then silence." },
+];
+
+const PLACES = [
+  { href: "/console/", name: "Queue", text: "Conversations that need a person come first. Read any thread, check its write-backs, take over." },
+  { href: "/metrics/", name: "Metrics", text: "Pilot targets next to what happened: returns, re-attempts, time to resolve, cost per rescue." },
+  { href: "/chat/", name: "Customer chat", text: "Create a sandbox shipment, play its customer, and watch the agent book the fix." },
+];
 
 export default function Home() {
   return (
     <div className="app app--page">
       <AppHeader current="home" />
-      <main className="page">
-        <h1 className="page__title">NDR desk</h1>
-        <p className="page__lede">
-          The agent messages every customer whose COD delivery failed, books the fix in the TMS once they confirm, and hands
-          the rest to the desk.
-        </p>
-        <ul className="entry">
-          <li>
-            <Link href="/console/" className="entry__link">
-              Queue
-            </Link>
-            <span>Work the conversations that need a person, read any thread, and check each write-back.</span>
-          </li>
-          <li>
-            <Link href="/metrics/" className="entry__link">
-              Metrics
-            </Link>
-            <span>The pilot targets against what happened: RTO, re-attempt success, time to resolve and cost per rescue.</span>
-          </li>
-          <li>
-            <Link href="/chat/" className="entry__link">
-              Customer chat
-            </Link>
-            <span>Play the customer on a fresh sandbox NDR, in English, Hindi, Hinglish or Tamil, and watch the agent book the fix.</span>
-          </li>
-          <li>
-            <Link href="/design/" className="entry__link">
-              Design system
-            </Link>
-            <span>Tokens and components for the console, in light and dark.</span>
-          </li>
-        </ul>
+      <main className="home">
+        <div className="home__intro">
+          <h1 className="home__title">Failed deliveries, rebooked in the customer’s own language</h1>
+          <div className="home__lede">
+            <p>
+              The agent messages every customer whose cash-on-delivery order didn’t arrive, agrees a fix, and writes it to
+              the TMS. Your desk takes the ones that need a person.
+            </p>
+            <div className="home__actions">
+              <Link href="/console/" className="btn btn--primary home__btn">
+                Open the queue
+              </Link>
+              <Link href="/chat/" className="btn btn--secondary home__btn">
+                Open customer chat
+              </Link>
+            </div>
+          </div>
+        </div>
+
+        <RescueExample />
+
+        <section className="home__section" aria-labelledby="never-title">
+          <h2 id="never-title" className="home__h2">
+            What the agent will never do
+          </h2>
+          <ul className="never">
+            {NEVER.map((n) => (
+              <li key={n.title}>
+                <h3>{n.title}</h3>
+                <p>{n.text}</p>
+              </li>
+            ))}
+          </ul>
+        </section>
+
+        <section className="home__section" aria-labelledby="places-title">
+          <h2 id="places-title" className="home__h2">
+            Where to work
+          </h2>
+          <ul className="places">
+            {PLACES.map((p) => (
+              <li key={p.href}>
+                <Link href={p.href} className="places__link">
+                  <span className="places__name">{p.name}</span>
+                  <span className="places__text">{p.text}</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
       </main>
     </div>
   );
