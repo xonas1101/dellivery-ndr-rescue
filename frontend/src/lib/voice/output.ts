@@ -23,10 +23,12 @@ export function turnLanguage(messages: readonly Message[], conversation: Languag
 
 /**
  * Agent messages in `next` that were not in `prev`, each id once. An empty `prev` is the first
- * load, so everything in `next` is history and nothing is spoken.
+ * load, so everything in `next` is history and nothing is spoken, except the opening message of a
+ * chat just created here (`fresh`), as long as the customer has not answered yet.
  */
-export function messagesToSpeak(prev: readonly Message[], next: readonly Message[], voiceOn: boolean): Message[] {
-  if (!voiceOn || prev.length === 0) return [];
+export function messagesToSpeak(prev: readonly Message[], next: readonly Message[], voiceOn: boolean, fresh = false): Message[] {
+  if (!voiceOn) return [];
+  if (prev.length === 0 && (!fresh || next.some((m) => m.role === "customer"))) return [];
   const seen = new Set(prev.map((m) => m.id));
   return next.filter((m) => {
     if (seen.has(m.id)) return false;

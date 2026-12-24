@@ -18,9 +18,11 @@ export function useChatVoice(o: {
   messages: Message[];
   language: Language;
   voiceOn: boolean;
+  /** The chat was just created on this page, so its opening message is new. */
+  fresh: boolean;
   setDraft: (update: (draft: string) => string) => void;
 }) {
-  const { messages, language, voiceOn, setDraft } = o;
+  const { messages, language, voiceOn, fresh, setDraft } = o;
   const [Recogniser] = useState(() => recogniserClass(typeof window === "undefined" ? undefined : window));
   const [canSpeak] = useState(speechOutputExists);
   const [mic, setMic] = useState<MicState>("off");
@@ -75,10 +77,10 @@ export function useChatVoice(o: {
 
   const shown = useRef<Message[]>([]);
   useEffect(() => {
-    const say = messagesToSpeak(shown.current, messages, voiceOn);
+    const say = messagesToSpeak(shown.current, messages, voiceOn, fresh);
     shown.current = messages;
     if (say.length) speaker.current?.speak(say, language);
-  }, [messages, voiceOn, language]);
+  }, [messages, voiceOn, fresh, language]);
 
   return {
     canListen: Recogniser != null,

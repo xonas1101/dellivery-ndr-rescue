@@ -31,6 +31,12 @@ describe("messagesToSpeak", () => {
     expect(messagesToSpeak([], history, true)).toEqual([]);
     expect(messagesToSpeak(history, [...history, message(3, "new")], false)).toEqual([]);
   });
+  it("the opening message of a chat just created, but not its history once the customer has answered", () => {
+    const opening = message(1, "hello");
+    expect(messagesToSpeak([], [opening], true, true)).toEqual([opening]);
+    expect(messagesToSpeak([], [opening], false, true)).toEqual([]);
+    expect(messagesToSpeak([], history, true, true)).toEqual([]);
+  });
   it("only new agent messages", () => {
     const next = [...history, message(3, "customer", "en", "customer"), message(4, "desk", "en", "ops"), message(5, "note", "en", "system"), message(6, "agent")];
     expect(messagesToSpeak(history, next, true).map((m) => m.id)).toEqual([6]);
@@ -53,7 +59,7 @@ describe("speaking replies", () => {
     t.show([message(1, "old", language)]);
     t.show([message(1, "old", language), message(2, `${text} 👍`, language)]);
     expect(t.synth.spoken).toHaveLength(1);
-    expect(t.synth.spoken[0]).toMatchObject({ lang, text });
+    expect(t.synth.spoken[0]).toMatchObject({ lang });
     expect(t.synth.spoken[0]!.text).toBe(cleanForSpeech(`${text} 👍`, language));
     expect(t.synth.spoken[0]!.voice).toMatchObject({ lang, localService: true });
   });
@@ -95,13 +101,13 @@ describe("speaking replies", () => {
     expect(t.synth.spoken).toHaveLength(1);
     expect(t.synth.spoken[0]).toMatchObject({ lang: "hi-IN", text: C8_3_TURN.messages[0]!.text });
   });
-  it("the server's reminder is spoken once, as sent", () => {
+  it("the server's reminder is spoken once", () => {
     const t = setup();
     const history = [message(500, "old")];
     t.show(history);
     t.show(mergeMessages(history, C8_6_REMIND.messages));
     t.show(mergeMessages(history, C8_6_REMIND.messages));
-    expect(t.synth.spoken.map((u) => u.text)).toEqual([C8_6_REMIND.messages[0]!.text]);
+    expect(t.synth.spoken.map((u) => u.text)).toEqual([cleanForSpeech(C8_6_REMIND.messages[0]!.text, "en")]);
   });
   it("uses the message's language, not the conversation's; the conversation's when it has none", () => {
     const t = setup();

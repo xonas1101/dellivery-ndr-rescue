@@ -5,17 +5,18 @@ import { cleanForSpeech } from "./clean";
 
 describe("cleanForSpeech", () => {
   it.each<[string, Language, string, string]>([
-    ["English date", "en", "Thu 24 Dec, morning. Is that right?", "Thu 24 Dec, morning. Is that right?"],
+    ["English date", "en", "Thu 24 Dec, morning. Is that right?", "Thursday 24 December, morning. Is that right?"],
     ["Devanagari", "hi", C8_3_TURN.messages[0]!.text, C8_3_TURN.messages[0]!.text],
     ["Hindi danda", "hi", C8_2_CREATE.messages[0]!.text + " ठीक है।", C8_2_CREATE.messages[0]!.text + " ठीक है।"],
     ["Devanagari joiners", "hi", "क्\u200Dष र्\u200Cय", "क्\u200Dष र्\u200Cय"],
     ["Tamil", "ta", "வியாழன், 24 டிசம்பர், காலை. சரியா?", "வியாழன், 24 டிசம்பர், காலை. சரியா?"],
-    ["Hinglish", "hinglish", "Guruvaar, 24 Dec, subah. Sahi hai?", "Guruvaar, 24 Dec, subah. Sahi hai?"],
-    ["reminder", "en", C8_6_REMIND.messages[0]!.text, C8_6_REMIND.messages[0]!.text],
+    ["Hinglish", "hinglish", "Guruvaar, 24 Dec, subah. Sahi hai?", "Guruvaar, 24 December, subah. Sahi hai?"],
+    ["reminder", "en", C8_6_REMIND.messages[0]!.text, "Reminder: we can deliver your order between Thursday 24 December and Saturday 26 December. Which day suits you?"],
     ["rupees, times and ranges stay", "en", "Pay ₹1,499 between 9:30-11 (cash/UPI).", "Pay ₹1,499 between 9:30-11 (cash/UPI)."],
     ["emoji", "en", "Done 👍🏽 see you 👨‍👩‍👧 soon ❤️ 🇮🇳", "Done see you soon"],
     ["keycap digit stays", "en", "Reply 1\uFE0F\u20E3", "Reply 1"],
-    ["markdown", "en", "**Thu 24 Dec** or `morning` _slot_ ~x~", "Thu 24 Dec or morning slot x"],
+    ["markdown", "en", "**Thu 24 Dec** or `morning` _slot_ ~x~", "Thursday 24 December or morning slot x"],
+    ["every other short name stays", "en", "Mon works, Sun Pharma, Dec sale, May I? Sat 26 Dec to Tue 5 May", "Mon works, Sun Pharma, Dec sale, May I? Saturday 26 December to Tuesday 5 May"],
     ["bullets", "en", "Pick:\n- morning\n• evening\n# note", "Pick:\nmorning\nevening\nnote"],
     ["URL", "en", "Track it (https://example.test/a?b=1). Thanks", "Track it. Thanks"],
     ["markdown link", "en", "See [the page](https://example.test/x) now", "See the page now"],

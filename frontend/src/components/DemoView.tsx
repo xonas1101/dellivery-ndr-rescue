@@ -102,6 +102,7 @@ function Demo({ api, demo }: { api: ConsoleApi; demo: DemoApi }) {
 
   // ---- Create (C8.2) ------------------------------------------------------------------------
   const [creating, setCreating] = useState(false);
+  const [createdId, setCreatedId] = useState<string | null>(null);
   const [createError, setCreateError] = useState<string | null>(null);
   const [createCooldown, setCreateCooldown] = useState<Cooldown | null>(null);
 
@@ -117,6 +118,7 @@ function Demo({ api, demo }: { api: ConsoleApi; demo: DemoApi }) {
         });
         // The interval starts now on the server; show it rather than letting the next click 429.
         if (config) setCreateCooldown({ until: Date.now() + config.min_interval_s * 1000, code: "min_interval" });
+        setCreatedId(res.conversation_id);
         router.replace(chatHref(res.conversation_id, api.mode), { scroll: false });
       } catch (e) {
         setCreateError(errText(e));
@@ -309,6 +311,7 @@ function Demo({ api, demo }: { api: ConsoleApi; demo: DemoApi }) {
             empty={empty}
             voiceOn={voiceOn}
             onVoice={setVoiceOn}
+            fresh={id != null && id === createdId}
           />
         </div>
         <section className="demo__trace" aria-labelledby="demo-trace-title">

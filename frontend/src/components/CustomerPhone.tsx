@@ -27,6 +27,7 @@ export function CustomerPhone({
   empty,
   voiceOn,
   onVoice,
+  fresh = false,
 }: {
   language: Language;
   messages: Message[];
@@ -43,12 +44,14 @@ export function CustomerPhone({
   /** Speak new agent replies (F-06). Off until the user turns it on. */
   voiceOn: boolean;
   onVoice: (on: boolean) => void;
+  /** Just created on this page: with voice on, the opening message is spoken too. */
+  fresh?: boolean;
 }) {
   const copy = CHAT_COPY[language];
   const tag = langTag(language);
   const [draft, setDraft] = useState("");
   const listRef = useRef<HTMLOListElement>(null);
-  const voice = useChatVoice({ messages, language, voiceOn, setDraft });
+  const voice = useChatVoice({ messages, language, voiceOn, fresh, setDraft });
 
   const count = messages.length + pending.length;
   const prevCount = useRef(0);

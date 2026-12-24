@@ -39,13 +39,25 @@ function sayHidden(run: string, language: Language): string {
   return names.filter((n, i) => n !== names[i - 1]).join(", ");
 }
 
+const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const full = (names: string[], short: string) => names.find((n) => n.startsWith(short))!;
+const SHORT_DAY = new RegExp(`\\b(${DAYS.map((d) => d.slice(0, 3)).join("|")})(?= \\d{1,2}\\b)`, "g");
+const SHORT_MONTH = new RegExp(`(\\b\\d{1,2} )(${MONTHS.map((m) => m.slice(0, 3)).join("|")})\\b`, "g");
+
+/** "Thu 24 Dec" is said "Thursday 24 December": voices read the short forms letter for letter. */
+function sayDates(text: string): string {
+  return text.replace(SHORT_DAY, (d) => full(DAYS, d)).replace(SHORT_MONTH, (_, day: string, m: string) => day + full(MONTHS, m));
+}
+
 /**
- * The server's text as it is spoken: mask tokens become words, and links, emoji, markdown and
- * drawing symbols are removed. Letters, digits, dates, ₹ and punctuation stay as they are. Never
+ * The server's text as it is spoken: mask tokens become words, short day and month names in dates are
+ * said in full, and links, emoji, markdown and
+ * drawing symbols are removed. Other letters, digits, ₹ and punctuation stay as they are. Never
  * strip U+200C/U+200D on their own: Devanagari needs them.
  */
 export function cleanForSpeech(text: string, language: Language): string {
-  return text
+  return sayDates(text
     .replace(/\[([^\]\n]+)\]\((?:https?:\/\/|www\.)[^\s)]+\)/g, "$1")
     .replace(/(?:https?:\/\/|www\.)\S*[^\s.,;:!?।)]/gi, "")
     .replace(TOKENS, (run) => sayHidden(run, language))
@@ -58,5 +70,5 @@ export function cleanForSpeech(text: string, language: Language): string {
     .replace(/[ \t]+/g, " ")
     .replace(/ +([,.;:!?।)])/g, "$1")
     .replace(/ *\n\s*/g, "\n")
-    .trim();
+    .trim());
 }
