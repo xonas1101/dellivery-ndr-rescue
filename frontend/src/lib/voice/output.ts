@@ -1,17 +1,20 @@
 import type { Language, Message } from "../types";
 import { cleanForSpeech } from "./clean";
+import { hinglishForEnglishVoice, hinglishForHindiVoice } from "./hinglish";
 
 /** Browsers load their voice list late; this long without a match means there is none. */
 export const VOICE_WAIT_MS = 2_000;
 
 export const OUTPUT_NOTES = {
   noVoice: "Spoken replies need an on-device voice for this language. Replies stay as text.",
+  hinglish: "Hinglish is read by an English voice here. It sounds better with a Hindi voice installed on this device.",
   failed: "The browser could not speak the reply. The text is in the chat.",
 } as const;
 
 const SPEECH_LANG: Record<Language, string> = { en: "en-IN", hinglish: "en-IN", hi: "hi-IN", ta: "ta-IN" };
 
-/** The locale for recognition and speech. There is no Hinglish locale; Indian English is closest. */
+/** The locale for recognition and speech. There is no Hinglish locale: we listen in Indian English,
+ * and speak with a Hindi voice when there is one (`pickVoice`). */
 export function speechLang(language: Language): string {
   return SPEECH_LANG[language];
 }
@@ -39,17 +42,23 @@ export function messagesToSpeak(prev: readonly Message[], next: readonly Message
 
 /**
  * An on-device voice (`localService`) for the language, or null. An online voice would send the
- * message text to its vendor, so it is never used. Any accent of the language will do, except for
- * Hinglish, which only an Indian English voice reads well enough.
+ * message text to its vendor, so it is never used. Any accent of the language will do. Hinglish gets
+ * a Hindi voice, else an Indian English one, which is understandable but reads the Hindi words badly.
  */
 export function pickVoice(voices: readonly SpeechSynthesisVoice[], language: Language): SpeechSynthesisVoice | null {
   const want = speechLang(language).toLowerCase();
   const tag = (v: SpeechSynthesisVoice) => v.lang.replace("_", "-").toLowerCase();
   const local = voices.filter((v) => v.localService === true);
+  if (language === "hinglish") {
+    const hindi = pickVoice(voices, "hi");
+    if (hindi) return hindi;
+  }
   const exact = local.find((v) => tag(v) === want);
   if (exact || language === "hinglish") return exact ?? null;
   return local.find((v) => tag(v).split("-")[0] === want.split("-")[0]) ?? null;
 }
+
+const isHindi = (v: SpeechSynthesisVoice) => /^hi\b/i.test(v.lang.replace("_", "-"));
 
 /** What the speaker needs of a `SpeechSynthesisUtterance`. */
 type Utterance = Pick<SpeechSynthesisUtterance, "text" | "lang" | "voice"> & {
@@ -97,8 +106,9 @@ export function createSpeaker<U extends Utterance>(o: {
   };
 
   const utter = (text: string, language: Language, voice: SpeechSynthesisVoice) => {
-    const u = o.makeUtterance(text);
-    u.lang = speechLang(language);
+    const hindi = language === "hinglish" && isHindi(voice);
+    const u = o.makeUtterance(hindi ? hinglishForHindiVoice(text) : language === "hinglish" ? hinglishForEnglishVoice(text) : text);
+    u.lang = speechLang(hindi ? "hi" : language);
     u.voice = voice;
     u.onend = () => done(u);
     u.onerror = (e) => {
@@ -124,7 +134,7 @@ export function createSpeaker<U extends Utterance>(o: {
       }
       queue.shift();
       missing = voice ? null : language;
-      o.onNote(voice ? null : OUTPUT_NOTES.noVoice);
+      o.onNote(!voice ? OUTPUT_NOTES.noVoice : language === "hinglish" && !isHindi(voice) ? OUTPUT_NOTES.hinglish : null);
       if (voice && text) utter(text, language, voice);
     }
   };

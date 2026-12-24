@@ -51,7 +51,6 @@ describe("messagesToSpeak", () => {
 describe("speaking replies", () => {
   it.each<[Language, string, string]>([
     ["en", "en-IN", "Thu 24 Dec, morning. Is that right?"],
-    ["hinglish", "en-IN", "Guruvaar, 24 Dec, subah. Sahi hai?"],
     ["hi", "hi-IN", "गुरु, 24 दिसंबर, सुबह। सही है?"],
     ["ta", "ta-IN", "வியாழன், 24 டிசம்பர், காலை. சரியா?"],
   ])("%s: one utterance in %s with an on-device voice", (language, lang, text) => {
@@ -62,6 +61,21 @@ describe("speaking replies", () => {
     expect(t.synth.spoken[0]).toMatchObject({ lang });
     expect(t.synth.spoken[0]!.text).toBe(cleanForSpeech(`${text} 👍`, language));
     expect(t.synth.spoken[0]!.voice).toMatchObject({ lang, localService: true });
+  });
+  it("hinglish: a Hindi voice gets Hindi script", () => {
+    const t = setup();
+    t.show([message(1, "old", "hinglish")]);
+    t.show([message(1, "old", "hinglish"), message(2, "Budhvaar, 23 Dec, shaam. Sahi hai?", "hinglish")]);
+    expect(t.synth.spoken).toHaveLength(1);
+    expect(t.synth.spoken[0]).toMatchObject({ lang: "hi-IN", text: "बुधवार, 23 दिसंबर, शाम. सही है?", voice: { lang: "hi-IN", localService: true } });
+    expect(t.notes.at(-1)).toBeNull();
+  });
+  it("hinglish: with no on-device Hindi voice, the Indian English one with English day names, and a note", () => {
+    const t = setup([voice("en-IN"), voice("hi-IN", false)]);
+    t.show([message(1, "old", "hinglish")]);
+    t.show([message(1, "old", "hinglish"), message(2, "Budhvaar, 23 Dec, shaam. Sahi hai?", "hinglish")]);
+    expect(t.synth.spoken[0]).toMatchObject({ lang: "en-IN", text: "Wednesday, 23 December, shaam. Sahi hai?", voice: { lang: "en-IN" } });
+    expect(t.notes.at(-1)).toBe(OUTPUT_NOTES.hinglish);
   });
   it("only an online voice for the language: not spoken, and a note", () => {
     const t = setup([voice("ta-IN", false), voice("en-IN")]);
