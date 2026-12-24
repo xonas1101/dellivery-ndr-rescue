@@ -103,7 +103,7 @@ All settings, with safe local defaults, are listed in [backend/.env.example](bac
 | Where | User | Password |
 |---|---|---|
 | Local, with the commands above | `local` | `local-only-password` |
-| Live service | to be added | to be added |
+| Live service | `accio` | `India@ai-open` |
 
 The evaluation endpoints need no login. They take a TMS sandbox key in the request.
 

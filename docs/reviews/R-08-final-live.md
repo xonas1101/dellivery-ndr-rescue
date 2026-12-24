@@ -23,3 +23,20 @@
 | start | 12 | 0.33 s | 0.63 s | 0.72 s |
 
 The service was warm. Cold start is timed separately (`docs/DEPLOY.md` §8).
+
+## Second run, Thu 24 Dec 2026, commit `49ca5fb`
+Same script and rules, demo off, nine fresh sandbox shipments: `--only S02,S08,S09,S13,S17,S33,S34,S35,S36`. S34 to S36 are new and cover the fixes from review rounds 2 and 3.
+
+| Id | Scenario | Language | Final TMS state |
+|---|---|---|---|
+| S02 | re-attempt | Hindi | `REATTEMPT_SCHEDULED` once |
+| S08 | address | Hindi | `ADDRESS_UPDATED` once |
+| S09 | address | Tamil | `ADDRESS_UPDATED` once |
+| S13 | prepaid | Hinglish | `PAYMENT_LINK_SENT` once |
+| S17 | return, explicit yes | Tamil | `RTO_CONFIRMED` once |
+| S33 | yes, "I will be at home" | Tamil | `REATTEMPT_SCHEDULED` once |
+| S34 | "Stop, wrong number" while a booking waits for the yes | English | opted out once, no booking, silent afterwards |
+| S35 | "Wait, stop. I want it day after tomorrow morning" | English | not opted out; the new day booked once |
+| S36 | "return kar do mat" at the return question | Hinglish | nothing written, the agent asks for a delivery day |
+
+**9 of 9 passed.** About 51 TMS requests (18 counted, 33 estimated), at most 18 in any rolling minute, no 429 seen by the script, no key in any response. Message latency: p50 0.30 s, p95 0.47 s, max 0.48 s (n = 19).

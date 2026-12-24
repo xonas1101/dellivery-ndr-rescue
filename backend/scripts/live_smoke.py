@@ -128,6 +128,14 @@ SCENARIOS = [
      ["परसों शाम को", "हाँ मैं घर पर रहूँगा"], {"kind": "reattempt", "offset": 2, "slot": "evening"}, {}),
     ("S33", "yes with a remark", "ta", "CUSTOMER_NOT_REACHABLE",
      ["நாளை மாலை வாருங்கள்", "ஆம் வீட்டில் இருப்பேன்"], {"kind": "reattempt", "offset": 1, "slot": "evening"}, {}),
+    # Review rounds 2 and 3: which "stop" is an opt-out, and a negated return
+    ("S34", "stop with a reason, confirm-back open", "en", "CUSTOMER_NOT_REACHABLE",
+     ["tomorrow evening", "Stop, wrong number"], {"kind": "opt_out"}, {"repeat_start": True}),
+    ("S35", "stop as hold-on, then a new day", "en", "CUSTOMER_NOT_REACHABLE",
+     ["tomorrow evening", "Wait, stop. I want it day after tomorrow morning", "Yes, correct"],
+     {"kind": "reattempt", "offset": 2, "slot": "morning"}, {}),
+    ("S36", "return taken back with a trailing no", "hinglish", "CUSTOMER_REFUSED",
+     ["Mujhe nahi chahiye, wapas le jao", "return kar do mat"], {"kind": "none"}, {}),
 ]
 
 
