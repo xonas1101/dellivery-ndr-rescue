@@ -134,12 +134,12 @@ Known limits: one process only, because locks, the rate limiter and the schedule
 
 | Work | What AI did | What I did |
 |---|---|---|
-| Discovery and plan | Drafted the discovery note and the [plan](docs/PLAN.md) | Set the priorities and project rules, approved the plan |
-| Design decisions | Proposed options | Chose hosting, login, browser voice, polling off, demo limits and the freeze date |
-| Backend, agent and frontend | Wrote the code and tests | Asked for changes, such as a redesigned home page |
-| Review | Separate review runs looked for bugs and wrote new test conversations ([records](docs/reviews)) | Decided what went ahead |
-| Language | Wrote the templates and suggested [12 corrections](eval/language_suggestions.md) | Approved the corrections |
-| Deployment | Wrote the Dockerfile, CI and deploy guide | Set up the hosting and all secrets, tested the live demo |
+| Discovery and planning | Researched the problem, drafted the discovery document, and developed the project plan ([plan](docs/PLAN.md)) | Defined the project vision, priorities, constraints, and approved the plan |
+| Architecture and design | Explored implementation options and proposed architectural approaches | Made key product and architectural decisions, including hosting, authentication, browser voice, polling strategy, demo limits, and deadlines |
+| Backend, agent and frontend | Designed and implemented the backend, AI agent, frontend, integrations, and automated tests | Directed development, reviewed implementations, refined requirements, and guided iterations, including a complete homepage redesign |
+| Quality assurance and review | Conducted independent review runs, identified potential bugs, improved test coverage, and generated realistic test conversations ([records](docs/reviews)) | Evaluated findings, prioritized fixes, and approved changes |
+| Language and conversation quality | Developed conversation templates, evaluated language quality, and generated 12 suggested improvements ([suggestions](eval/language_suggestions.md)) | Reviewed and approved the language improvements |
+| Deployment and infrastructure | Implemented the Dockerfile, CI/CD workflows, and deployment documentation | Configured hosting, provisioned secrets, managed deployment, and validated the live application |
 
 **What the AI got wrong, and how it was caught:** the first agent passed all 300 gold conversations but missed STOP when other words surrounded it. Fresh test conversations exposed that. The first fix was too broad and opted out customers who only meant "wait", which a second round caught. Those cases are now regression tests.
 
