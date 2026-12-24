@@ -6,7 +6,7 @@ An AI agent that rescues failed cash-on-delivery shipments. It reaches the custo
 
 > India AI Open, Round 2: Forward Deployed Engineer build.
 
-**Live service:** https://dellivery-ndr-rescue-r8vn.onrender.com ([health](https://dellivery-ndr-rescue-r8vn.onrender.com/health)). The console and the customer chat need a login.
+**Live service:** https://dellivery-ndr-rescue-r8vn.onrender.com ([health](https://dellivery-ndr-rescue-r8vn.onrender.com/health)). The console and the customer chat need a [login](#test-logins). The design is described in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Results
 | Check | Result | Reproduce |
@@ -17,8 +17,27 @@ An AI agent that rescues failed cash-on-delivery shipments. It reaches the custo
 | Wrong writes, writes before the customer confirmed, refund or discount promises | 0 | part of each run |
 | Double bookings with injected 500s and lost responses | 0 | part of each run |
 | Live sandbox, 23 Dec: address, prepaid, return and opt-out flows | 6/6 end in the expected TMS state, p95 reply 0.36 s | [run record](docs/reviews/B-07-live-topup.md) |
+| Live sandbox, 23 Dec, deployed service: harder conversations in English, Hindi, Hinglish and Tamil | 10/10 end in the expected TMS state, p95 reply 0.41 s | [run record](docs/reviews/R-08-final-live.md) |
 
 The first five run against the local mock TMS, and we developed the agent on these conversations, so read them as regression checks rather than a forecast for unseen customers. RTO reduction and re-attempt success can only be measured in a pilot; the metrics page says so instead of estimating them. Targets are in the [discovery note](docs/discovery.md).
+
+## Feature status
+| Feature | Status |
+|---|---|
+| Discovery note | Done: [docs/discovery.md](docs/discovery.md) |
+| TMS integration: feed, webhook, rate limit, retries | Done. The webhook is on; polling is built but off on the live service |
+| Conversation agent in English, Hindi, Hinglish and Tamil | Done |
+| Evaluation endpoints | Done, on in the live service |
+| Idempotent write-back and per-shipment timeline | Done |
+| Ops console: queue, decision trace, takeover, metrics | Done |
+| Safety: PII masking, no refund or discount promises, STOP | Done |
+| Pincode check before an address is written | Done |
+| Replies in Hindi and Tamil script | Done. A native speaker has not checked the Tamil |
+| One reminder, then handoff to the desk | Done |
+| Per-brand rules | Done for prepaid on or off |
+| Voice in the browser chat | Built. Not yet checked with a person speaking |
+| Phone calls to customers who don't answer | Not built |
+| Real WhatsApp channel | Not built, simulated by the web chat |
 
 ## How it works
 ```
@@ -78,6 +97,16 @@ Open http://127.0.0.1:8000/chat/ to play the customer and http://127.0.0.1:8000/
 
 > The app also reads a `.env` file from the folder it starts in. Start it from the repo root as above, so that a `backend/.env` holding real credentials is never picked up by accident.
 
+All settings, with safe local defaults, are listed in [backend/.env.example](backend/.env.example). To use a file instead of the variables above, copy it to `.env` in the repo root, which git ignores.
+
+### Test logins
+| Where | User | Password |
+|---|---|---|
+| Local, with the commands above | `local` | `local-only-password` |
+| Live service | to be added | to be added |
+
+The evaluation endpoints need no login. They take a TMS sandbox key in the request.
+
 Tests:
 ```powershell
 cd backend; ..\.venv\Scripts\python -m pytest -q; cd ..
@@ -96,7 +125,23 @@ CI runs all of these on every push. The eval step fails on a single wrong or unc
 | Stop the demo | Set `ENABLE_DEMO=false`. It must be off during any evaluation run, because the demo uses real rate limit. |
 | Bad deploy | Roll back in Render; see [DEPLOY.md](docs/DEPLOY.md#7-redeploy-and-roll-back). |
 
-Known limits: one process only, because locks, the rate limiter and the scheduler live in memory. WhatsApp is simulated by the web chat. Hindi and Tamil texts are awaiting a language review. The free hosting plan sleeps without a keep-warm ping.
+Known limits: one process only, because locks, the rate limiter and the scheduler live in memory. WhatsApp is simulated by the web chat. The Tamil texts have not been checked by a native speaker. The free hosting plan sleeps without a keep-warm ping.
+
+## AI usage log
+**In the product:** Gemini (`gemini-3.5-flash-lite`) reads customer messages the rules can't. It gets masked text and returns only an intent, a date and a slot. It never writes a reply or decides an action.
+
+**In building it:** I used Claude Code throughout, 21 to 24 December. It wrote most of the code, tests and documentation, under my direction. Its role definitions are in [.claude/agents](.claude/agents).
+
+| Work | What AI did | What I did |
+|---|---|---|
+| Discovery and plan | Drafted the discovery note and the [plan](docs/PLAN.md) | Set the priorities and project rules, approved the plan |
+| Design decisions | Proposed options | Chose hosting, login, browser voice, polling off, demo limits and the freeze date |
+| Backend, agent and frontend | Wrote the code and tests | Asked for changes, such as a redesigned home page |
+| Review | Separate review runs looked for bugs and wrote new test conversations ([records](docs/reviews)) | Decided what went ahead |
+| Language | Wrote the templates and suggested [12 corrections](eval/language_suggestions.md) | Approved the corrections |
+| Deployment | Wrote the Dockerfile, CI and deploy guide | Set up the hosting and all secrets, tested the live demo |
+
+**What the AI got wrong, and how it was caught:** the first agent passed all 300 gold conversations but missed STOP when other words surrounded it. Fresh test conversations exposed that. The first fix was too broad and opted out customers who only meant "wait", which a second round caught. Those cases are now regression tests.
 
 ## Where things are
 ```
@@ -111,5 +156,6 @@ frontend/src/           ops console, customer chat, metrics
 eval/                   replay harness and case sets
 mock_tms/server.py      local TMS with failure injection
 data/                   organiser pilot pack
+ARCHITECTURE.md         diagram, data model, trade-offs
 docs/                   discovery note, interface contracts, plan, deploy guide, walkthrough prep
 ```
