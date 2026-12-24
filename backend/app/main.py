@@ -18,6 +18,7 @@ from app.api.auth import ConsoleAuthMiddleware, SecurityHeadersMiddleware, auth_
 from app.config import Settings, get_settings
 from app.db import init_db, session_scope, verify_schema
 from app.errlog import describe, new_error_id
+from app.idle import ActivityMiddleware, IdleGate
 from app.models import utcnow
 from app.safety.pii import install_log_filter
 
@@ -130,14 +131,18 @@ def _make_poll_job(cfg: Settings, clock=time.monotonic, started_at: datetime | N
     return poll_job
 
 
-def _make_retry_job(cfg: Settings):
+def _make_retry_job(cfg: Settings, gate: IdleGate | None = None):
     def retry_job() -> None:
+        if gate and not gate.due("retry"):
+            return
         try:
             from app.writeback.outbox import retry_failed
 
             with session_scope() as s:
                 stats = retry_failed(s)
             if stats.get("selected") or stats.get("reconciled") or stats.get("errors"):
+                if gate:
+                    gate.touch()  # more may be due soon
                 log.info("retry: %s", stats)
         except Exception as e:  # noqa: BLE001
             log.error("retry job failed: %s", describe(e))
@@ -158,14 +163,18 @@ def _make_autostart_job(cfg: Settings, started_at: datetime):
     return autostart_job
 
 
-def _make_tick_job(cfg: Settings):
+def _make_tick_job(cfg: Settings, gate: IdleGate | None = None):
     def tick_job() -> None:
+        if gate and not gate.due("tick"):
+            return
         try:
             from app.agent import orchestrator
 
             with session_scope() as s:
                 changed = orchestrator.tick(s)  # commits per conversation, catches its own per-conversation errors
             if changed:
+                if gate:
+                    gate.touch()  # a reminder is followed by the no-reply handoff
                 log.info("tick: changed=%s", changed)
         except Exception as e:  # noqa: BLE001
             log.error("tick job failed error_id=%s %s", new_error_id(), describe(e))
@@ -173,7 +182,8 @@ def _make_tick_job(cfg: Settings):
     return tick_job
 
 
-def register_jobs(scheduler: BackgroundScheduler, cfg: Settings, started_at: datetime | None = None) -> None:
+def register_jobs(scheduler: BackgroundScheduler, cfg: Settings, started_at: datetime | None = None,
+                  gate: IdleGate | None = None) -> None:
     started_at = started_at or utcnow()  # auto-start skips NDRs attempted before this (B-16)
     if poll_active(cfg):
         scheduler.add_job(
@@ -187,12 +197,12 @@ def register_jobs(scheduler: BackgroundScheduler, cfg: Settings, started_at: dat
         )
     if retry_active(cfg):
         scheduler.add_job(
-            _make_retry_job(cfg), "interval", seconds=cfg.retry_interval_s, id="retry", max_instances=1, coalesce=True,
+            _make_retry_job(cfg, gate), "interval", seconds=cfg.retry_interval_s, id="retry", max_instances=1, coalesce=True,
             replace_existing=True,
         )
     if tick_active(cfg):
         scheduler.add_job(
-            _make_tick_job(cfg), "interval", seconds=cfg.tick_interval_s, id="tick", max_instances=1, coalesce=True,
+            _make_tick_job(cfg, gate), "interval", seconds=cfg.tick_interval_s, id="tick", max_instances=1, coalesce=True,
             replace_existing=True,
         )
 
@@ -240,6 +250,7 @@ def check_orchestrator(cfg: Settings) -> str:
 def create_app(cfg: Settings | None = None) -> FastAPI:
     cfg = cfg or settings
     scheduler = BackgroundScheduler(timezone=cfg.timezone)
+    gate = IdleGate(cfg.job_active_window_s, cfg.job_idle_interval_s)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -249,7 +260,7 @@ def create_app(cfg: Settings | None = None) -> FastAPI:
         verify_schema()  # a model change without a DB reset fails startup here (docs/DEPLOY.md section 6)
         # Hooks on and no (or a broken) app.agent.orchestrator: startup fails here (C1).
         log.info("orchestrator: %s", check_orchestrator(cfg))
-        register_jobs(scheduler, cfg)
+        register_jobs(scheduler, cfg, gate=gate)
         if scheduler.get_jobs():
             scheduler.start()
         yield
@@ -262,10 +273,13 @@ def create_app(cfg: Settings | None = None) -> FastAPI:
                   openapi_url="/openapi.json" if docs else None)
     app.state.settings = cfg
     app.state.scheduler = scheduler
+    app.state.idle_gate = gate
     webhook_on = webhooks.webhook_enabled(cfg)
     if cfg.webhook_secret and not webhook_on:
         log.warning("WEBHOOK_SECRET is shorter than %d characters: webhook not mounted", webhooks.WEBHOOK_SECRET_MIN)
     # Middleware, innermost first (Starlette wraps each new one around the previous):
+    # 0. marks API writes that passed auth as activity, for the background jobs (app.idle).
+    app.add_middleware(ActivityMiddleware, gate=gate)
     # 1. deny-by-default console auth (C6.0): everything but /health, /api/eval/* and the mounted
     #    webhook needs HTTP Basic credentials; it sets request.state.console_user for the routes.
     app.add_middleware(ConsoleAuthMiddleware, settings=cfg, webhook_mounted=webhook_on)

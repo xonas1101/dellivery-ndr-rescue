@@ -136,14 +136,27 @@ Tables are created at startup with `create_all`, which creates missing tables bu
 - A failed build or a failing `/health` keeps the previous version serving.
 
 ## 8. Cold start
-If the keep-warm monitor stops, the first request after sleep waits for the container to start (Render free: often 30–60 s).
+If the keep-warm monitor stops, the service sleeps after 15 minutes without a request. The next requests then wait for the container, and **the first ones can get a 502 page instead of waiting**. Keep the monitor on.
 
 The keep-warm ping does **not** keep Neon warm: `/health` doesn't touch the database. Neon's free plan suspends compute after about 5 minutes idle, so the first database call after a quiet spell (for example the first start-hook request) also waits for Neon to wake up. B-06b measures this.
 
 Measured figures (task B-06b):
-- first `/health` after ≥ 20 min idle: _not yet measured_
-- first start-hook call after ≥ 20 min idle: _not yet measured_
-- first database call with the service warm but Neon idle ≥ 5 min: _not yet measured_
+One run on Thu 24 Dec 2026, 14:37 IST, commit `d366997`, after the monitor was paused for 20 minutes:
+- first `/health`: **502 from Render after 0.7 s**
+- first start-hook call, a few seconds later: **502 after 0.5 s**
+- the same call again: **200 after 23.1 s**, with the opening message
+- `/health` once awake: 200 in 0.25 s
+- first database call with the service warm but Neon asleep: not measured
+
+### Free limits until 31 January
+| Limit | Use | What happens at the limit |
+|---|---|---|
+| Render: 750 instance hours a month | 744 in a 31-day month with one service always on | The service stops until the next month. Don't run a second free service in the same workspace |
+| Neon: 100 compute hours a month for the project | See below | The database stops until the next billing period |
+
+Neon sleeps after 5 minutes without a query. The retry and reminder jobs used to query it every 30 to 60 seconds, which kept it awake all day: about 6 compute hours a day at the smallest size, so the month's hours would last about 17 days. Now the jobs run at that pace for 2 hours after the last activity (`JOB_ACTIVE_WINDOW_S`) and then once an hour (`JOB_IDLE_INTERVAL_S`), which is under 1 compute hour on a quiet day. In a quiet spell, a retry or reminder can be up to an hour late.
+
+An open console tab also keeps the database awake, because its live stream reads new rows. Close console tabs after use, and look at the usage in the Neon dashboard once a week.
 
 ## 9. Fallback host
 If Render's free plan proves unreliable: Oracle Cloud Always Free VM (Ampere or AMD, Mumbai/Hyderabad region) running the same image with `docker run -d --restart=always -p 80:8000 --env-file <file outside the repo> <image>`, with Neon kept as the database.

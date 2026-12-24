@@ -269,6 +269,9 @@ This section is newer than everything above it. Where they disagree, trust this 
 - **Plan:** `docs/PLAN.md` v2.7 is up to date. Only the final R-08 on Sat 26 is left. Merge the C-14 template fixes and the frontend phrase fixes (F-R8) together: `homeExample.test.ts` reads `templates.py`.
 - **Contract:** `docs/CONTRACTS.md` v2.6.5. Demo budget default is 20 a minute.
 
+- **Thu 24 Dec:** `ARCHITECTURE.md`, the README submission sections and a complete `backend/.env.example` added. The owner edits the README; ask before changing it. Cold start timed (`docs/DEPLOY.md` section 8): the first requests after sleep got a 502, so the keep-warm monitor stays on until 31 Jan.
+- **Database hours:** the retry and reminder jobs kept Neon awake all day (12.7 of 100 free compute hours used by Thu 24). `app/idle.py` now slows them to one pass an hour after 2 quiet hours. Backend tests: 5319 passed, 2 skipped. Close console tabs after use: the live stream also keeps the database awake.
+
 ### Still true from Tue 22
 - **Live:** https://dellivery-ndr-rescue-r8vn.onrender.com (`/health` shows the commit). On `/health`: eval hooks on, `llm: gemini`, `console_auth: true`, `frontend: true`, `demo: false`, `tick: true`, poll/autostart/webhook off. The console at `/console/` works behind Basic auth and shows Live (user-checked). Render env: `DATABASE_URL`, `PHONE_HMAC_SECRET`, `ENABLE_EVAL_HOOKS`, `TMS_BASE_URL`, `OPS_CONTACT`, `GEMINI_API_KEY`, `LLM_PROVIDER=gemini`, `CONSOLE_USER`, `CONSOLE_PASSWORD`, `FORWARDED_ALLOW_IPS=*`, `AUTH_TRUSTED_PROXY_HOPS=3` (Render chains three X-Forwarded-For hops, measured with the `xff_shape` log line).
 - **Gemini:** `gemini-2.5-flash-lite` answers 404 for new keys; we use `gemini-3.5-flash-lite` with `thinkingLevel: low`, 4.5 s timeout. Live check: 5/6 correct readings, 1 safe timeout, about Rs 0.02.

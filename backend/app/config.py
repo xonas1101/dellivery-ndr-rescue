@@ -47,6 +47,11 @@ class Settings(BaseSettings):
     writeback_retry_max: int = 5  # failed/unconfirmed outcomes per op after the first before giving up
     eval_key_retry_window_min: float = 60.0  # an organiser key is used only for ops this young
 
+    # Background jobs let the hosted database sleep (app.idle): normal pace for this long after the
+    # last activity, then one pass per idle interval. Must exceed two reminder intervals.
+    job_active_window_s: float = 7200.0
+    job_idle_interval_s: float = 3600.0
+
     # Eval message route: bounded wait for the per-conversation lock
     conversation_lock_wait_s: float = 60.0
 
