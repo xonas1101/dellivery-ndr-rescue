@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -47,5 +48,13 @@ describe("voice markup", () => {
     expect(html).not.toContain("Type addresses and phone numbers");
     expect(html).toContain("வணக்கம்");
     expect(html).toMatch(/type="submit"/);
+  });
+});
+
+describe("spoken replies switch", () => {
+  it("is not tied to an open conversation, so it can be switched on before the first one", () => {
+    // It used to store the conversation id: with none open, a click changed nothing.
+    const src = readFileSync(new URL("./DemoView.tsx", import.meta.url), "utf8");
+    expect(src).toMatch(/voiceOn=\{voiceOn\}\s+onVoice=\{setVoiceOn\}/);
   });
 });

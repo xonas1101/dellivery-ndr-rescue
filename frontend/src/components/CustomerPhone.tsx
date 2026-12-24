@@ -40,7 +40,7 @@ export function CustomerPhone({
   onSend: (text: string) => Promise<boolean>;
   /** Shown instead of messages when there is no conversation. */
   empty?: string;
-  /** Speak new agent replies in this chat (F-06). Off until the user turns it on. */
+  /** Speak new agent replies (F-06). Off until the user turns it on. */
   voiceOn: boolean;
   onVoice: (on: boolean) => void;
 }) {

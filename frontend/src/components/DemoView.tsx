@@ -228,14 +228,14 @@ function Demo({ api, demo }: { api: ConsoleApi; demo: DemoApi }) {
     [id, busyId, turnCooldown, bundle, demo, refresh],
   );
 
-  // ---- Spoken replies (F-06): on for one conversation only, off again in the next -------------
-  const [voiceFor, setVoiceFor] = useState<string | null>(null);
+  // ---- Spoken replies (F-06): off until switched on, then on for every conversation until the page is left
+  const [voiceOn, setVoiceOn] = useState(false);
 
   // ---- Non-responder follow-up (C8.6) -------------------------------------------------------
   const onRemind = useCallback(async () => {
     if (!id) return;
     // Before the request: the reminder may arrive on the stream first.
-    setVoiceFor(id);
+    setVoiceOn(true);
     dispatch({ type: "remind", conversationId: id, state: { kind: "sending" } });
     const run = await runRemind(demo, id, () => Date.now());
     dispatch({ type: "remind", conversationId: id, state: run.state });
@@ -307,8 +307,8 @@ function Demo({ api, demo }: { api: ConsoleApi; demo: DemoApi }) {
             note={note}
             onSend={send}
             empty={empty}
-            voiceOn={id != null && voiceFor === id}
-            onVoice={(on) => setVoiceFor(on ? id : null)}
+            voiceOn={voiceOn}
+            onVoice={setVoiceOn}
           />
         </div>
         <section className="demo__trace" aria-labelledby="demo-trace-title">

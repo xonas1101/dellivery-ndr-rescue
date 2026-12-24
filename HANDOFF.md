@@ -271,6 +271,7 @@ This section is newer than everything above it. Where they disagree, trust this 
 
 - **Thu 24 Dec:** `ARCHITECTURE.md`, the README submission sections and a complete `backend/.env.example` added. The owner edits the README; ask before changing it. Cold start timed (`docs/DEPLOY.md` section 8): the first requests after sleep got a 502, so the keep-warm monitor stays on until 31 Jan.
 - **Live run 3 of 4 (Thu 24, `49ca5fb`): 9 of 9**, including the round 2 and 3 fixes (`docs/reviews/R-08-final-live.md`). One live run left.
+- **Voice check (Thu 24), in progress:** "Speak new replies" did nothing when no conversation was open, because it stored the conversation id. It is now one switch for the whole page. Frontend tests: 373. The demo laptop has English voices only, so Hindi and Tamil replies stay as text there.
 - **Database hours:** the retry and reminder jobs kept Neon awake all day (12.7 of 100 free compute hours used by Thu 24). `app/idle.py` now slows them to one pass an hour after 2 quiet hours. Backend tests: 5319 passed, 2 skipped. Close console tabs after use: the live stream also keeps the database awake.
 
 ### Still true from Tue 22

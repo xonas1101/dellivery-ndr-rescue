@@ -61,7 +61,7 @@ export function DemoPanel({
   control: { paused: boolean; by: string | null; state: string } | null;
   remind: RemindState;
   onRemind: () => void;
-  /** The browser can speak: the follow-up also turns on spoken replies for this chat (F-06). */
+  /** The browser can speak: the follow-up also turns on spoken replies (F-06). */
   remindSpeaks: boolean;
   turnCooldown: Cooldown | null;
 }) {
@@ -197,7 +197,7 @@ export function DemoPanel({
         </h2>
         <p className="demopanel__muted">
           Sends the real reminder for this conversation from the server, as a silent customer would get it. At most one per
-          conversation.{remindSpeaks ? " Also turns on spoken replies in this chat." : ""}
+          conversation.{remindSpeaks ? " Also turns on spoken replies." : ""}
         </p>
         <Button variant="secondary" disabled={!hasConversation || remindDisabled(remind, now)} onClick={onRemind}>
           {remind.kind === "sending" ? "Sending follow-up…" : "Send follow-up"}
